@@ -165,7 +165,7 @@ type ChunkEmbedding struct {
 // keeps workspace correctness decoupled from index freshness.
 type Snapshot struct {
 	ID           string    `json:"id"`
-	RepositoryID string    `json:"repository_id,omitempty"`
+	RepositoryID string `json:"repository_id,omitempty"`
 	ParentID     string    `json:"parent_id,omitempty"`
 	BlobNames    []string  `json:"blob_names,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
