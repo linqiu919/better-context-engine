@@ -90,7 +90,7 @@ function GraphLoading() {
   </div>
 }
 
-export default function ProjectGraphModal({project, branch, onClose}: {project: string; branch?: string; onClose: () => void}) {
+export default function ProjectGraphModal({project, branch, repositoryId, onClose}: {project: string; branch?: string; repositoryId?:string; onClose: () => void}) {
   const {t} = useI18n()
   const [graph, setGraph] = useState<ProjectGraph|null>(null)
   const [error, setError] = useState('')
@@ -110,11 +110,11 @@ export default function ProjectGraphModal({project, branch, onClose}: {project: 
 
   useEffect(() => {
     let alive = true
-    api<ProjectGraph>(`/api/v1/me/ace-projects/${encodeURIComponent(project)}/graph${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`)
+    api<ProjectGraph>(repositoryId?`/api/v1/repositories/${encodeURIComponent(repositoryId)}/graph`:`/api/v1/me/ace-projects/${encodeURIComponent(project)}/graph${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`)
       .then(g => {if (alive) setGraph(g)})
       .catch(e => {if (alive) setError((e as Error).message)})
     return () => {alive = false}
-  }, [project, branch])
+  }, [project, branch, repositoryId])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

@@ -32,7 +32,7 @@ export default function App(){
   const [loading,setLoading] = useState(true)
   // Console page follows the hash both ways: navigate() writes it and the
   // hashchange listener reads it back, so Back/Forward switch pages too.
-  const parsePage=():Page|null=>{const h=location.hash.slice(1) as Page;return allNav.some(i=>i.page===h)?h:null}
+  const parsePage=():Page|null=>{const h=location.hash.slice(1).split('?')[0] as Page;return allNav.some(i=>i.page===h)?h:null}
   const [page,setPage] = useState<Page>(() => parsePage()??'overview')
   const [dark,setDark] = useState(() => localStorage.getItem('bce-theme')==='dark')
   const [refresh,setRefresh] = useState(0)

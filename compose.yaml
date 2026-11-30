@@ -14,6 +14,10 @@ services:
       BCE_ENCRYPTION_KEY: ${BCE_ENCRYPTION_KEY:?set BCE_ENCRYPTION_KEY in .env}
       COOKIE_SECURE: "false"
       DEMO_DATA: ${DEMO_DATA:-false}
+      BCE_GIT_ENABLED: ${BCE_GIT_ENABLED:-false}
+      BCE_GIT_TEMP_DIR: ${BCE_GIT_TEMP_DIR:-/tmp/bce-git}
+      BCE_GIT_SYNC_CONCURRENCY: ${BCE_GIT_SYNC_CONCURRENCY:-2}
+      BCE_GIT_SYNC_TIMEOUT: ${BCE_GIT_SYNC_TIMEOUT:-10m}
       # 模型默认指向硅基流动（Qwen3-Embedding-8B / Qwen3-Reranker-8B /
       # Qwen3.5-9B），仅需共享 Key；留空则退化为纯词法检索。
       MODEL_API_KEY: ${MODEL_API_KEY:-}

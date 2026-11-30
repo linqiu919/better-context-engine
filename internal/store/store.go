@@ -9,9 +9,45 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrConflict = errors.New("conflict")
+	ErrNotFound       = errors.New("not found")
+	ErrConflict       = errors.New("conflict")
+	ErrStorageLimit   = errors.New("storage limit")
+	ErrQuotaExhausted = errors.New("quota exhausted")
+	ErrDisabled       = errors.New("disabled")
 )
+
+// RepositoryJobCursor selects rows strictly older than (CreatedAt, ID).
+type RepositoryJobCursor struct {
+	RepositoryID string    `json:"repository_id"`
+	CreatedAt    time.Time `json:"created_at"`
+	ID           string    `json:"id"`
+}
+
+// GitStore owns the atomic transitions of server-managed repositories.
+// SaveGitSource updates require the version returned by GitSourceByID; only
+// credential changes increment that version. Empty credential tokens clear it.
+type GitStore interface {
+	GitSnapshotStats(context.Context, string, string) (domain.GitSnapshotStats, error)
+	RepositoryJobs(context.Context, string, int, *RepositoryJobCursor) ([]domain.IndexJob, error)
+	ListGitSources(context.Context, string) ([]domain.GitSource, error)
+	GitSourceByID(context.Context, string) (domain.GitSource, error)
+	SaveGitSource(context.Context, domain.GitSource) error
+	DeleteGitSource(context.Context, string, string) error
+	ImportGitRepository(context.Context, string, string, string, string, int) (domain.Repository, domain.IndexJob, bool, error)
+	GitRepositorySyncByID(context.Context, string) (domain.GitRepositorySync, error)
+	ListGitRepositorySyncs(context.Context, string) ([]domain.GitRepositorySync, error)
+	UpdateGitRepositorySync(context.Context, string, string, string, int, bool) (domain.GitRepositorySync, error)
+	EnqueueGitSync(context.Context, string, string, string) (domain.IndexJob, error)
+	ClaimGitJob(context.Context, string) (domain.IndexJob, error)
+	PrepareGitSnapshot(context.Context, string, domain.Snapshot, map[string]int64, domain.QuotaSettings) error
+	PublishGitSnapshot(context.Context, string, []domain.RepositoryFile) error
+	FinishGitJob(context.Context, string, string) error
+	DeleteGitRepository(context.Context, string, string) error
+	ResolveGitSnapshot(context.Context, string, string) (domain.Snapshot, error)
+	// ReserveACEUpload counts every accepted MCP request and holds its blob
+	// capacity until archival or stale-upload cleanup, deduplicated with Git.
+	ReserveACEUpload(context.Context, string, map[string]int64, domain.QuotaSettings) (int64, error)
+}
 
 // OrphanCollector is implemented by stores that accumulate unreferenced
 // checkpoint snapshots (every client sync mints a new content-addressed
@@ -162,8 +198,8 @@ type Store interface {
 	// share. Repository sync snapshots (repository_id set) are never
 	// touched. Returns ErrNotFound when the project row does not exist.
 	PurgeACEProject(context.Context, string, string, string) error
-	// UserHeldBlobNames reports which of the names are already referenced by
-	// one of the user's own project snapshots — the per-user view of
+	// UserHeldBlobNames reports which names exist and are held by the user's
+	// projects or accepted uploads (including Git candidates) — the per-user view of
 	// ExistingBlobNames that upload accounting and the missing-blob probe
 	// use, so content another user uploaded still counts against this one.
 	UserHeldBlobNames(context.Context, string, []string) (map[string]bool, error)
@@ -172,9 +208,10 @@ type Store interface {
 	// history attached when a branch-less row is upgraded to (name, branch).
 	RenameACEJobs(context.Context, string, string, string) error
 	// UserStorageBytes is the deduplicated at-rest size of everything the
-	// user's archived projects reference: blobs shared by several rows
+	// user's projects and accepted uploads reference: blobs shared by several rows
 	// (branches, worktrees, checkpoint history) count once. This is the
-	// storage-ceiling truth; per-project sizes in ListACEProjects overlap.
+	// materialized storage; admission also counts bytes reserved but not yet
+	// written. Per-project sizes in ListACEProjects overlap.
 	UserStorageBytes(context.Context, string) (int64, error)
 	ListACEProjects(context.Context, string, string) ([]domain.ACEProject, error)
 	// ListAllACEProjects is the admin view: every user's archived projects,

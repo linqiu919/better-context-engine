@@ -185,12 +185,35 @@ Full setup guide: [documentation](https://bce-doc.wxnext.top).
 | Global | `ACE_TOKEN` | Shared; exempt from per-user quotas |
 | Personal | `bce_...` (account settings page) | Usage, quotas and enhancement context follow the calling user |
 
+## Server-managed Git repositories
+
+BCE can sync GitHub, GitLab and self-hosted repositories over HTTP, HTTPS or SSH (scp-style and `ssh://`), so agents can retrieve code without a local checkout. A trailing `.git` is optional; no domain or IP allowlist is required.
+
+1. Set `BCE_GIT_ENABLED=true`.
+2. Open **Git management**, add a repository and import a branch. HTTP(S) accepts a PAT alone (username defaults to `oauth2`); SSH uses a private key without a passphrase and the URL username (default `git`).
+3. Sync manually or every 5, 15 or 60 minutes. Once the first sync completes, copy the repository ID and query with the owner's **personal ACE token**:
+
+```bash
+curl "$BCE_BASE_URL/agents/codebase-retrieval" \
+  -H "Authorization: Bearer $BCE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"repository_id":"repo_example","information_request":"Where is authentication handled?","max_output_length":0}'
+```
+
+MCP and Git projects remain independent, including those with the same name and branch. Failed syncs keep the last published snapshot searchable. Git hosting supports one BCE server instance per database; Git and `openssh-client` are required on the server and included in the Docker image.
+
+See the [Git repository guide](guides/git-repositories.md) for credentials, API behavior, resource limits and upgrade instructions.
+
 ## Configuration
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `BCE_ADDR` | `:18181` | HTTP listen address |
 | `BCE_DATABASE_URL` | empty | PostgreSQL connection URL; empty = in-memory store |
+| `BCE_GIT_ENABLED` | `false` | Enable Git source management and synchronization |
+| `BCE_GIT_TEMP_DIR` | system temp `/bce-git` | Private Git temporary root, including persistent SSH `known_hosts` |
+| `BCE_GIT_SYNC_CONCURRENCY` | `2` | Maximum concurrent sync jobs; one job per owner |
+| `BCE_GIT_SYNC_TIMEOUT` | `10m` | Maximum sync duration (also bounded by the reader's 10-minute limit) |
 | `ACE_TOKEN` | `development-token` | Global bearer token for the ACE endpoints |
 | `BCE_ENCRYPTION_KEY` | empty | AES-256-GCM key for source encryption; required with PostgreSQL |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | First administrator username |
@@ -220,8 +243,12 @@ Full setup guide: [documentation](https://bce-doc.wxnext.top).
 ## Development
 
 ```bash
-go test ./...
+npm ci --prefix ui
 npm run build --prefix ui
+node --test ui/tests/contracts.test.mjs # Node.js 24+
+go test ./...
+# Optional real PostgreSQL/pgvector transaction and concurrency tests:
+BCE_TEST_POSTGRES_URL='postgresql://user:password@localhost/bce_test?sslmode=disable' go test -race ./internal/store
 ```
 
 The production container builds the frontend first and embeds it into the server; it also ships `bce-agent`. `bce-server` is compiled with CGO because of the tree-sitter AST chunker.

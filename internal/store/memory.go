@@ -11,14 +11,16 @@ import (
 )
 
 type Memory struct {
+	gitSources map[string]domain.GitSource
+	gitSyncs   map[string]domain.GitRepositorySync
 	mu         sync.RWMutex
 	users      map[string]domain.User
 	sessions   map[string]domain.Session
 	repos      map[string]domain.Repository
 	blobs      map[string]domain.Blob
 	files      map[string]map[string]domain.RepositoryFile
-	chunks   map[string][]domain.Chunk
-	postings map[string]map[string]int
+	chunks     map[string][]domain.Chunk
+	postings   map[string]map[string]int
 	// embeddings is the legacy keyspace (modelID -> chunkID -> vector) for
 	// hash-less chunks; hashEmb (modelID -> contentHash -> vector) is the
 	// content-addressed keyspace shared across identical chunks. chunkHash
@@ -35,13 +37,15 @@ type Memory struct {
 	announces  map[string]domain.Announcement
 	annDismiss map[string]string // userID -> dismissed announcement ID
 	userCkpts  map[string]string
-	aceUsage   map[string]*domain.ACEUsage             // key: userID|day|endpoint
-	aceProjs   map[string]map[string]domain.ACEProject // userID -> aceKey(name, branch) -> archive
-	quotaUsage map[string]int64                        // key: userID|day|kind
+	aceUsage   map[string]*domain.ACEUsage                // key: userID|day|endpoint
+	aceProjs   map[string]map[string]domain.ACEProject    // userID -> aceKey(name, branch) -> archive
+	quotaUsage map[string]int64                           // key: userID|day|kind
+	aceUploads map[string]map[string]aceUploadReservation // userID -> blob name -> pending archival
 }
 
 func NewMemory() *Memory {
 	return &Memory{
+		gitSources: map[string]domain.GitSource{}, gitSyncs: map[string]domain.GitRepositorySync{},
 		users: map[string]domain.User{}, sessions: map[string]domain.Session{},
 		repos: map[string]domain.Repository{}, blobs: map[string]domain.Blob{},
 		files: map[string]map[string]domain.RepositoryFile{}, jobs: map[string]domain.IndexJob{}, settings: map[string]string{},
@@ -49,7 +53,8 @@ func NewMemory() *Memory {
 		hashEmb: map[string]map[string][]float32{}, chunkHash: map[string]string{},
 		evalCases: map[string]domain.EvalCase{}, userCkpts: map[string]string{}, aceUsage: map[string]*domain.ACEUsage{},
 		aceProjs: map[string]map[string]domain.ACEProject{}, quotaUsage: map[string]int64{},
-		announces: map[string]domain.Announcement{}, annDismiss: map[string]string{},
+		aceUploads: map[string]map[string]aceUploadReservation{},
+		announces:  map[string]domain.Announcement{}, annDismiss: map[string]string{},
 	}
 }
 
@@ -202,6 +207,9 @@ func (m *Memory) UpdateRepository(_ context.Context, repo domain.Repository) err
 	if _, ok := m.repos[repo.ID]; !ok {
 		return ErrNotFound
 	}
+	if _, managed := m.gitSyncs[repo.ID]; managed {
+		return ErrConflict
+	}
 	m.repos[repo.ID] = repo
 	return nil
 }
@@ -232,9 +240,31 @@ func (m *Memory) ListRepositories(_ context.Context, ownerID string, all bool) (
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
 }
-func (m *Memory) PutBlob(_ context.Context, b domain.Blob) error {
+func (m *Memory) PutBlob(ctx context.Context, b domain.Blob) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if id := gitJobFromContext(ctx); id != "" {
+		j, ok := m.jobs[id]
+		if !ok || j.GitMetadata == nil {
+			return ErrNotFound
+		}
+		if err := m.gitCheckJob(j); err != nil {
+			return err
+		}
+		if j.GitMetadata.QuotaSettled {
+			return ErrConflict
+		}
+		allowed := false
+		for _, n := range m.snapshots[j.GitMetadata.CandidateSnapshotID].BlobNames {
+			if n == b.Name {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return ErrConflict
+		}
+	}
 	if _, ok := m.blobs[b.Name]; !ok {
 		m.blobs[b.Name] = b
 	}
@@ -265,6 +295,9 @@ func (m *Memory) BlobsByNames(_ context.Context, names []string) ([]domain.Blob,
 func (m *Memory) ReplaceRepositoryFiles(_ context.Context, repoID string, upserts []domain.RepositoryFile, deleted []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, managed := m.gitSyncs[repoID]; managed {
+		return ErrConflict
+	}
 	if _, ok := m.files[repoID]; !ok {
 		m.files[repoID] = map[string]domain.RepositoryFile{}
 	}
@@ -395,6 +428,7 @@ func (m *Memory) EmbeddingsByChunkIDs(_ context.Context, chunkIDs []string, mode
 	}
 	return out, nil
 }
+
 // VectorScores mirrors the in-database pgvector scoring with a plain Go inner
 // product; the memory store has no separation between storage and compute.
 func (m *Memory) VectorScores(_ context.Context, chunks []domain.Chunk, modelID string, query []float32) (map[string]float64, error) {
@@ -565,6 +599,9 @@ func (m *Memory) LatestSnapshot(_ context.Context) (domain.Snapshot, error) {
 	var latest domain.Snapshot
 	found := false
 	for _, s := range m.snapshots {
+		if s.SourceRevision != "" {
+			continue
+		}
 		if !found || s.CreatedAt.After(latest.CreatedAt) {
 			latest = s
 			found = true
@@ -603,6 +640,7 @@ func (m *Memory) UserOwnsSnapshot(_ context.Context, userID, snapshotID string) 
 	}
 	return false, nil
 }
+
 // aceKey is the per-user map key of one project row: (name, branch).
 func aceKey(name, branch string) string { return name + "\x00" + branch }
 
@@ -630,15 +668,10 @@ func (m *Memory) DeleteACEProject(_ context.Context, userID, name, branch string
 func (m *Memory) UserHeldBlobNames(_ context.Context, userID string, names []string) (map[string]bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	held := map[string]bool{}
-	for _, pr := range m.aceProjs[userID] {
-		for _, name := range m.snapshots[pr.SnapshotID].BlobNames {
-			held[name] = true
-		}
-	}
+	held := m.gitHeld(userID, time.Now())
 	out := map[string]bool{}
 	for _, name := range names {
-		if held[name] {
+		if _, exists := m.blobs[name]; held[name] && exists {
 			out[name] = true
 		}
 	}
@@ -658,17 +691,7 @@ func (m *Memory) RenameACEJobs(_ context.Context, userID, from, to string) error
 func (m *Memory) UserStorageBytes(_ context.Context, userID string) (int64, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	seen := map[string]bool{}
-	var total int64
-	for _, pr := range m.aceProjs[userID] {
-		for _, name := range m.snapshots[pr.SnapshotID].BlobNames {
-			if seen[name] {
-				continue
-			}
-			seen[name] = true
-			total += int64(len(m.blobs[name].Content))
-		}
-	}
+	total, _ := m.gitUsage(userID)
 	return total, nil
 }
 func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string) error {
@@ -742,6 +765,11 @@ func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string)
 			delete(candidates, f.BlobName)
 		}
 	}
+	for _, reservations := range m.aceUploads {
+		for n := range reservations {
+			delete(candidates, n)
+		}
+	}
 	for blobName := range candidates {
 		for _, c := range m.chunks[blobName] {
 			for _, byChunk := range m.postings {
@@ -765,7 +793,27 @@ func (m *Memory) SaveACEProject(_ context.Context, userID string, ref domain.ACE
 	if m.aceProjs[userID] == nil {
 		m.aceProjs[userID] = map[string]domain.ACEProject{}
 	}
-	m.aceProjs[userID][aceKey(ref.Name, ref.Branch)] = domain.ACEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, SnapshotID: ref.SnapshotID, UpdatedAt: time.Now()}
+	key := aceKey(ref.Name, ref.Branch)
+	old, existed := m.aceProjs[userID][key]
+	m.aceProjs[userID][key] = domain.ACEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, SnapshotID: ref.SnapshotID, UpdatedAt: time.Now()}
+	limits, err := m.gitLimits()
+	if err == nil {
+		stored, pending := m.gitUsage(userID)
+		err = checkAdmission(m.users[userID], stored, pending, 0, 0, 0, limits)
+	}
+	if err != nil {
+		if existed {
+			m.aceProjs[userID][key] = old
+		} else {
+			delete(m.aceProjs[userID], key)
+		}
+		return err
+	}
+	for _, n := range m.snapshots[ref.SnapshotID].BlobNames {
+		if _, exists := m.blobs[n]; exists {
+			delete(m.aceUploads[userID], n)
+		}
+	}
 	return nil
 }
 func (m *Memory) EnsureACEProject(_ context.Context, userID string, ref domain.ACEProjectRef) (bool, error) {
@@ -843,6 +891,7 @@ func (m *Memory) aceProjectStats(pr domain.ACEProject, userID, modelID string) d
 	pr.FileCount = len(files)
 	return pr
 }
+
 // QuotaZone is where the daily quota and usage day rolls over: Beijing time
 // (fixed UTC+8, no DST), matching sqlToday on the Postgres side.
 var QuotaZone = time.FixedZone("Asia/Shanghai", 8*60*60)
@@ -993,7 +1042,7 @@ func (m *Memory) ResetQuotaUsage(_ context.Context, userID string) error {
 func (m *Memory) CreateJob(_ context.Context, j domain.IndexJob) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.jobs[j.ID] = j
+	m.jobs[j.ID] = cloneGitJob(j)
 	return nil
 }
 func (m *Memory) UpdateJob(_ context.Context, j domain.IndexJob) error {
@@ -1002,7 +1051,7 @@ func (m *Memory) UpdateJob(_ context.Context, j domain.IndexJob) error {
 	if _, ok := m.jobs[j.ID]; !ok {
 		return ErrNotFound
 	}
-	m.jobs[j.ID] = j
+	m.jobs[j.ID] = cloneGitJob(j)
 	return nil
 }
 func (m *Memory) JobByID(_ context.Context, id string) (domain.IndexJob, error) {
@@ -1012,7 +1061,7 @@ func (m *Memory) JobByID(_ context.Context, id string) (domain.IndexJob, error) 
 	if !ok {
 		return domain.IndexJob{}, ErrNotFound
 	}
-	return j, nil
+	return cloneGitJob(j), nil
 }
 func (m *Memory) ListJobs(_ context.Context, ownerID string, all bool, limit int) ([]domain.IndexJob, error) {
 	m.mu.RLock()
@@ -1020,7 +1069,7 @@ func (m *Memory) ListJobs(_ context.Context, ownerID string, all bool, limit int
 	out := []domain.IndexJob{}
 	for _, v := range m.jobs {
 		if all || v.OwnerID == ownerID {
-			out = append(out, v)
+			out = append(out, cloneGitJob(v))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
@@ -1035,7 +1084,7 @@ func (m *Memory) JobsByStatus(_ context.Context, status domain.JobStatus) ([]dom
 	out := []domain.IndexJob{}
 	for _, v := range m.jobs {
 		if v.Status == status {
-			out = append(out, v)
+			out = append(out, cloneGitJob(v))
 		}
 	}
 	return out, nil

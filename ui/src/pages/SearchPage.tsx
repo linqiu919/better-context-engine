@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Loading, Select } from '@geist-ui/core'
 import { Play } from '@geist-ui/icons'
-import { api, jsonBody } from '../api'
+import { APIError, api, jsonBody } from '../api'
 import type { AceProject, SearchResponse } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
@@ -11,6 +11,7 @@ import { compact, ms, projectLabel } from '../lib/format'
 import { useGlide } from '../hooks/useGlide'
 import { indexState } from '../lib/indexState'
 import { LoadError } from '../components/LoadError'
+import { canInspect, projectKey, projectChoiceQualifier } from '../lib/projects'
 
 // SearchPage runs a retrieval against one of the user's ready projects and
 // shows why each fragment was selected (ACE response + ranked hits).
@@ -18,43 +19,59 @@ export function SearchPage(){
   const {t}=useI18n()
   const [projects,setProjects]=useState<AceProject[]>([]),[project,setProject]=useState(''),[query,setQuery]=useState('')
   const [result,setResult]=useState<SearchResponse|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('')
-  const [listError,setListError]=useState('')
-  const isReady=(p:AceProject)=>indexState(p).kind==='ready'
+  const [listError,setListError]=useState(''),[listLoading,setListLoading]=useState(false)
+  const requestSequence=useRef(0),listSequence=useRef(0)
+  const isReady=canInspect
+  const selected=projects.find(p=>projectKey(p)===project)
   // Same lifecycle reading as the projects table: an empty snapshot shows
   // "—", never a perpetual "Indexing".
-  const optionLabel=(p:AceProject)=>{const s=indexState(p),name=projectLabel(p.name,p.branch);return s.kind==='ready'?name:s.kind==='indexing'?`${name} · ${t('Indexing')} ${s.pct}%`:`${name} · —`}
-  const loadProjects=()=>{
-    setListError('')
-    api<{projects:AceProject[]}>('/api/v1/me/ace-projects').then(v=>{
-      const withSnapshot=v.projects.filter(p=>p.snapshot_id)
-      setProjects(withSnapshot)
-      const first=withSnapshot.find(isReady)
-      if(first)setProject(cur=>cur||first.snapshot_id)
-    }).catch(e=>setListError((e as Error).message))
+  const optionLabel=(p:AceProject)=>{const s=indexState(p),qualifier=projectChoiceQualifier(p,projects,t(p.source==='git'?'Git managed':'MCP workspace')),name=projectLabel(p.name,p.branch)+(qualifier?` · ${qualifier}`:'');return isReady(p)?name:!p.snapshot_id?`${name} · ${t('Not published')}`:s.kind==='indexing'?`${name} · ${t('Indexing')} ${s.pct}%`:`${name} · —`}
+  const loadProjects=(preferredProject?:string)=>{
+    const sequence=++listSequence.current
+    requestSequence.current++
+    setListError('');setListLoading(true);setResult(null);setError('');setBusy(false)
+    api<{projects:AceProject[]}>('/api/v1/me/ace-projects?include_git=true').then(v=>{
+      if(sequence!==listSequence.current)return
+      const items=v.projects||[]
+      setProjects(items)
+      const requested=new URLSearchParams(location.hash.split('?')[1]||'').get('project')
+      setProject(cur=>{
+        const target=preferredProject||requested||cur
+        return items.some(p=>projectKey(p)===target)?target:preferredProject?'':projectKeyOrEmpty(items.find(isReady))
+      })
+    }).catch(e=>{if(sequence===listSequence.current)setListError((e as Error).message)}).finally(()=>{if(sequence===listSequence.current)setListLoading(false)})
   }
-  useEffect(loadProjects,[])
+  useEffect(()=>{loadProjects();const change=()=>{if(location.hash.split('?')[0]==='#search')loadProjects()};window.addEventListener('hashchange',change);return()=>{listSequence.current++;requestSequence.current++;window.removeEventListener('hashchange',change)}},[])
   const run=async()=>{
-    if(busy)return
+    if(busy||!selected||!isReady(selected)||listLoading||!query.trim())return
     // A failed run clears the previous result so its fragments are never
     // shown under the new query's error.
     setBusy(true);setError('')
-    try{setResult(await api('/api/v1/search/inspect',{method:'POST',...jsonBody({snapshot_id:project,query,max_output_length:0})}))}
-    catch(e){setError((e as Error).message);setResult(null)}
-    finally{setBusy(false)}
+    const sequence=++requestSequence.current
+    try{const response=await api<SearchResponse>('/api/v1/search/inspect',{method:'POST',...jsonBody({snapshot_id:selected.snapshot_id,query,max_output_length:0})});if(sequence===requestSequence.current)setResult(response)}
+    catch(e){
+      if(sequence!==requestSequence.current)return
+      if(e instanceof APIError&&e.status===404){
+        loadProjects(project)
+        setError(t('This snapshot is no longer available. Please retry after the project list reloads.'))
+      }else setError((e as Error).message)
+      setResult(null)
+    }
+    finally{if(sequence===requestSequence.current)setBusy(false)}
   }
   return <>
     <PageHeader title={t('Search inspect')} description={t('See exactly why a context fragment was selected.')}/>
     <div className="search-workbench">
       <section className="query-panel">
         <label>{t('Project')}</label>
-        <Select width="100%" value={project} onChange={v=>setProject(String(v))}>
-          {projects.map(p=><Select.Option key={(p.owner_id||'')+p.name+'\n'+(p.branch||'')} value={p.snapshot_id} disabled={!isReady(p)}>{optionLabel(p)}</Select.Option>)}
+        <Select width="100%" value={project} disabled={busy||listLoading} onChange={v=>{setProject(String(v));setResult(null);setError('')}}>
+          {projects.map(p=><Select.Option key={projectKey(p)} value={projectKey(p)} title={p.source==='git'?p.remote_url:undefined} disabled={!isReady(p)}>{optionLabel(p)}</Select.Option>)}
         </Select>
-        {listError&&<LoadError error={listError} onRetry={loadProjects}/>}
+        {listError&&<LoadError error={listError} onRetry={()=>loadProjects(project)}/>}
         <label>{t('Information request')}</label>
-        <textarea value={query} onChange={e=>setQuery(e.target.value)} rows={7} placeholder={t('e.g. Where is authentication implemented?')}/>
+        <textarea value={query} disabled={busy} onChange={e=>{setQuery(e.target.value);setResult(null);setError('')}} rows={7} placeholder={t('e.g. Where is authentication implemented?')}/>
         <div className="query-hints"><span>{t('Natural language')}</span><span>{t('Account token budget')}</span><span>{t('Workspace overlay')}</span></div>
-        <div className="query-actions"><Button auto type="secondary" icon={<Play/>} loading={busy} disabled={!project||!query.trim()} onClick={run}>{t('Run retrieval')}</Button></div>
+        <div className="query-actions"><Button auto type="secondary" icon={<Play/>} loading={busy} disabled={!selected||!isReady(selected)||!query.trim()||listLoading} onClick={run}>{t('Run retrieval')}</Button></div>
         {error&&<p className="form-error">{error}</p>}
       </section>
       <section className="result-panel">
@@ -65,6 +82,8 @@ export function SearchPage(){
     </div>
   </>
 }
+
+const projectKeyOrEmpty=(p?:AceProject)=>p?projectKey(p):''
 
 function SearchResults({result}:{result:SearchResponse}){
   const {t}=useI18n()
