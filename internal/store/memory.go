@@ -492,13 +492,13 @@ func topKeysByScore[V int | float64](scores map[string]V, k int) []string {
 	}
 	return keys
 }
-func (m *Memory) BlobsMissingEmbeddings(_ context.Context, modelID string, limit int) ([]string, error) {
+func (m *Memory) BlobsMissingEmbeddings(_ context.Context, modelID string, dimensions, limit int) ([]string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	names := []string{}
 	for blobName, chunks := range m.chunks {
 		for _, c := range chunks {
-			if _, ok := m.vectorForChunk(c.ID, modelID); !ok {
+			if vector, ok := m.vectorForChunk(c.ID, modelID); !ok || (dimensions > 0 && len(vector) != dimensions) {
 				names = append(names, blobName)
 				break
 			}

@@ -34,19 +34,12 @@ export function InfrastructurePage(){
     <RegistrationPanel/>
     <Panel title={t('Retrieval configuration')} meta="ADMIN ONLY">
       <p className="settings-intro">{t('Only administrators can change these values. Changes are persisted and audited.')}</p>
-      {/* Two symmetric provider blocks, same field order: provider → URL →
-          keys → models. Each block owns its credentials; the old shared-key
-          section is gone (the env-level fallback still exists server-side). */}
-      {/* One card per provider connection, both with the same anatomy:
-          head (path eyebrow + role) → connection cluster → models cluster.
-          The rerank feature nests inside the semantic card with its toggle
-          as the block's master switch. */}
       <div className="model-cards">
         <section className="model-card model-card-semantic">
           <header className="model-card-head">
-            <span className="mc-eyebrow">SEMANTIC · EMBEDDING + RERANK</span>
-            <h3>{t('Embedding & reranker')}</h3>
-            <p>{t('Both models come from the same provider: one endpoint and key, two model names.')}</p>
+            <span className="mc-eyebrow">SEMANTIC · EMBEDDING</span>
+            <h3>{t('Embedding model')}</h3>
+            <p>{t('Creates vectors for indexing and semantic retrieval.')}</p>
           </header>
           <div className="mc-cluster">
             <span className="mc-cluster-label">{t('Connection')}</span>
@@ -62,21 +55,34 @@ export function InfrastructurePage(){
               <Setting label={t('Embedding model')}><input value={settings.embedding_model} onChange={e=>update('embedding_model',e.target.value)} placeholder="voyage-code-4"/></Setting>
               <Setting label={t('Dimensions')}><input type="number" min="128" max="8192" value={settings.embedding_dimensions} onChange={e=>update('embedding_dimensions',Number(e.target.value)||0)}/></Setting>
             </div>
-            <div className="mc-feature">
-              <div className="mc-feature-head">
-                <div>
-                  <strong>{t('Reranker')}</strong>
-                  <small>{t('Cross-encoder pass over the top candidates.')}</small>
-                </div>
-                <label className="toggle"><input type="checkbox" checked={settings.reranker_enabled} onChange={e=>update('reranker_enabled',e.target.checked)}/><span/></label>
-              </div>
-              {settings.reranker_enabled&&<div className="mc-row mc-row-model">
+          </div>
+          <ModelTest target="embedding" settings={settings}/>
+        </section>
+        <section className="model-card model-card-semantic">
+          <header className="model-card-head">
+            <span className="mc-eyebrow">SEMANTIC · RERANK</span>
+            <div className="mc-feature-head">
+              <h3>{t('Reranker')}</h3>
+              <label className="toggle"><input type="checkbox" aria-label={t('Enable reranker')} checked={settings.reranker_enabled} onChange={e=>update('reranker_enabled',e.target.checked)}/><span/></label>
+            </div>
+            <p>{t('Cross-encoder pass over the top candidates.')}</p>
+          </header>
+          <fieldset className="mc-fields" disabled={!settings.reranker_enabled}>
+            <div className="mc-cluster">
+              <span className="mc-cluster-label">{t('Connection')}</span>
+              <Setting label={t('Service URL')}><input value={settings.reranker_url} onChange={e=>{update('reranker_url',e.target.value);if(!e.target.value.trim())update('reranker_api_key','')}} placeholder={t('Leave empty to reuse embedding connection')}/></Setting>
+              <small className="setting-hint">{settings.reranker_url.trim()?t('Uses only reranker API keys. Leave keys empty for an anonymous service.'):t('Reuse embedding connection')}{' '}{t('Clearing values restores deployment defaults, when configured.')}</small>
+              <ApiKeysField value={settings.reranker_api_key} onChange={v=>update('reranker_api_key',v)} disabled={!settings.reranker_url.trim()}/>
+            </div>
+            <div className="mc-cluster">
+              <span className="mc-cluster-label">{t('Models')}</span>
+              <div className="mc-row mc-row-model">
                 <Setting label={t('Reranker model')}><input value={settings.reranker_model} onChange={e=>update('reranker_model',e.target.value)} placeholder="rerank-2.5"/></Setting>
                 <Setting label={t('Reranker Top-K')}><input type="number" min="1" max="200" value={settings.reranker_top_k} onChange={e=>update('reranker_top_k',Number(e.target.value)||0)}/></Setting>
-              </div>}
+              </div>
             </div>
-          </div>
-          <ModelTest target="semantic" settings={settings}/>
+          </fieldset>
+          <ModelTest target="reranker" settings={settings} disabled={!settings.reranker_enabled}/>
         </section>
         <section className="model-card model-card-language">
           <header className="model-card-head">
@@ -112,7 +118,7 @@ export function InfrastructurePage(){
           <ModelTest target="language" settings={settings}/>
         </section>
       </div>
-      {error&&<p className="form-error">{error}</p>}
+      {error&&<p className="form-error">{t(error)}</p>}
       <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto type="secondary" loading={busy} onClick={save}>{t('Save configuration')}</Button></div>
     </Panel>
   </>
@@ -155,16 +161,16 @@ const maskKey=(k:string)=>k.length<=12?'•'.repeat(k.length):`${k.slice(0,4)}${
 // ApiKeysField shows stored keys masked (one per line) until the eye toggle
 // reveals the editable plaintext. Not built on <Setting>: its <label> would
 // retarget label clicks onto the toggle button.
-function ApiKeysField({value,onChange}:{value:string;onChange:(v:string)=>void}){
+function ApiKeysField({value,onChange,disabled=false}:{value:string;onChange:(v:string)=>void;disabled?:boolean}){
   const {t}=useI18n()
   const [shown,setShown]=useState(false)
   const masked=!shown&&value.trim()!==''
   const display=masked?value.split(/\r?\n/).map(line=>line.trim()&&maskKey(line.trim())).join('\n'):value
   return <div className="setting-field">
     <span className="setting-field-head">{t('API keys')}
-      {value.trim()!==''&&<button type="button" className="icon-toggle" onClick={()=>setShown(v=>!v)} title={shown?t('Hide keys'):t('Show keys')} aria-label={shown?t('Hide keys'):t('Show keys')}>{shown?<EyeOff size={13}/>:<Eye size={13}/>}</button>}
+      {value.trim()!==''&&<button type="button" className="icon-toggle" disabled={disabled} onClick={()=>setShown(v=>!v)} title={shown?t('Hide keys'):t('Show keys')} aria-label={shown?t('Hide keys'):t('Show keys')}>{shown?<EyeOff size={13}/>:<Eye size={13}/>}</button>}
     </span>
-    <textarea className="api-keys-input" rows={2} autoComplete="off" spellCheck={false} value={display} readOnly={masked}
+    <textarea className="api-keys-input" rows={2} autoComplete="off" spellCheck={false} value={display} readOnly={masked} disabled={disabled}
       onChange={e=>onChange(e.target.value)} onFocus={()=>{if(masked)setShown(true)}}
       placeholder={t('One per line; multiple keys are load-balanced')}/>
   </div>
@@ -199,7 +205,7 @@ function ProviderTagsField({value,onChange}:{value:string[];onChange:(v:string[]
 // the live provider. Results are dropped whenever the form changes so a stale
 // pass never vouches for edited values; the sequence number also drops a test
 // still in flight when the form changed, instead of letting it land late.
-function ModelTest({target,settings}:{target:'semantic'|'language';settings:RetrievalSettings}){
+function ModelTest({target,settings,disabled=false}:{target:'embedding'|'reranker'|'language';settings:RetrievalSettings;disabled?:boolean}){
   const {t}=useI18n()
   const [busy,setBusy]=useState(false)
   const [result,setResult]=useState<ModelTestResult|null>(null)
@@ -218,7 +224,7 @@ function ModelTest({target,settings}:{target:'semantic'|'language';settings:Retr
   return <div className="mc-test">
     <div className="mc-test-head">
       <small>{t('Tests the values in this card before saving.')}</small>
-      <Button auto scale={0.7} loading={busy} onClick={run}>{t('Test connection')}</Button>
+      <Button auto scale={0.7} loading={busy} disabled={disabled} onClick={run}>{t('Test connection')}</Button>
     </div>
     {error&&<p className="form-error">{error}</p>}
     {result&&<ul className="mc-test-results">
@@ -226,7 +232,7 @@ function ModelTest({target,settings}:{target:'semantic'|'language';settings:Retr
         {c.ok?<CheckInCircle size={14}/>:<XCircle size={14}/>}
         <div>
           <strong>{label[c.name]??c.name}</strong><code>{c.model||'—'}</code>{c.ms>0&&<span className="mc-test-ms">{c.ms} ms</span>}
-          <p>{c.detail}</p>
+          <p>{t(c.detail)}</p>
         </div>
       </li>)}
     </ul>}

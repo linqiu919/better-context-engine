@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -865,7 +866,7 @@ func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
 	// the whole pipeline and any file change misses naturally. Usage and
 	// quota accounting stay identical to a real search.
 	maxOutput := userMaxOutput(r, req.MaxOutput)
-	cacheKey := searchCacheKey(checkpointID, req.InformationRequest, maxOutput)
+	cacheKey := searchCacheKey(checkpointID, req.InformationRequest, maxOutput, s.indexer.RerankerConfigFingerprint(r.Context()))
 	if entry, ok := s.searchCacheGet(r.Context(), cacheKey); ok {
 		// Cache hits skip the pipeline and thus record no latency sample; this
 		// 1/0 sample is what the analytics hit-rate and QPS curves read.
@@ -1681,6 +1682,8 @@ func (s *Server) retrievalSettings(ctx context.Context) domain.RetrievalSettings
 		EmbeddingModel:          get("embedding_model", s.config.EmbeddingModel),
 		EmbeddingDimensions:     getInt("embedding_dimensions", s.config.EmbeddingDimensions),
 		RerankerEnabled:         getBool("reranker_enabled", true),
+		RerankerURL:             get("reranker_url", s.config.RerankerURL),
+		RerankerAPIKey:          get("reranker_api_key", s.config.RerankerAPIKey),
 		RerankerModel:           get("reranker_model", s.config.RerankerModel),
 		RerankerTopK:            getInt("reranker_top_k", s.config.RerankerTopK),
 		EnhancerProvider:        get("enhancer_provider", "openai-compatible"),
@@ -1770,12 +1773,16 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var checks []indexer.ModelCheck
 	switch req.Target {
+	case "embedding":
+		checks = s.indexer.TestEmbeddingModel(r.Context(), req.Settings)
+	case "reranker":
+		checks = s.indexer.TestRerankerModel(r.Context(), req.Settings)
 	case "semantic":
 		checks = s.indexer.TestSemanticModels(r.Context(), req.Settings)
 	case "language":
 		checks = s.indexer.TestLanguageModels(r.Context(), req.Settings)
 	default:
-		writeError(w, 400, "target must be semantic or language")
+		writeError(w, 400, "target must be embedding, reranker, semantic or language")
 		return
 	}
 	ok := true
@@ -1792,11 +1799,23 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 	current := s.retrievalSettings(r.Context())
+	stored, err := s.store.GetSettings(r.Context())
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	// Preserve raw overrides when omitted; effective environment defaults
+	// must not become pinned by an unrelated settings update.
+	current.RerankerURL = stored["reranker_url"]
+	current.RerankerAPIKey = stored["reranker_api_key"]
 	// summary_budget needs present/absent detection: 0 is a meaningful value
 	// (LLM tier off), so the shadowing pointer distinguishes it from omitted.
 	var req struct {
 		domain.RetrievalSettings
-		SummaryBudget *int `json:"summary_budget"`
+		SummaryBudget   *int    `json:"summary_budget"`
+		RerankerEnabled *bool   `json:"reranker_enabled"`
+		RerankerURL     *string `json:"reranker_url"`
+		RerankerAPIKey  *string `json:"reranker_api_key"`
 		// The dedicated keys also need present/absent detection: submitting an
 		// explicit empty string clears the override back to the fallback key.
 		EmbeddingAPIKey *string `json:"embedding_api_key"`
@@ -1822,7 +1841,15 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	if req.EmbeddingDimensions > 0 {
 		current.EmbeddingDimensions = req.EmbeddingDimensions
 	}
-	current.RerankerEnabled = req.RerankerEnabled
+	if req.RerankerEnabled != nil {
+		current.RerankerEnabled = *req.RerankerEnabled
+	}
+	if req.RerankerURL != nil {
+		current.RerankerURL = strings.TrimSpace(*req.RerankerURL)
+	}
+	if req.RerankerAPIKey != nil {
+		current.RerankerAPIKey = strings.TrimSpace(*req.RerankerAPIKey)
+	}
 	if req.RerankerModel != "" {
 		current.RerankerModel = req.RerankerModel
 	}
@@ -1875,14 +1902,33 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "reasoning tokens must be between 0 and 8192")
 		return
 	}
-	values := map[string]string{"embedding_provider": current.EmbeddingProvider, "embedding_url": current.EmbeddingURL, "embedding_model": current.EmbeddingModel, "embedding_dimensions": strconv.Itoa(current.EmbeddingDimensions), "reranker_enabled": strconv.FormatBool(current.RerankerEnabled), "reranker_model": current.RerankerModel, "reranker_top_k": strconv.Itoa(current.RerankerTopK), "enhancer_provider": current.EnhancerProvider, "enhancer_url": current.EnhancerURL, "enhancer_model": current.EnhancerModel, "summary_model": current.SummaryModel, "summary_budget": strconv.Itoa(current.SummaryBudget), "embedding_api_key": current.EmbeddingAPIKey, "enhancer_api_key": current.EnhancerAPIKey, "enhancer_providers": strings.Join(current.EnhancerProviders, ","), "enhancer_reasoning_effort": current.EnhancerReasoningEffort, "enhancer_reasoning_tokens": strconv.Itoa(current.EnhancerReasoningTokens)}
+	// Empty overrides restore deployment defaults. An independent connection
+	// may be anonymous, but a key alone cannot override the shared connection.
+	rerankerURL, rerankerKey := current.RerankerURL, current.RerankerAPIKey
+	if rerankerURL == "" {
+		rerankerURL = s.config.RerankerURL
+	}
+	if rerankerKey == "" {
+		rerankerKey = s.config.RerankerAPIKey
+	}
+	if rerankerURL == "" && rerankerKey != "" {
+		writeError(w, 400, "reranker service URL is required when API keys are configured")
+		return
+	}
+	if rerankerURL != "" {
+		u, err := url.Parse(rerankerURL)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			writeError(w, 400, "reranker service URL must be an HTTP or HTTPS URL")
+			return
+		}
+	}
+	values := map[string]string{"embedding_provider": current.EmbeddingProvider, "embedding_url": current.EmbeddingURL, "embedding_model": current.EmbeddingModel, "embedding_dimensions": strconv.Itoa(current.EmbeddingDimensions), "reranker_enabled": strconv.FormatBool(current.RerankerEnabled), "reranker_url": current.RerankerURL, "reranker_api_key": current.RerankerAPIKey, "reranker_model": current.RerankerModel, "reranker_top_k": strconv.Itoa(current.RerankerTopK), "enhancer_provider": current.EnhancerProvider, "enhancer_url": current.EnhancerURL, "enhancer_model": current.EnhancerModel, "summary_model": current.SummaryModel, "summary_budget": strconv.Itoa(current.SummaryBudget), "embedding_api_key": current.EmbeddingAPIKey, "enhancer_api_key": current.EnhancerAPIKey, "enhancer_providers": strings.Join(current.EnhancerProviders, ","), "enhancer_reasoning_effort": current.EnhancerReasoningEffort, "enhancer_reasoning_tokens": strconv.Itoa(current.EnhancerReasoningTokens)}
 	if err := s.store.SetSettings(r.Context(), values); err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
 	s.audit(r.Context(), currentUser(r), "retrieval_settings.update", "system", "retrieval", "success", map[string]any{"embedding_model": current.EmbeddingModel, "reranker_model": current.RerankerModel})
-	current.UpdatedAt = time.Now()
-	writeJSON(w, 200, current)
+	writeJSON(w, 200, s.retrievalSettings(r.Context()))
 }
 func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
 	events, err := s.store.ListAudit(r.Context(), 250)

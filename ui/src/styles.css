@@ -1761,8 +1761,7 @@ code::after {
    product's retrieval-path legend hues — semantic blue for embedding+rerank,
    enhance amber for the chat-model path — so the settings speak the same
    color language as the fusion diagram and usage charts. */
-/* Cards stretch to the row height (no align-items:start), so the pair always
-   reads as one aligned band regardless of which side has more fields. */
+/* Embedding and reranker cards align; the chat connection spans both columns. */
 .model-cards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1788,7 +1787,9 @@ code::after {
   background: var(--mc-accent);
 }
 .model-card-semantic { --mc-accent: var(--blue); }
-.model-card-language { --mc-accent: var(--warn); }
+.model-card-language { --mc-accent: var(--warn); grid-column: 1 / -1; }
+.mc-fields { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 18px; }
+.mc-fields:disabled { opacity: .6; }
 .model-card-head { display: flex; flex-direction: column; gap: 4px; }
 .mc-eyebrow {
   font: 10px var(--font-mono);
@@ -1815,19 +1816,7 @@ code::after {
 .mc-row .setting-field { justify-content: end; }
 .mc-row-provider { grid-template-columns: minmax(0, 158px) minmax(0, 1fr); }
 .mc-row-model { grid-template-columns: minmax(0, 1fr) minmax(0, 112px); }
-/* Nested feature block: the toggle is the block's master switch, its fields
-   only exist while the feature is on. */
-.mc-feature {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
 .mc-feature-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.mc-feature-head strong { display: block; font-size: 12px; }
-.mc-feature-head small { display: block; margin-top: 2px; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
 .settings-section + .settings-section {
   margin-top: 22px;
   padding-top: 20px;

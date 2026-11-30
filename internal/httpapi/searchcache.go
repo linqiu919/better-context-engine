@@ -16,8 +16,9 @@ import (
 // entire workspace content: the same (checkpoint, query, output cap) triple
 // deterministically describes the same retrieval. Any file change produces a
 // different checkpoint ID, so stale entries become unreachable instead of
-// needing invalidation. The TTL only bounds staleness against things outside
-// the key — model or retrieval-settings changes in the admin console.
+// needing invalidation. The resolved reranker fingerprint also isolates
+// connection/model changes, including single-flight requests already running.
+// The TTL bounds staleness against other retrieval-settings changes.
 //
 // Redis-only by design: a cache is an optional accelerator, so there is no
 // in-process fallback; without Redis every search just runs the pipeline.
@@ -34,8 +35,8 @@ type searchCacheEntry struct {
 // The same key also isolates the single-flight group used by aceSearch.
 const searchCacheRevision = "broad-shape-v2"
 
-func searchCacheKey(checkpointID, query string, maxOutput int) string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s", searchCacheRevision, checkpointID, maxOutput, query)))
+func searchCacheKey(checkpointID, query string, maxOutput int, rerankerFingerprint string) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s|%s", searchCacheRevision, checkpointID, maxOutput, query, rerankerFingerprint)))
 	return redisKeyPrefix + "scache:" + hex.EncodeToString(h[:])
 }
 

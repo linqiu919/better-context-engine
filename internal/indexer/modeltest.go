@@ -58,15 +58,21 @@ func runCheck(ctx context.Context, name, model string, probe func(context.Contex
 	return check
 }
 
-// TestSemanticModels probes the embedding model and, when enabled, the
-// reranker sharing its endpoint and key.
+// TestSemanticModels retains the combined probe for existing clients.
 func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSettings) []ModelCheck {
-	keys := s.probeKeys(ctx, rs.EmbeddingAPIKey)
+	checks := s.TestEmbeddingModel(ctx, rs)
+	if rs.RerankerEnabled {
+		checks = append(checks, s.TestRerankerModel(ctx, rs)...)
+	}
+	return checks
+}
+
+func (s *Service) TestEmbeddingModel(ctx context.Context, rs domain.RetrievalSettings) []ModelCheck {
 	if strings.TrimSpace(rs.EmbeddingURL) == "" {
 		return []ModelCheck{{Name: "embedding", Model: rs.EmbeddingModel, Detail: "service URL is not configured"}}
 	}
-	ecfg := EmbeddingConfig{Provider: rs.EmbeddingProvider, URL: rs.EmbeddingURL, Model: rs.EmbeddingModel, APIKeys: keys, Dimensions: rs.EmbeddingDimensions}
-	checks := []ModelCheck{runCheck(ctx, "embedding", rs.EmbeddingModel, func(ctx context.Context) (string, error) {
+	ecfg := EmbeddingConfig{Provider: rs.EmbeddingProvider, URL: rs.EmbeddingURL, Model: rs.EmbeddingModel, APIKeys: s.probeKeys(ctx, rs.EmbeddingAPIKey), Dimensions: rs.EmbeddingDimensions}
+	return []ModelCheck{runCheck(ctx, "embedding", rs.EmbeddingModel, func(ctx context.Context) (string, error) {
 		vector, err := embedQuery(ctx, ecfg, "where is the http request handler")
 		if err != nil {
 			return "", err
@@ -78,23 +84,29 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 		}
 		return fmt.Sprintf("%d dimensions", len(vector)), nil
 	})}
-	if rs.RerankerEnabled {
-		rcfg := RerankConfig{Enabled: true, URL: rs.EmbeddingURL, Model: rs.RerankerModel, APIKeys: keys}
-		checks = append(checks, runCheck(ctx, "reranker", rs.RerankerModel, func(ctx context.Context) (string, error) {
-			scores, err := rerankDocuments(ctx, rcfg, "parse json request body", []string{
-				"func decode(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decode(v) }",
-				"body { margin: 0; font-family: sans-serif; }",
-			})
-			if err != nil {
-				return "", err
-			}
-			if len(scores) != 2 {
-				return "", fmt.Errorf("expected 2 scores, got %d", len(scores))
-			}
-			return fmt.Sprintf("scores %.3f / %.3f", scores[0], scores[1]), nil
-		}))
+}
+
+func (s *Service) TestRerankerModel(ctx context.Context, rs domain.RetrievalSettings) []ModelCheck {
+	if strings.TrimSpace(rs.RerankerURL) == "" && strings.TrimSpace(s.defaults.RerankerURL) == "" && strings.TrimSpace(rs.RerankerAPIKey) != "" {
+		return []ModelCheck{{Name: "reranker", Model: rs.RerankerModel, Detail: "reranker service URL is required when API keys are configured"}}
 	}
-	return checks
+	rcfg := s.resolveRerankConfig(rs, s.probeKeys(ctx, rs.EmbeddingAPIKey))
+	if strings.TrimSpace(rcfg.URL) == "" {
+		return []ModelCheck{{Name: "reranker", Model: rs.RerankerModel, Detail: "service URL is not configured"}}
+	}
+	return []ModelCheck{runCheck(ctx, "reranker", rs.RerankerModel, func(ctx context.Context) (string, error) {
+		scores, err := rerankDocuments(ctx, rcfg, "parse json request body", []string{
+			"func decode(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decode(v) }",
+			"body { margin: 0; font-family: sans-serif; }",
+		})
+		if err != nil {
+			return "", err
+		}
+		if len(scores) != 2 {
+			return "", fmt.Errorf("expected 2 scores, got %d", len(scores))
+		}
+		return fmt.Sprintf("scores %.3f / %.3f", scores[0], scores[1]), nil
+	})}
 }
 
 // TestLanguageModels sends one tiny chat completion to the enhancer model and

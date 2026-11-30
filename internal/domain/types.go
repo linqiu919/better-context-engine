@@ -40,7 +40,7 @@ type User struct {
 	// DefaultAutoPurgeDays; user-editable from the account settings page.
 	AutoPurgeDays int       `json:"auto_purge_days"`
 	CreatedAt     time.Time `json:"created_at"`
-	LastActiveAt    time.Time `json:"last_active_at"`
+	LastActiveAt  time.Time `json:"last_active_at"`
 }
 
 // DefaultAutoPurgeDays is the idle-project cleanup window every new account
@@ -165,7 +165,7 @@ type ChunkEmbedding struct {
 // keeps workspace correctness decoupled from index freshness.
 type Snapshot struct {
 	ID           string    `json:"id"`
-	RepositoryID string `json:"repository_id,omitempty"`
+	RepositoryID string    `json:"repository_id,omitempty"`
 	ParentID     string    `json:"parent_id,omitempty"`
 	BlobNames    []string  `json:"blob_names,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -411,9 +411,11 @@ type RetrievalSettings struct {
 	EmbeddingURL        string `json:"embedding_url"`
 	EmbeddingModel      string `json:"embedding_model"`
 	EmbeddingDimensions int    `json:"embedding_dimensions"`
-	// The reranker shares the embedding provider/URL/key; it only carries its
-	// own model name and top-K.
+	// Without a dedicated URL the reranker reuses the embedding connection.
+	// A dedicated URL uses only its own keys, including anonymous local use.
 	RerankerEnabled bool   `json:"reranker_enabled"`
+	RerankerURL     string `json:"reranker_url"`
+	RerankerAPIKey  string `json:"reranker_api_key"`
 	RerankerModel   string `json:"reranker_model"`
 	RerankerTopK    int    `json:"reranker_top_k"`
 	// The enhancer/summary path mirrors the embedding block: its own
@@ -434,7 +436,7 @@ type RetrievalSettings struct {
 	// tokens is the max_tokens headroom added while the model thinks.
 	EnhancerReasoningEffort string `json:"enhancer_reasoning_effort"`
 	EnhancerReasoningTokens int    `json:"enhancer_reasoning_tokens"`
-	// Per-provider dedicated keys; either may hold several keys
+	// Per-provider dedicated keys; each may hold several keys
 	// (newline/comma-separated) that are round-robined per request to pool
 	// the accounts' separate rate limits. The legacy shared model_api_key
 	// (env MODEL_API_KEY / stored setting) remains a code-level fallback but
