@@ -1,6 +1,8 @@
 import type { AuthState, Page } from '../nav'
+import '../git.css'
 import { OverviewPage } from './OverviewPage'
 import { RepositoriesPage } from './RepositoriesPage'
+import { GitManagementPage } from './GitManagementPage'
 import { SearchPage } from './SearchPage'
 import { McpUsagePage } from './McpUsagePage'
 import { AccountPage } from './AccountPage'
@@ -17,6 +19,7 @@ import { AuditPage } from './AuditPage'
 export function PageContent({page,auth,refresh}:{page:Page;auth:AuthState;refresh:number}){
   switch(page){
     case'repositories':return <RepositoriesPage key='mine' refresh={refresh}/>
+    case'git':return <GitManagementPage refresh={refresh}/>
     case'search':return <SearchPage/>
     case'mcp-usage':return <McpUsagePage/>
     case'account':return <AccountPage user={auth.user}/>

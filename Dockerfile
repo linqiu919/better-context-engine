@@ -30,7 +30,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
  && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/bce-agent ./cmd/agent
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git wget && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client wget && rm -rf /var/lib/apt/lists/*
 COPY --from=go-build /out/bce-server /usr/local/bin/bce-server
 COPY --from=go-build /out/bce-agent /usr/local/bin/bce-agent
 EXPOSE 18181

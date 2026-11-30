@@ -8,9 +8,20 @@ export async function api<T>(path:string, options:RequestInit = {}):Promise<T> {
   const response = await fetch(path, { ...options, headers, credentials:'same-origin' })
   if (!response.ok) {
     const body = await response.json().catch(() => ({ error: response.statusText }))
-    throw new Error(body.error || response.statusText)
+    throw new APIError(body.error || response.statusText, response.status, body.code)
   }
-  return response.json()
+  const text = await response.text()
+  return text ? JSON.parse(text) as T : undefined as T
+}
+
+export class APIError extends Error {
+  status: number
+  code?: string
+  constructor(message:string, status:number, code?:string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
 }
 
 export function jsonBody(value:unknown):Pick<RequestInit,'body'> { return { body: JSON.stringify(value) } }

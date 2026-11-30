@@ -1,7 +1,7 @@
-import { Activity, Archive, BarChart2, Bell, Command, Database, Search, Server, Settings, Sliders, TrendingUp, Users, Zap } from '@geist-ui/icons'
+import { Activity, Archive, BarChart2, Bell, Command, Database, GitBranch, Search, Server, Settings, Sliders, TrendingUp, Users, Zap } from '@geist-ui/icons'
 import type { User } from './types'
 
-export type Page = 'overview'|'repositories'|'search'|'mcp-usage'|'account'|'users'|'analytics'|'all-repositories'|'mcp-admin'|'infrastructure'|'quota'|'announcements'|'audit'
+export type Page = 'overview'|'repositories'|'git'|'search'|'mcp-usage'|'account'|'users'|'analytics'|'all-repositories'|'mcp-admin'|'infrastructure'|'quota'|'announcements'|'audit'
 export type AuthState = { user:User; csrf_token:string }
 export type NavEntry = { page:Page; label:string; icon:typeof Archive }
 
@@ -14,6 +14,7 @@ export const GITHUB_URL='https://github.com/linqiu919/better-context-engine'
 export const userNav:NavEntry[] = [
   {page:'overview',label:'Overview',icon:BarChart2},
   {page:'repositories',label:'My projects',icon:Archive},
+  {page:'git',label:'Git management',icon:GitBranch},
   {page:'search',label:'Search inspect',icon:Search},
   {page:'mcp-usage',label:'MCP usage',icon:Activity},
   {page:'account',label:'Account settings',icon:Settings},

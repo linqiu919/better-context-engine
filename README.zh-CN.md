@@ -185,12 +185,35 @@ go run ./cmd/server
 | 全局令牌 | `ACE_TOKEN` | 共享，不受按用户配额限制 |
 | 个人令牌 | `bce_...`（账户设置页生成） | 用量、配额与增强上下文归属调用用户 |
 
+## 服务端 Git 托管
+
+BCE 可在服务端通过 HTTP、HTTPS 或 SSH（scp 风格及 `ssh://`）同步 GitHub、GitLab 及自建仓库，Agent 无需本地源码即可检索。地址末尾的 `.git` 可选，无需配置域名或 IP 白名单。
+
+1. 设置 `BCE_GIT_ENABLED=true`。
+2. 在控制台的 **Git 管理** 中添加仓库并导入分支；HTTP(S) 可只填 PAT（用户名默认 `oauth2`），SSH 使用无口令私钥和地址中的用户名（默认 `git`）。
+3. 手动同步，或设置每 5、15、60 分钟同步。首次同步完成后，复制仓库 ID，使用归属用户的**个人 ACE Token** 检索：
+
+```bash
+curl "$BCE_BASE_URL/agents/codebase-retrieval" \
+  -H "Authorization: Bearer $BCE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"repository_id":"repo_example","information_request":"身份认证逻辑在哪里实现？","max_output_length":0}'
+```
+
+MCP 与 Git 项目各自独立，同名同分支也不会互相覆盖。同步失败时，上次发布的快照仍可检索。当前支持单数据库对应单个 BCE 服务实例；服务端需安装 Git 和 `openssh-client`，Docker 镜像已包含。
+
+凭据配置、接口行为、资源限制与升级说明见 [Git 仓库使用指南](guides/git-repositories.zh-CN.md)。
+
 ## 配置项
 
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `BCE_ADDR` | `:18181` | HTTP 监听地址 |
 | `BCE_DATABASE_URL` | 空 | PostgreSQL 连接 URL；留空使用内存存储 |
+| `BCE_GIT_ENABLED` | `false` | 启用 Git 源管理与同步 |
+| `BCE_GIT_TEMP_DIR` | 系统临时目录下 `bce-git` | Git 专属临时根目录，含持久 SSH `known_hosts` |
+| `BCE_GIT_SYNC_CONCURRENCY` | `2` | 同时运行的同步任务上限，同一用户最多一个 |
+| `BCE_GIT_SYNC_TIMEOUT` | `10m` | 单次同步超时，同时受 Git 读取器 10 分钟上限约束 |
 | `ACE_TOKEN` | `development-token` | ACE 端点的全局 Bearer Token |
 | `BCE_ENCRYPTION_KEY` | 空 | AES-256-GCM 源码加密密钥；使用 PostgreSQL 时必填 |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | 首个管理员用户名 |
@@ -220,8 +243,12 @@ go run ./cmd/server
 ## 开发
 
 ```bash
-go test ./...
+npm ci --prefix ui
 npm run build --prefix ui
+node --test ui/tests/contracts.test.mjs # Node.js 24+
+go test ./...
+# 可选：真实 PostgreSQL/pgvector 事务与并发测试，使用可丢弃的测试数据库
+BCE_TEST_POSTGRES_URL='postgresql://user:password@localhost/bce_test?sslmode=disable' go test -race ./internal/store
 ```
 
 生产容器先构建前端再嵌入服务端，同时包含 `bce-agent`；`bce-server` 因 tree-sitter AST 分块器以 CGO 编译。

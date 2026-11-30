@@ -40,7 +40,7 @@ type User struct {
 	// DefaultAutoPurgeDays; user-editable from the account settings page.
 	AutoPurgeDays int       `json:"auto_purge_days"`
 	CreatedAt     time.Time `json:"created_at"`
-	LastActiveAt    time.Time `json:"last_active_at"`
+	LastActiveAt  time.Time `json:"last_active_at"`
 }
 
 // DefaultAutoPurgeDays is the idle-project cleanup window every new account
@@ -164,11 +164,15 @@ type ChunkEmbedding struct {
 // Repository syncs and ACE checkpoints both materialize as snapshots, which
 // keeps workspace correctness decoupled from index freshness.
 type Snapshot struct {
-	ID           string    `json:"id"`
-	RepositoryID string `json:"repository_id,omitempty"`
-	ParentID     string    `json:"parent_id,omitempty"`
-	BlobNames    []string  `json:"blob_names,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
+	SourceRevision string    `json:"source_revision,omitempty"`
+	IndexProfile   string    `json:"index_profile,omitempty"`
+	PublishedAt    time.Time `json:"published_at,omitzero"`
+	RetiredAt      time.Time `json:"retired_at,omitzero"`
+	ID             string    `json:"id"`
+	RepositoryID   string    `json:"repository_id,omitempty"`
+	ParentID       string    `json:"parent_id,omitempty"`
+	BlobNames      []string  `json:"blob_names,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 type RepositoryFile struct {
@@ -231,26 +235,27 @@ const (
 const JobInterruptedError = "interrupted: the server restarted while this job was running"
 
 type IndexJob struct {
-	ID           string    `json:"id"`
-	RepositoryID string    `json:"repository_id"`
-	Repository   string    `json:"repository"`
-	OwnerID      string    `json:"owner_id"`
-	Revision     int64     `json:"revision"`
-	Status       JobStatus `json:"status"`
-	Priority     string    `json:"priority"`
-	Stage        string    `json:"stage"`
-	FilesAdded   int       `json:"files_added"`
-	FilesUpdated int       `json:"files_updated"`
-	FilesDeleted int       `json:"files_deleted"`
-	DurationMS   int64     `json:"duration_ms"`
-	QueueMS      int64     `json:"queue_ms"`
-	ParseMS      int64     `json:"parse_ms"`
-	EmbeddingMS  int64     `json:"embedding_ms"`
-	WriteMS      int64     `json:"write_ms"`
-	Error        string    `json:"error,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	StartedAt    time.Time `json:"started_at,omitempty"`
-	CompletedAt  time.Time `json:"completed_at,omitempty"`
+	GitMetadata  *GitJobMetadata `json:"git_metadata,omitempty"`
+	ID           string          `json:"id"`
+	RepositoryID string          `json:"repository_id"`
+	Repository   string          `json:"repository"`
+	OwnerID      string          `json:"owner_id"`
+	Revision     int64           `json:"revision"`
+	Status       JobStatus       `json:"status"`
+	Priority     string          `json:"priority"`
+	Stage        string          `json:"stage"`
+	FilesAdded   int             `json:"files_added"`
+	FilesUpdated int             `json:"files_updated"`
+	FilesDeleted int             `json:"files_deleted"`
+	DurationMS   int64           `json:"duration_ms"`
+	QueueMS      int64           `json:"queue_ms"`
+	ParseMS      int64           `json:"parse_ms"`
+	EmbeddingMS  int64           `json:"embedding_ms"`
+	WriteMS      int64           `json:"write_ms"`
+	Error        string          `json:"error,omitempty"`
+	CreatedAt    time.Time       `json:"created_at"`
+	StartedAt    time.Time       `json:"started_at,omitempty"`
+	CompletedAt  time.Time       `json:"completed_at,omitempty"`
 }
 
 type MetricPoint struct {

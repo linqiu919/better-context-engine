@@ -13,6 +13,7 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/config"
 	"github.com/linqiu919/better-context-engine/internal/domain"
 	"github.com/linqiu919/better-context-engine/internal/events"
+	"github.com/linqiu919/better-context-engine/internal/gitsync"
 	"github.com/linqiu919/better-context-engine/internal/httpapi"
 	"github.com/linqiu919/better-context-engine/internal/identity"
 	"github.com/linqiu919/better-context-engine/internal/indexer"
@@ -23,7 +24,8 @@ func main() {
 	cfg := config.Load()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	var st store.Store
 	var err error
 	if cfg.DatabaseURL != "" {
@@ -49,6 +51,7 @@ func main() {
 		seedDemo(ctx, st, idx, admin)
 	}
 	idx.ReconcileInterruptedJobs(ctx)
+	gitRunner, gitDone := startGitSync(ctx, cfg, st, idx, broker)
 	idx.StartEmbeddingBackfill()
 	idx.StartOrphanGC()
 	// Expired session rows are already invisible to reads; this loop keeps
@@ -56,14 +59,19 @@ func main() {
 	go func() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
-		for range ticker.C {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
 			if err := st.DeleteExpiredSessions(ctx); err != nil {
 				logger.Warn("expired session cleanup", "error", err)
 			}
 		}
 	}()
 	authService := auth.New(st, cfg.SessionTTL)
-	handler := httpapi.New(cfg, st, authService, idx, broker, logger)
+	handler := httpapi.New(cfg, st, authService, idx, broker, logger, httpapi.WithGitSyncCancellation(gitRunner.CancelRepository))
 	server := &http.Server{Addr: cfg.Addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
 	go func() {
 		logger.Info("better context engine listening", "address", cfg.Addr)
@@ -72,12 +80,27 @@ func main() {
 			os.Exit(1)
 		}
 	}()
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
-	<-signals
+	<-ctx.Done()
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = server.Shutdown(shutdown)
+	<-gitDone
+}
+
+func startGitSync(ctx context.Context, cfg config.Config, st store.Store, idx *indexer.Service, broker *events.Broker) (*gitsync.Service, <-chan struct{}) {
+	runner := gitsync.NewService(st, idx, gitsync.NewReader(cfg.GitTempDir), gitsync.Options{Concurrency: cfg.GitSyncConcurrency, Timeout: cfg.GitSyncTimeout, Published: func(owner string) {
+		broker.Publish("repository.updated", map[string]any{"owner_id": owner})
+	}})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if cfg.GitEnabled {
+			runner.Run(ctx)
+		} else {
+			runner.RecoverInterrupted(ctx)
+		}
+	}()
+	return runner, done
 }
 
 func ensureUser(ctx context.Context, st store.Store, username, password string, role domain.Role) domain.User {

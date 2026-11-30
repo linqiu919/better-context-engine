@@ -100,6 +100,11 @@ func (s *Service) ArchiveACEProject(ctx context.Context, userID, snapshotID stri
 	case !ws.Git:
 		adopt(func(r domain.ACEProjectRef) bool { return r.Branch != "" })
 	}
+	// Admission can fail after a pending upload reservation expires. Preserve
+	// previous labels until the replacement reference has actually committed.
+	if err := s.store.SaveACEProject(ctx, userID, domain.ACEProjectRef{Name: name, Branch: branch, Worktree: worktree, SnapshotID: snapshotID}); err != nil {
+		return
+	}
 	for _, prev := range matched {
 		if prev.Name == name && prev.Branch == branch {
 			continue
@@ -112,7 +117,6 @@ func (s *Service) ArchiveACEProject(ctx context.Context, userID, snapshotID stri
 			_ = s.store.RenameACEJobs(ctx, userID, domain.ACEProjectLabel(prev.Name, prev.Branch), domain.ACEProjectLabel(name, branch))
 		}
 	}
-	_ = s.store.SaveACEProject(ctx, userID, domain.ACEProjectRef{Name: name, Branch: branch, Worktree: worktree, SnapshotID: snapshotID})
 	if added+deleted > 0 {
 		now := time.Now()
 		_ = s.store.CreateJob(ctx, domain.IndexJob{

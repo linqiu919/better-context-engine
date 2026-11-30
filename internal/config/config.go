@@ -9,6 +9,11 @@ import (
 )
 
 type Config struct {
+	// Git synchronization is opt-in; source and retrieval ownership reuse BCE users.
+	GitEnabled             bool
+	GitTempDir             string
+	GitSyncConcurrency     int
+	GitSyncTimeout         time.Duration
 	Addr                   string
 	DatabaseURL            string
 	EncryptionKey          string
@@ -36,11 +41,11 @@ type Config struct {
 	// The self-service signup switch lives in the admin console's system
 	// settings (default: open); SMTP below must be configured for the
 	// verification mail to go out.
-	SMTPHost            string
-	SMTPPort            int
-	SMTPUsername        string
-	SMTPPassword        string
-	SMTPFrom            string
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUsername string
+	SMTPPassword string
+	SMTPFrom     string
 	// Turnstile protects login/registration; empty secret disables the check.
 	TurnstileSiteKey   string
 	TurnstileSecretKey string
@@ -107,6 +112,10 @@ func loadDotEnv() {
 func Load() Config {
 	loadDotEnv()
 	return Config{
+		GitEnabled:         envBool("BCE_GIT_ENABLED", false),
+		GitTempDir:         os.Getenv("BCE_GIT_TEMP_DIR"),
+		GitSyncConcurrency: max(1, envInt("BCE_GIT_SYNC_CONCURRENCY", 2)),
+		GitSyncTimeout:     envDuration("BCE_GIT_SYNC_TIMEOUT", 10*time.Minute),
 		// 连接串/密钥/地址类沿用 BCE_ 前缀：这些通用名（DATABASE_URL 等）
 		// 常被托管平台自动注入，真实环境变量优先于 .env，撞名会静默覆盖配置。
 		Addr:                   env("BCE_ADDR", ":18181"),

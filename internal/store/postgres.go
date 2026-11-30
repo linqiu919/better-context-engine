@@ -22,8 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/linqiu919/better-context-engine/internal/domain"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/linqiu919/better-context-engine/internal/domain"
 )
 
 type Postgres struct {
@@ -255,7 +255,7 @@ func (p *Postgres) backfillSketches() {
 func (p *Postgres) Close() error { return p.db.Close() }
 
 func (p *Postgres) migrate(ctx context.Context) error {
-	_, err := p.db.ExecContext(ctx, schema)
+	_, err := p.db.ExecContext(ctx, schema+gitSchema)
 	return err
 }
 
@@ -379,15 +379,34 @@ func (p *Postgres) DeleteExpiredSessions(ctx context.Context) error {
 }
 
 func (p *Postgres) CreateRepository(ctx context.Context, r domain.Repository) error {
+	tx, err := p.gitBegin(ctx, false)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = gitOwner(ctx, tx, r.OwnerID); err != nil {
+		return err
+	}
 	query, args := repoInsertArgs(r)
-	_, err := p.db.ExecContext(ctx, query, args...)
-	return err
+	_, err = tx.ExecContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 func repoInsertArgs(r domain.Repository) (string, []any) {
 	return `INSERT INTO repositories(id,owner_id,name,root_path,branch,base_snapshot,snapshot_id,status,file_count,chunk_count,storage_bytes,current_revision,indexed_revision,index_lag_ms,search_p95_ms,embedding_model,last_synced_at,created_at,updated_at,paused) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`, []any{r.ID, r.OwnerID, r.Name, r.RootPath, r.Branch, r.BaseSnapshot, r.SnapshotID, r.Status, r.FileCount, r.ChunkCount, r.StorageBytes, r.CurrentRevision, r.IndexedRevision, r.IndexLagMS, r.SearchP95MS, r.EmbeddingModel, r.LastSyncedAt, r.CreatedAt, r.UpdatedAt, r.Paused}
 }
 func (p *Postgres) UpdateRepository(ctx context.Context, r domain.Repository) error {
-	res, err := p.db.ExecContext(ctx, `UPDATE repositories SET name=$2,root_path=$3,branch=$4,base_snapshot=$5,snapshot_id=$6,status=$7,file_count=$8,chunk_count=$9,storage_bytes=$10,current_revision=$11,indexed_revision=$12,index_lag_ms=$13,search_p95_ms=$14,embedding_model=$15,last_synced_at=$16,updated_at=$17,paused=$18 WHERE id=$1`, r.ID, r.Name, r.RootPath, r.Branch, r.BaseSnapshot, r.SnapshotID, r.Status, r.FileCount, r.ChunkCount, r.StorageBytes, r.CurrentRevision, r.IndexedRevision, r.IndexLagMS, r.SearchP95MS, r.EmbeddingModel, r.LastSyncedAt, r.UpdatedAt, r.Paused)
+	tx, err := p.gitBegin(ctx, false)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = gitLockLegacyRepository(ctx, tx, r.ID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE repositories SET name=$2,root_path=$3,branch=$4,base_snapshot=$5,snapshot_id=$6,status=$7,file_count=$8,chunk_count=$9,storage_bytes=$10,current_revision=$11,indexed_revision=$12,index_lag_ms=$13,search_p95_ms=$14,embedding_model=$15,last_synced_at=$16,updated_at=$17,paused=$18 WHERE id=$1`, r.ID, r.Name, r.RootPath, r.Branch, r.BaseSnapshot, r.SnapshotID, r.Status, r.FileCount, r.ChunkCount, r.StorageBytes, r.CurrentRevision, r.IndexedRevision, r.IndexLagMS, r.SearchP95MS, r.EmbeddingModel, r.LastSyncedAt, r.UpdatedAt, r.Paused)
 	if err != nil {
 		return err
 	}
@@ -395,7 +414,7 @@ func (p *Postgres) UpdateRepository(ctx context.Context, r domain.Repository) er
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 const repoSelect = `SELECT r.id,r.owner_id,u.username,r.name,r.root_path,r.branch,r.base_snapshot,r.snapshot_id,r.status,r.file_count,r.chunk_count,r.storage_bytes,r.current_revision,r.indexed_revision,r.index_lag_ms,r.search_p95_ms,r.embedding_model,r.last_synced_at,r.created_at,r.updated_at,r.paused FROM repositories r JOIN users u ON u.id=r.owner_id`
@@ -432,6 +451,9 @@ func (p *Postgres) ListRepositories(ctx context.Context, owner string, all bool)
 	return out, rows.Err()
 }
 func (p *Postgres) PutBlob(ctx context.Context, b domain.Blob) error {
+	if id := gitJobFromContext(ctx); id != "" {
+		return p.putGitBlob(ctx, id, b)
+	}
 	encrypted, err := p.encrypt(b.Content)
 	if err != nil {
 		return err
@@ -482,11 +504,14 @@ func (p *Postgres) BlobsByNames(ctx context.Context, names []string) ([]domain.B
 	return out, rows.Err()
 }
 func (p *Postgres) ReplaceRepositoryFiles(ctx context.Context, repo string, upserts []domain.RepositoryFile, deleted []string) error {
-	tx, err := p.db.BeginTx(ctx, nil)
+	tx, err := p.gitBegin(ctx, false)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err = gitLockLegacyRepository(ctx, tx, repo); err != nil {
+		return err
+	}
 	for _, path := range deleted {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM repository_files WHERE repository_id=$1 AND path=$2`, repo, path); err != nil {
 			return err
@@ -586,7 +611,7 @@ func (p *Postgres) PutChunks(ctx context.Context, blobName string, chunks []doma
 	if exists {
 		return nil
 	}
-	tx, err := p.db.BeginTx(ctx, nil)
+	tx, err := p.gitBegin(ctx, false)
 	if err != nil {
 		return err
 	}
@@ -719,6 +744,7 @@ func (p *Postgres) ChunkPostings(ctx context.Context, terms []string, chunks []d
 	})
 	return out, err
 }
+
 // PutEmbeddings routes each vector by key generation: chunks carrying a
 // content hash store under (content_hash, model) — shared across every chunk
 // with identical (path, text), which is what makes re-uploads of edited files
@@ -1087,60 +1113,42 @@ func (p *Postgres) EvalCaseByID(ctx context.Context, id string) (domain.EvalCase
 	return scanEvalCase(p.db.QueryRowContext(ctx, `SELECT id,repository_id,query,expected_paths,expected_keywords,created_at FROM eval_cases WHERE id=$1`, id))
 }
 func (p *Postgres) CreateSnapshot(ctx context.Context, s domain.Snapshot) error {
-	tx, err := p.db.BeginTx(ctx, nil)
+	tx, err := p.gitBegin(ctx, false)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	// Deterministic checkpoint IDs make identical blob sets race on creation;
-	// the content is identical by construction, so first writer wins.
-	if _, err := tx.ExecContext(ctx, `INSERT INTO snapshots(id,repository_id,parent_id,created_at) VALUES($1,NULLIF($2,''),NULLIF($3,''),$4) ON CONFLICT(id) DO NOTHING`, s.ID, s.RepositoryID, s.ParentID, s.CreatedAt); err != nil {
+	defer tx.Rollback()
+	if err = insertSnapshot(ctx, tx, s, true); err != nil {
 		return err
-	}
-	// One statement for the whole blob set: a per-name INSERT loop cost one
-	// round trip per blob, and a 30k-file workspace edited between searches
-	// mints a fresh checkpoint almost every time — 5-8s of round trips before
-	// retrieval even started.
-	if len(s.BlobNames) > 0 {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO snapshot_blobs(snapshot_id,blob_name) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING`, s.ID, s.BlobNames); err != nil {
-			return err
-		}
 	}
 	return tx.Commit()
 }
 func (p *Postgres) SnapshotByID(ctx context.Context, id string) (domain.Snapshot, error) {
-	var s domain.Snapshot
-	var repoID, parentID sql.NullString
-	err := p.db.QueryRowContext(ctx, `SELECT id,repository_id,parent_id,created_at FROM snapshots WHERE id=$1`, id).Scan(&s.ID, &repoID, &parentID, &s.CreatedAt)
-	if err != nil {
-		return s, mapSQLError(err)
-	}
-	s.RepositoryID, s.ParentID = repoID.String, parentID.String
-	rows, err := p.db.QueryContext(ctx, `SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$1 ORDER BY blob_name`, id)
-	if err != nil {
-		return s, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return s, err
-		}
-		s.BlobNames = append(s.BlobNames, name)
-	}
-	return s, rows.Err()
+	return readSnapshot(ctx, p.db, id, false)
 }
 func (p *Postgres) LatestSnapshot(ctx context.Context) (domain.Snapshot, error) {
 	var id string
-	if err := p.db.QueryRowContext(ctx, `SELECT id FROM snapshots ORDER BY created_at DESC LIMIT 1`).Scan(&id); err != nil {
+	if err := p.db.QueryRowContext(ctx, `SELECT id FROM snapshots WHERE source_revision IS NULL OR source_revision='' ORDER BY created_at DESC LIMIT 1`).Scan(&id); err != nil {
 		return domain.Snapshot{}, mapSQLError(err)
 	}
 	return p.SnapshotByID(ctx, id)
 }
 func (p *Postgres) SetUserCheckpoint(ctx context.Context, userID, snapshotID string) error {
-	_, err := p.db.ExecContext(ctx, `INSERT INTO user_checkpoints(user_id,snapshot_id,updated_at) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET snapshot_id=EXCLUDED.snapshot_id, updated_at=EXCLUDED.updated_at`, userID, snapshotID, time.Now())
-	return err
+	tx, err := p.gitBegin(ctx, false)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = gitOwner(ctx, tx, userID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO user_checkpoints(user_id,snapshot_id,updated_at) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET snapshot_id=EXCLUDED.snapshot_id, updated_at=EXCLUDED.updated_at`, userID, snapshotID, time.Now())
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
+
 func (p *Postgres) UserCheckpoint(ctx context.Context, userID string) (string, error) {
 	var id string
 	if err := p.db.QueryRowContext(ctx, `SELECT snapshot_id FROM user_checkpoints WHERE user_id=$1`, userID).Scan(&id); err != nil {
@@ -1154,6 +1162,7 @@ func (p *Postgres) UserOwnsSnapshot(ctx context.Context, userID, snapshotID stri
 		OR EXISTS(SELECT 1 FROM user_checkpoints WHERE user_id=$1 AND snapshot_id=$2)`, userID, snapshotID).Scan(&owned)
 	return owned, err
 }
+
 // SaveACEProject upserts the project pointer. When the pointer moves to a new
 // snapshot (every edit-then-search mints a checkpoint), the old snapshot's
 // cached stats are copied to the new one as a provisional row so project
@@ -1161,11 +1170,15 @@ func (p *Postgres) UserOwnsSnapshot(ctx context.Context, userID, snapshotID stri
 // complete ancestor (base_snapshot_id) that lets the background refresh
 // compute it as a small delta instead of re-aggregating the whole snapshot.
 func (p *Postgres) SaveACEProject(ctx context.Context, userID string, ref domain.ACEProjectRef) error {
-	tx, err := p.db.BeginTx(ctx, nil)
+	tx, err := p.gitBegin(ctx, false)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	u, err := gitOwner(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
 	var old string
 	if err := tx.QueryRowContext(ctx, `SELECT snapshot_id FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3 FOR UPDATE`, userID, ref.Name, ref.Branch).Scan(&old); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -1202,6 +1215,20 @@ func (p *Postgres) SaveACEProject(ctx context.Context, userID string, ref domain
 		if err := rows.Err(); err != nil {
 			return err
 		}
+	}
+	limits, err := gitCurrentLimits(ctx, tx)
+	if err != nil {
+		return err
+	}
+	stored, pending, err := gitOwnerUsage(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if err := checkAdmission(u, stored, pending, 0, 0, 0, limits); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM ace_upload_reservations a USING snapshot_blobs sb,blobs b WHERE a.user_id=$1 AND sb.snapshot_id=$2 AND a.blob_name=sb.blob_name AND b.name=a.blob_name`, userID, ref.SnapshotID); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -1247,9 +1274,7 @@ func (p *Postgres) UserHeldBlobNames(ctx context.Context, userID string, names [
 	if len(names) == 0 {
 		return out, nil
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT DISTINCT sb.blob_name FROM snapshot_blobs sb
-		JOIN user_ace_projects up ON up.snapshot_id=sb.snapshot_id
-		WHERE up.user_id=$1 AND sb.blob_name = ANY($2)`, userID, names)
+	rows, err := p.db.QueryContext(ctx, `SELECT h.blob_name FROM (`+gitHeldSQL+`) h JOIN blobs b ON b.name=h.blob_name WHERE h.blob_name = ANY($2)`, userID, names)
 	if err != nil {
 		return nil, err
 	}
@@ -1267,22 +1292,23 @@ func (p *Postgres) RenameACEJobs(ctx context.Context, userID, from, to string) e
 	_, err := p.db.ExecContext(ctx, `UPDATE index_jobs SET repository_name=$3 WHERE owner_id=$1 AND repository_name=$2 AND repository_id=''`, userID, from, to)
 	return err
 }
+
 // UserStorageBytes measures ciphertext at rest over the distinct blob set of
 // the user's project snapshots (same octet_length measure as snapshot_stats);
 // TOAST reports the size without detoasting, so this stays a metadata scan.
 func (p *Postgres) UserStorageBytes(ctx context.Context, userID string) (int64, error) {
-	var total int64
-	err := p.db.QueryRowContext(ctx, `SELECT coalesce(sum(octet_length(b.content)),0) FROM blobs b
-		WHERE EXISTS (SELECT 1 FROM snapshot_blobs sb JOIN user_ace_projects up ON up.snapshot_id=sb.snapshot_id
-			WHERE up.user_id=$1 AND sb.blob_name=b.name)`, userID).Scan(&total)
+	total, _, err := gitOwnerUsage(ctx, p.db, userID)
 	return total, err
 }
 func (p *Postgres) PurgeACEProject(ctx context.Context, userID, name, branch string) error {
-	tx, err := p.db.BeginTx(ctx, nil)
+	tx, err := p.gitBegin(ctx, true)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err := gitOwner(ctx, tx, userID); err != nil {
+		return err
+	}
 	var snapID string
 	if err := tx.QueryRowContext(ctx, `SELECT snapshot_id FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch).Scan(&snapID); err != nil {
 		return mapSQLError(err)
@@ -1329,6 +1355,7 @@ WITH target AS (
 	  AND NOT EXISTS (SELECT 1 FROM snapshot_blobs sb2
 	       WHERE sb2.blob_name=sb.blob_name AND sb2.snapshot_id NOT IN (SELECT id FROM doomed))
 	  AND NOT EXISTS (SELECT 1 FROM repository_files rf WHERE rf.blob_name=sb.blob_name)
+	  AND NOT EXISTS (SELECT 1 FROM ace_upload_reservations a WHERE a.blob_name=sb.blob_name)
 ), del_ckpt AS (
 	DELETE FROM user_checkpoints WHERE user_id=$2 AND snapshot_id IN (SELECT id FROM doomed)
 ), del_snaps AS (
@@ -1363,12 +1390,34 @@ func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (Orp
 	var out OrphanCounts
 	cutoff := time.Now().Add(-grace)
 	for {
-		res, err := p.db.ExecContext(ctx, `DELETE FROM snapshots WHERE id IN (
-			SELECT s.id FROM snapshots s
-			WHERE coalesce(s.repository_id,'')='' AND s.created_at < $1
-			  AND NOT EXISTS (SELECT 1 FROM user_ace_projects p WHERE p.snapshot_id=s.id)
-			  AND NOT EXISTS (SELECT 1 FROM user_checkpoints u WHERE u.snapshot_id=s.id)
-			LIMIT $2)`, cutoff, orphanSnapshotBatch)
+		tx, err := p.gitBegin(ctx, true)
+		if err != nil {
+			return out, err
+		}
+		if err = expireACEUploads(ctx, tx, "", time.Now().Add(-max(grace, aceUploadRetention))); err != nil {
+			tx.Rollback()
+			return out, err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM snapshots WHERE id IN (
+         SELECT s.id FROM snapshots s
+         WHERE (
+          (coalesce(s.source_revision,'')='' AND coalesce(s.repository_id,'')='' AND s.created_at<$1)
+          OR (coalesce(s.source_revision,'')<>'' AND (
+           (NOT EXISTS(SELECT 1 FROM repositories r WHERE r.id=s.repository_id) AND s.retired_at<now()-interval '10 minutes')
+           OR (s.published_at IS NOT NULL AND s.retired_at<now()-interval '24 hours 10 minutes' AND NOT EXISTS(SELECT 1 FROM repositories r WHERE r.snapshot_id=s.id))
+           OR (s.published_at IS NULL AND NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.git_metadata->>'candidate_snapshot_id'=s.id AND NOT coalesce((j.git_metadata->>'quota_settled')::boolean,false)) AND NOT EXISTS(SELECT 1 FROM repositories r WHERE r.snapshot_id=s.id))
+          ))
+         )
+         AND NOT EXISTS(SELECT 1 FROM user_ace_projects up WHERE up.snapshot_id=s.id)
+         AND NOT EXISTS(SELECT 1 FROM user_checkpoints uc WHERE uc.snapshot_id=s.id)
+         AND NOT EXISTS(SELECT 1 FROM repositories r WHERE r.snapshot_id=s.id)
+         AND NOT EXISTS(SELECT 1 FROM index_jobs j WHERE j.git_metadata->>'candidate_snapshot_id'=s.id AND NOT coalesce((j.git_metadata->>'quota_settled')::boolean,false))
+         ORDER BY s.id LIMIT $2)`, cutoff, orphanSnapshotBatch)
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			tx.Rollback()
+		}
 		if err != nil {
 			return out, err
 		}
@@ -1384,6 +1433,7 @@ func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (Orp
 	names, err := p.scanStrings(ctx, `SELECT b.name FROM blobs b
 		WHERE b.created_at < $1
 		  AND NOT EXISTS (SELECT 1 FROM snapshot_blobs s WHERE s.blob_name=b.name)
+		  AND NOT EXISTS (SELECT 1 FROM ace_upload_reservations a WHERE a.blob_name=b.name)
 		  AND NOT EXISTS (SELECT 1 FROM repository_files r WHERE r.blob_name=b.name)`, cutoff)
 	if err != nil {
 		return out, err
@@ -1392,6 +1442,7 @@ func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (Orp
 	// checkpoint can have started referencing a blob since.
 	out.Blobs, err = p.deleteInBatches(ctx, names, orphanBlobBatch, `DELETE FROM blobs b WHERE b.name = ANY($1)
 		AND NOT EXISTS (SELECT 1 FROM snapshot_blobs s WHERE s.blob_name=b.name)
+		AND NOT EXISTS (SELECT 1 FROM ace_upload_reservations a WHERE a.blob_name=b.name)
 		AND NOT EXISTS (SELECT 1 FROM repository_files r WHERE r.blob_name=b.name)`)
 	if err != nil {
 		return out, err
@@ -1436,7 +1487,16 @@ func (p *Postgres) scanStrings(ctx context.Context, query string, args ...any) (
 func (p *Postgres) deleteInBatches(ctx context.Context, keys []string, size int, stmt string) (int64, error) {
 	var total int64
 	for start := 0; start < len(keys); start += size {
-		res, err := p.db.ExecContext(ctx, stmt, keys[start:min(start+size, len(keys))])
+		tx, err := p.gitBegin(ctx, true)
+		if err != nil {
+			return total, err
+		}
+		res, err := tx.ExecContext(ctx, stmt, keys[start:min(start+size, len(keys))])
+		if err == nil {
+			err = tx.Commit()
+		} else {
+			tx.Rollback()
+		}
 		if err != nil {
 			return total, err
 		}
@@ -1805,6 +1865,7 @@ func (p *Postgres) ResetQuotaUsage(ctx context.Context, userID string) error {
 	_, err := p.db.ExecContext(ctx, `DELETE FROM user_quota_usage WHERE user_id=$1 AND day=`+sqlToday, userID)
 	return err
 }
+
 // formatVector renders a float32 slice in pgvector's text input form
 // ("[0.1,0.2,...]"); vectors are sent and stored as the pgvector `vector`
 // type so similarity is computed inside the database.
@@ -1847,11 +1908,11 @@ func decodeVector(raw []byte) []float32 {
 	return out
 }
 func (p *Postgres) CreateJob(ctx context.Context, j domain.IndexJob) error {
-	_, err := p.db.ExecContext(ctx, `INSERT INTO index_jobs(id,repository_id,repository_name,owner_id,revision,status,priority,stage,files_added,files_updated,files_deleted,duration_ms,queue_ms,parse_ms,embedding_ms,write_ms,error,created_at,started_at,completed_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)`, jobArgs(j)...)
+	_, err := p.db.ExecContext(ctx, `INSERT INTO index_jobs(id,repository_id,repository_name,owner_id,revision,status,priority,stage,files_added,files_updated,files_deleted,duration_ms,queue_ms,parse_ms,embedding_ms,write_ms,error,created_at,started_at,completed_at,git_metadata) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`, jobArgs(j)...)
 	return err
 }
 func jobArgs(j domain.IndexJob) []any {
-	return []any{j.ID, j.RepositoryID, j.Repository, j.OwnerID, j.Revision, j.Status, j.Priority, j.Stage, j.FilesAdded, j.FilesUpdated, j.FilesDeleted, j.DurationMS, j.QueueMS, j.ParseMS, j.EmbeddingMS, j.WriteMS, j.Error, j.CreatedAt, nullTime(j.StartedAt), nullTime(j.CompletedAt)}
+	return []any{j.ID, j.RepositoryID, j.Repository, j.OwnerID, j.Revision, j.Status, j.Priority, j.Stage, j.FilesAdded, j.FilesUpdated, j.FilesDeleted, j.DurationMS, j.QueueMS, j.ParseMS, j.EmbeddingMS, j.WriteMS, j.Error, j.CreatedAt, nullTime(j.StartedAt), nullTime(j.CompletedAt), gitMetadataJSON(j)}
 }
 func nullTime(t time.Time) any {
 	if t.IsZero() {
@@ -1860,13 +1921,17 @@ func nullTime(t time.Time) any {
 	return t
 }
 func (p *Postgres) UpdateJob(ctx context.Context, j domain.IndexJob) error {
-	_, err := p.db.ExecContext(ctx, `UPDATE index_jobs SET status=$2,stage=$3,files_added=$4,files_updated=$5,files_deleted=$6,duration_ms=$7,queue_ms=$8,parse_ms=$9,embedding_ms=$10,write_ms=$11,error=$12,started_at=$13,completed_at=$14 WHERE id=$1`, j.ID, j.Status, j.Stage, j.FilesAdded, j.FilesUpdated, j.FilesDeleted, j.DurationMS, j.QueueMS, j.ParseMS, j.EmbeddingMS, j.WriteMS, j.Error, nullTime(j.StartedAt), nullTime(j.CompletedAt))
+	_, err := p.db.ExecContext(ctx, `UPDATE index_jobs SET status=$2,stage=$3,files_added=$4,files_updated=$5,files_deleted=$6,duration_ms=$7,queue_ms=$8,parse_ms=$9,embedding_ms=$10,write_ms=$11,error=$12,started_at=$13,completed_at=$14 WHERE id=$1 AND (git_metadata IS NULL OR status IN ('queued','running') AND $2 NOT IN ('completed','failed','cancelled'))`, j.ID, j.Status, j.Stage, j.FilesAdded, j.FilesUpdated, j.FilesDeleted, j.DurationMS, j.QueueMS, j.ParseMS, j.EmbeddingMS, j.WriteMS, j.Error, nullTime(j.StartedAt), nullTime(j.CompletedAt))
 	return err
 }
 func scanJob(row interface{ Scan(...any) error }) (domain.IndexJob, error) {
 	var j domain.IndexJob
 	var started, completed sql.NullTime
-	err := row.Scan(&j.ID, &j.RepositoryID, &j.Repository, &j.OwnerID, &j.Revision, &j.Status, &j.Priority, &j.Stage, &j.FilesAdded, &j.FilesUpdated, &j.FilesDeleted, &j.DurationMS, &j.QueueMS, &j.ParseMS, &j.EmbeddingMS, &j.WriteMS, &j.Error, &j.CreatedAt, &started, &completed)
+	var metadata []byte
+	err := row.Scan(&j.ID, &j.RepositoryID, &j.Repository, &j.OwnerID, &j.Revision, &j.Status, &j.Priority, &j.Stage, &j.FilesAdded, &j.FilesUpdated, &j.FilesDeleted, &j.DurationMS, &j.QueueMS, &j.ParseMS, &j.EmbeddingMS, &j.WriteMS, &j.Error, &j.CreatedAt, &started, &completed, &metadata)
+	if err == nil && len(metadata) > 0 {
+		err = json.Unmarshal(metadata, &j.GitMetadata)
+	}
 	if started.Valid {
 		j.StartedAt = started.Time
 	}
@@ -1876,7 +1941,7 @@ func scanJob(row interface{ Scan(...any) error }) (domain.IndexJob, error) {
 	return j, mapSQLError(err)
 }
 
-const jobSelect = `SELECT id,repository_id,repository_name,owner_id,revision,status,priority,stage,files_added,files_updated,files_deleted,duration_ms,queue_ms,parse_ms,embedding_ms,write_ms,error,created_at,started_at,completed_at FROM index_jobs`
+const jobSelect = `SELECT id,repository_id,repository_name,owner_id,revision,status,priority,stage,files_added,files_updated,files_deleted,duration_ms,queue_ms,parse_ms,embedding_ms,write_ms,error,created_at,started_at,completed_at,git_metadata FROM index_jobs`
 
 func (p *Postgres) JobByID(ctx context.Context, id string) (domain.IndexJob, error) {
 	return scanJob(p.db.QueryRowContext(ctx, jobSelect+` WHERE id=$1`, id))
@@ -1931,6 +1996,7 @@ func itoa(v int) string {
 	}
 	return "10"
 }
+
 // sqlToday is the calendar day daily quotas and usage roll over on:
 // Beijing midnight (QuotaZone), not the database server's UTC date.
 const sqlToday = `(now() AT TIME ZONE 'Asia/Shanghai')::date`
@@ -2159,6 +2225,17 @@ END $$;
 ALTER TABLE index_jobs DROP CONSTRAINT IF EXISTS index_jobs_repository_id_fkey;
 CREATE TABLE IF NOT EXISTS ace_usage (user_id text NOT NULL, day date NOT NULL, endpoint text NOT NULL, calls bigint NOT NULL DEFAULT 0, units bigint NOT NULL DEFAULT 0, PRIMARY KEY(user_id,day,endpoint));
 CREATE TABLE IF NOT EXISTS user_quota_usage (user_id text NOT NULL, day date NOT NULL, kind text NOT NULL, used bigint NOT NULL DEFAULT 0, PRIMARY KEY(user_id,day,kind));
+CREATE TABLE IF NOT EXISTS ace_upload_reservations (
+ user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ blob_name text NOT NULL,
+ stored_bytes bigint NOT NULL CHECK(stored_bytes>=0),
+ charged_bytes bigint NOT NULL CHECK(charged_bytes>=0),
+ quota_day date NOT NULL,
+ updated_at timestamptz NOT NULL,
+ PRIMARY KEY(user_id,blob_name)
+);
+CREATE INDEX IF NOT EXISTS ace_upload_reservations_updated ON ace_upload_reservations(updated_at);
+CREATE INDEX IF NOT EXISTS ace_upload_reservations_blob ON ace_upload_reservations(blob_name);
 CREATE TABLE IF NOT EXISTS announcements (id text PRIMARY KEY, title text NOT NULL, content text NOT NULL, author_id text NOT NULL, author text NOT NULL, created_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS announcements_created_idx ON announcements(created_at DESC);
 CREATE TABLE IF NOT EXISTS announcement_dismissals (user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, announcement_id text NOT NULL, dismissed_at timestamptz NOT NULL);

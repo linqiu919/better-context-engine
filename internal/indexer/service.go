@@ -616,6 +616,11 @@ func (s *Service) ReconcileInterruptedJobs(ctx context.Context) {
 		return
 	}
 	for _, job := range jobs {
+		// Managed jobs have durable reservation and publication transactions.
+		// Their runner must settle them without the legacy whole-row updates.
+		if job.GitMetadata != nil {
+			continue
+		}
 		repoStatus := domain.RepositoryFailed
 		if job.Stage == domain.StageEmbedding {
 			job.Status, job.Stage = domain.JobCompleted, domain.StageCommit
@@ -647,6 +652,9 @@ func (s *Service) ResolveCheckpoint(ctx context.Context, checkpointID string, ad
 	set := map[string]bool{}
 	if checkpointID != "" {
 		snapshot, err := s.store.SnapshotByID(ctx, checkpointID)
+		if err == nil && snapshot.SourceRevision != "" {
+			err = store.ErrNotFound
+		}
 		if err != nil {
 			// Unknown checkpoints must fail loudly: silently continuing with
 			// only the delta blobs would search a fraction of the workspace.
@@ -698,6 +706,10 @@ func checkpointName(blobs []string) string {
 // path, where visibility comes from a resolved checkpoint rather than a
 // repository manifest.
 func (s *Service) SearchBlobNames(ctx context.Context, query string, names []string, maxOutput int) (SearchResponse, error) {
+	return s.searchBlobNames(ctx, query, names, maxOutput, false)
+}
+
+func (s *Service) searchBlobNames(ctx context.Context, query string, names []string, maxOutput int, managed bool) (SearchResponse, error) {
 	// Heavy workspaces first pass through the in-database prefilter
 	// (prefilter.go): only the files nominated by the lexical / semantic /
 	// structural signals get loaded and ranked, which is what keeps a
@@ -762,6 +774,9 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 		missing = requested - len(files)
 	}
 	if missing > 0 {
+		if managed {
+			return SearchResponse{}, fmt.Errorf("index_inconsistent: %w", store.ErrNotFound)
+		}
 		result.MissingBlobs = missing
 		result.FormattedRetrieval = fmt.Sprintf("Note: %d file(s) in your workspace snapshot were never uploaded to the server (an earlier upload was likely rejected by a storage or rate quota), so their content is invisible to this and future searches. Clear the client's local index cache (.bce-tool/index.bin for bce-tool, .bce/mcp.json for bce-mcp) to force a full re-upload once the quota allows.\n", missing) + result.FormattedRetrieval
 	}
@@ -803,6 +818,19 @@ func metricUser(ctx context.Context) string {
 // SearchRepository runs retrieval over the repository's current file manifest
 // (the console path) and records the observed latency as a metric.
 func (s *Service) SearchRepository(ctx context.Context, repoID, query string, maxOutput int) (SearchResponse, error) {
+	if gs, ok := s.store.(store.GitStore); ok {
+		if _, err := gs.GitRepositorySyncByID(ctx, repoID); err == nil {
+			repo, err := s.store.RepositoryByID(ctx, repoID)
+			if err != nil {
+				return SearchResponse{}, err
+			}
+			snapshot, err := gs.ResolveGitSnapshot(ctx, repo.OwnerID, repo.SnapshotID)
+			if err != nil {
+				return SearchResponse{}, err
+			}
+			return s.SearchGitSnapshot(ctx, snapshot, query, maxOutput)
+		}
+	}
 	files, err := s.store.RepositoryFiles(ctx, repoID)
 	if err != nil {
 		return SearchResponse{}, err

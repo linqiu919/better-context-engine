@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/config"
 	"github.com/linqiu919/better-context-engine/internal/domain"
 	"github.com/linqiu919/better-context-engine/internal/events"
+	"github.com/linqiu919/better-context-engine/internal/gitsync"
 	"github.com/linqiu919/better-context-engine/internal/identity"
 	"github.com/linqiu919/better-context-engine/internal/indexer"
 	"github.com/linqiu919/better-context-engine/internal/store"
@@ -35,12 +37,14 @@ const userKey contextKey = "user"
 const sessionKey contextKey = "session"
 
 type Server struct {
-	config  config.Config
-	store   store.Store
-	auth    *auth.Service
-	indexer *indexer.Service
-	events  *events.Broker
-	logger  *slog.Logger
+	config              config.Config
+	store               store.Store
+	auth                *auth.Service
+	indexer             *indexer.Service
+	events              *events.Broker
+	logger              *slog.Logger
+	gitReader           gitBranchReader
+	cancelGitRepository func(string)
 
 	// quotaMu guards the in-process rate-limit window, the per-user storage
 	// cache and the login-failure counters; all are best-effort accelerators
@@ -76,8 +80,19 @@ type storageCacheEntry struct {
 	expires time.Time
 }
 
-func New(cfg config.Config, st store.Store, authService *auth.Service, idx *indexer.Service, broker *events.Broker, logger *slog.Logger) http.Handler {
+type ServerOption func(*Server)
+
+// WithGitSyncCancellation connects deletion to this process's running tasks.
+func WithGitSyncCancellation(cancel func(repositoryID string)) ServerOption {
+	return func(s *Server) { s.cancelGitRepository = cancel }
+}
+
+func New(cfg config.Config, st store.Store, authService *auth.Service, idx *indexer.Service, broker *events.Broker, logger *slog.Logger, options ...ServerOption) http.Handler {
 	s := &Server{config: cfg, store: st, auth: authService, indexer: idx, events: broker, logger: logger, rpmCounts: map[string]int{}, storageCache: map[string]storageCacheEntry{}, loginFails: map[string]failEntry{}, regCodes: map[string]regCodeEntry{}, abuse: map[string]*abuseEntry{}, redis: newRedisClient(cfg.RedisAddr, cfg.RedisPassword)}
+	for _, option := range options {
+		option(s)
+	}
+	s.gitReader = gitsync.NewReader(cfg.GitTempDir)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
@@ -113,6 +128,19 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/repositories/{id}/sync-jobs", s.repositoryJobs)
 	api.HandleFunc("POST /api/v1/repositories/{id}/sync", s.syncRepository)
 	api.HandleFunc("POST /api/v1/repositories/{id}/pause", s.pauseRepository)
+	api.HandleFunc("DELETE /api/v1/repositories/{id}", s.deleteGitRepository)
+	api.HandleFunc("GET /api/v1/repositories/{id}/graph", s.gitRepositoryGraph)
+	api.HandleFunc("PATCH /api/v1/repositories/{id}/git-sync", s.patchGitSync)
+	api.HandleFunc("POST /api/v1/repositories/{id}/git-sync", s.enqueueGitSync)
+	api.HandleFunc("GET /api/v1/git-sources", s.gitSources)
+	api.HandleFunc("POST /api/v1/git-sources", s.createGitSource)
+	api.HandleFunc("POST /api/v1/git-sources/test", s.testGitSource)
+	api.HandleFunc("GET /api/v1/git-sources/{id}", s.gitSource)
+	api.HandleFunc("PATCH /api/v1/git-sources/{id}", s.patchGitSource)
+	api.HandleFunc("DELETE /api/v1/git-sources/{id}", s.deleteGitSource)
+	api.HandleFunc("GET /api/v1/git-sources/{id}/branches", s.gitBranches)
+	api.HandleFunc("POST /api/v1/git-sources/{id}/test", s.testGitSource)
+	api.HandleFunc("POST /api/v1/git-sources/{id}/repositories", s.importGitRepository)
 	api.HandleFunc("GET /api/v1/activity", s.activity)
 	api.HandleFunc("POST /api/v1/search/inspect", s.inspectSearch)
 	api.HandleFunc("GET /api/v1/repositories/{id}/eval-cases", s.listEvalCases)
@@ -342,6 +370,13 @@ func (s *Server) allowRPM(ctx context.Context, userID, kind string, limit int) b
 // on every call. Blobs shared by several rows (branches, worktrees) count
 // once, so keeping a repository's branches indexed costs their diff.
 func (s *Server) userStorageBytes(ctx context.Context, userID string) int64 {
+	// Background Git publication changes ownership outside HTTP. Read the
+	// store truth for these owners so a display cache cannot hide a new version.
+	if gs, ok := s.store.(store.GitStore); ok {
+		if syncs, err := gs.ListGitRepositorySyncs(ctx, userID); err == nil && len(syncs) > 0 {
+			return s.computeStorageBytes(ctx, userID)
+		}
+	}
 	if s.redisUsable() {
 		if total, handled := s.storageBytesRedis(ctx, userID); handled {
 			return total
@@ -556,6 +591,10 @@ func (s *Server) currentACEToken(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) myACEProjects(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("include_git") == "true" {
+		s.writeMixedProjects(w, r, currentUser(r).ID, false)
+		return
+	}
 	projects, err := s.indexer.ListACEProjects(r.Context(), currentUser(r).ID)
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -588,7 +627,11 @@ func (s *Server) myACEProjectGraph(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "project is still uploading; try again once indexing starts")
 		return
 	}
-	key := graphCacheKey(project.SnapshotID)
+	s.writeProjectGraph(w, r, project.SnapshotID)
+}
+
+func (s *Server) writeProjectGraph(w http.ResponseWriter, r *http.Request, snapshotID string) {
+	key := graphCacheKey(snapshotID)
 	if s.redisUsable() {
 		rctx, cancel := redisCtx(r.Context())
 		raw, err := s.redis.Get(rctx, key).Result()
@@ -600,7 +643,7 @@ func (s *Server) myACEProjectGraph(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	graph, err := s.indexer.BuildProjectGraph(r.Context(), project.SnapshotID)
+	graph, err := s.indexer.BuildProjectGraph(r.Context(), snapshotID)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -611,7 +654,7 @@ func (s *Server) myACEProjectGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.redisUsable() {
-		rctx, cancel := redisCtx(context.WithoutCancel(r.Context()))
+		rctx, cancel := redisCtx(r.Context())
 		if err := s.redis.Set(rctx, key, payload, graphCacheTTL).Err(); err != nil {
 			s.noteRedisError("graph-cache", err)
 		}
@@ -698,7 +741,30 @@ func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {
 			incoming += store.EstimatedStoredSize(int64(len(blob.Content)))
 		}
 	}
-	if !s.enforceQuota(w, r, "upload", incoming) {
+	reserved := false
+	if user := currentUser(r); user.ID != "" {
+		gs, ok := s.gitStore(w)
+		if !ok {
+			return
+		}
+		limits := s.quotaSettings(r.Context())
+		if user.Role != domain.RoleAdmin && !s.allowRPM(r.Context(), user.ID, "upload", limits.RPMUpload) {
+			setRetryAfter(w, s.rpmRetryAfter(time.Now()))
+			writeError(w, 429, "upload rate limit exceeded")
+			return
+		}
+		sizes := make(map[string]int64, len(req.Blobs))
+		for i, blob := range req.Blobs {
+			sizes[hashes[i]] = store.EstimatedStoredSize(int64(len(blob.Content)))
+		}
+		var err error
+		incoming, err = gs.ReserveACEUpload(r.Context(), user.ID, sizes, limits)
+		if err != nil {
+			s.gitError(w, r, err)
+			return
+		}
+		reserved = true
+	} else if !s.enforceQuota(w, r, "upload", incoming) {
 		return
 	}
 	names, err := s.indexer.UploadBlobs(r.Context(), req.Blobs)
@@ -723,11 +789,15 @@ func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {
 		s.indexer.EnsurePendingACEProject(r.Context(), user.ID, workspaceMeta(req.ProjectName, req.Git))
 	}
 	s.recordACEUsage(r, "upload", int64(len(names)))
-	s.bumpQuota(r, "upload")
-	if user := currentUser(r); user.ID != "" && user.Role != domain.RoleAdmin {
-		_ = s.store.AddQuotaUsage(r.Context(), user.ID, "upload_bytes", incoming)
+	if !reserved {
+		s.bumpQuota(r, "upload")
+		if user := currentUser(r); user.ID != "" && user.Role != domain.RoleAdmin {
+			_ = s.store.AddQuotaUsage(r.Context(), user.ID, "upload_bytes", incoming)
+		}
 	}
-	s.noteStoredBytes(r, incoming)
+	if user := currentUser(r); user.ID != "" {
+		s.dropStorageCache(r.Context(), user.ID)
+	}
 	writeJSON(w, 200, map[string]any{"blob_names": names})
 }
 
@@ -795,26 +865,12 @@ func (s *Server) blobsMissing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		InformationRequest string `json:"information_request"`
-		Blobs              struct {
-			CheckpointID any      `json:"checkpoint_id"`
-			Added        []string `json:"added_blobs"`
-			Deleted      []string `json:"deleted_blobs"`
-		} `json:"blobs"`
-		Dialog    []any `json:"dialog"`
-		MaxOutput int   `json:"max_output_length"`
-		Disable   bool  `json:"disable_codebase_retrieval"`
-		Commit    bool  `json:"enable_commit_retrieval"`
-		// ProjectName is a bce-tool-rs extension: the client's project folder
-		// name, sent with every retrieval so the archived ACE project carries
-		// (and follows renames of) the real workspace name. Git (branch +
-		// worktree flag) comes from git-aware builds and keys sibling
-		// branches/worktrees apart. Both absent from stock ACE clients.
-		ProjectName string   `json:"project_name"`
-		Git         *gitMeta `json:"git"`
-	}
+	var req aceSearchRequest
 	if !decode(w, r, &req) {
+		return
+	}
+	if req.RepositoryID != "" {
+		s.aceRepositorySearch(w, r, req)
 		return
 	}
 	checkpointID, _ := req.Blobs.CheckpointID.(string)
@@ -1132,22 +1188,58 @@ func (s *Server) repositoryJobs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	jobs, err := s.store.ListJobs(r.Context(), repo.OwnerID, false, 100)
+	gs, available := s.gitStore(w)
+	if !available {
+		return
+	}
+	limit := 20
+	if r.URL.Query().Has("limit") {
+		value, err := strconv.Atoi(r.URL.Query().Get("limit"))
+		if err != nil || value < 1 || value > 100 {
+			writeErrorCode(w, 400, "invalid_pagination", "limit must be between 1 and 100")
+			return
+		}
+		limit = value
+	}
+	var before *store.RepositoryJobCursor
+	if r.URL.Query().Has("cursor") {
+		raw := r.URL.Query().Get("cursor")
+		if len(raw) > 2048 {
+			writeErrorCode(w, 400, "invalid_pagination", "invalid history cursor")
+			return
+		}
+		data, err := base64.RawURLEncoding.DecodeString(raw)
+		var cursor store.RepositoryJobCursor
+		if err != nil || json.Unmarshal(data, &cursor) != nil || cursor.RepositoryID != repo.ID || cursor.ID == "" || cursor.CreatedAt.IsZero() {
+			writeErrorCode(w, 400, "invalid_pagination", "invalid history cursor")
+			return
+		}
+		before = &cursor
+	}
+	jobs, err := gs.RepositoryJobs(r.Context(), repo.ID, limit+1, before)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	filtered := jobs[:0]
-	for _, j := range jobs {
-		if j.RepositoryID == repo.ID {
-			filtered = append(filtered, j)
-		}
+	next := ""
+	if len(jobs) > limit {
+		jobs = jobs[:limit]
+		last := jobs[len(jobs)-1]
+		data, _ := json.Marshal(store.RepositoryJobCursor{RepositoryID: repo.ID, CreatedAt: last.CreatedAt, ID: last.ID})
+		next = base64.RawURLEncoding.EncodeToString(data)
 	}
-	writeJSON(w, 200, map[string]any{"jobs": filtered})
+	writeJSON(w, 200, map[string]any{"jobs": publicIndexJobs(jobs), "next_cursor": next})
 }
 func (s *Server) syncRepository(w http.ResponseWriter, r *http.Request) {
 	repo, ok := s.authorizedRepo(w, r)
 	if !ok {
+		return
+	}
+	if _, managed, err := s.managedRepository(r.Context(), repo.ID); err != nil {
+		s.gitError(w, r, err)
+		return
+	} else if managed {
+		writeErrorCode(w, 409, "managed_repository", "use the Git sync endpoint")
 		return
 	}
 	if repo.Paused {
@@ -1164,11 +1256,18 @@ func (s *Server) syncRepository(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r.Context(), currentUser(r), "repository.sync", "repository", repo.ID, "success", map[string]any{"revision": job.Revision})
-	writeJSON(w, 202, job)
+	writeJSON(w, 202, publicIndexJob(job))
 }
 func (s *Server) pauseRepository(w http.ResponseWriter, r *http.Request) {
 	repo, ok := s.authorizedRepo(w, r)
 	if !ok {
+		return
+	}
+	if _, managed, err := s.managedRepository(r.Context(), repo.ID); err != nil {
+		s.gitError(w, r, err)
+		return
+	} else if managed {
+		writeErrorCode(w, 409, "managed_repository", "use the Git sync settings endpoint")
 		return
 	}
 	var req struct {
@@ -1194,9 +1293,13 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"jobs": jobs})
+	writeJSON(w, 200, map[string]any{"jobs": publicIndexJobs(jobs)})
 }
 func (s *Server) adminACEProjects(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("include_git") == "true" {
+		s.writeMixedProjects(w, r, "", true)
+		return
+	}
 	projects, err := s.indexer.ListAllACEProjects(r.Context())
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -1206,6 +1309,9 @@ func (s *Server) adminACEProjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), gitSearchTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 	var req struct {
 		RepositoryID string `json:"repository_id"`
 		SnapshotID   string `json:"snapshot_id"`
@@ -1219,28 +1325,12 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 	// a registered repository. Ownership is checked against the caller's own
 	// archived projects, mirroring authorizedRepo.
 	if req.SnapshotID != "" {
-		projects, err := s.indexer.ListACEProjects(r.Context(), currentUser(r).ID)
+		snap, err := s.ResolveInspectableSnapshot(r.Context(), currentUser(r).ID, req.SnapshotID)
 		if err != nil {
-			writeError(w, 500, err.Error())
+			s.gitError(w, r, err)
 			return
 		}
-		owned := false
-		for _, p := range projects {
-			if p.SnapshotID == req.SnapshotID {
-				owned = true
-				break
-			}
-		}
-		if !owned {
-			writeError(w, 404, "project not found")
-			return
-		}
-		snap, err := s.store.SnapshotByID(r.Context(), req.SnapshotID)
-		if err != nil {
-			writeError(w, 404, "snapshot not found")
-			return
-		}
-		result, err := s.indexer.SearchBlobNames(r.Context(), req.Query, snap.BlobNames, userMaxOutput(r, req.MaxOutput))
+		result, err := s.searchSnapshot(r.Context(), snap, req.Query, userMaxOutput(r, req.MaxOutput))
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
@@ -1250,7 +1340,26 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	r2 := r.Clone(r.Context())
 	r2.SetPathValue("id", req.RepositoryID)
-	if _, ok := s.authorizedRepo(w, r2); !ok {
+	repo, ok := s.authorizedRepo(w, r2)
+	if !ok {
+		return
+	}
+	if _, managed, err := s.managedRepository(r.Context(), repo.ID); err != nil {
+		s.gitError(w, r, err)
+		return
+	} else if managed {
+		// Keep the old repository_id console entry while resolving exactly once.
+		snap, err := s.gitSnapshot(r.Context(), repo)
+		if err != nil {
+			s.gitError(w, r, err)
+			return
+		}
+		result, err := s.indexer.SearchGitSnapshot(r.Context(), snap, req.Query, userMaxOutput(r, req.MaxOutput))
+		if err != nil {
+			s.gitError(w, r, err)
+			return
+		}
+		writeJSON(w, 200, result)
 		return
 	}
 	result, err := s.indexer.SearchRepository(r.Context(), req.RepositoryID, req.Query, userMaxOutput(r, req.MaxOutput))
@@ -1315,9 +1424,24 @@ func (s *Server) deleteEvalCase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 func (s *Server) runEval(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), gitGraphEvalTimeout)
+	defer cancel()
+	r = r.WithContext(ctx)
 	repo, ok := s.authorizedRepo(w, r)
 	if !ok {
 		return
+	}
+	var fixedSnapshot *domain.Snapshot
+	if _, managed, err := s.managedRepository(r.Context(), repo.ID); err != nil {
+		s.gitError(w, r, err)
+		return
+	} else if managed {
+		snap, err := s.gitSnapshot(r.Context(), repo)
+		if err != nil {
+			s.gitError(w, r, err)
+			return
+		}
+		fixedSnapshot = &snap
 	}
 	cases, err := s.store.ListEvalCases(r.Context(), repo.ID)
 	if err != nil {
@@ -1336,7 +1460,13 @@ func (s *Server) runEval(w http.ResponseWriter, r *http.Request) {
 	pathCases, pathHits, keywordCases := 0, 0, 0
 	keywordTotal, latencyTotal := 0.0, 0.0
 	for _, c := range cases {
-		search, err := s.indexer.SearchRepository(r.Context(), repo.ID, c.Query, 12000)
+		var search indexer.SearchResponse
+		var err error
+		if fixedSnapshot != nil {
+			search, err = s.indexer.SearchGitSnapshot(r.Context(), *fixedSnapshot, c.Query, 12000)
+		} else {
+			search, err = s.indexer.SearchRepository(r.Context(), repo.ID, c.Query, 12000)
+		}
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
@@ -1409,7 +1539,16 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 		case event := <-events:
 			raw := []byte("{}")
 			if admin {
-				raw, _ = json.Marshal(event.Data)
+				data := event.Data
+				switch job := data.(type) {
+				case domain.IndexJob:
+					data = publicIndexJob(job)
+				case *domain.IndexJob:
+					if job != nil {
+						data = publicIndexJob(*job)
+					}
+				}
+				raw, _ = json.Marshal(data)
 			}
 			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", event.ID, event.Type, raw)
 			flusher.Flush()
@@ -1441,6 +1580,16 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	// MCP-only usage. Today's quota consumption rides along so the user list
 	// can render usage against the deployment limits.
 	totals, _ := s.indexer.ACEProjectTotals(r.Context())
+	managed, managedErr := s.gitProjects(r.Context(), "", true)
+	if managedErr != nil {
+		s.gitError(w, r, managedErr)
+		return
+	}
+	for _, p := range managed {
+		total := totals[p.OwnerID]
+		total.Projects++
+		totals[p.OwnerID] = total
+	}
 	usage, _ := s.store.QuotaUsageTodayAll(r.Context())
 	type row struct {
 		domain.User
@@ -1452,7 +1601,12 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]row, 0, len(users))
 	for _, u := range users {
-		x := row{User: u, Repositories: totals[u.ID].Projects, StorageBytes: totals[u.ID].StorageBytes}
+		stored, err := s.store.UserStorageBytes(r.Context(), u.ID)
+		if err != nil {
+			writeError(w, 500, "storage totals unavailable")
+			return
+		}
+		x := row{User: u, Repositories: totals[u.ID].Projects, StorageBytes: stored}
 		if used := usage[u.ID]; used != nil {
 			x.RetrievalToday, x.EnhanceToday, x.UploadToday = used["retrieval"], used["enhance"], used["upload"]
 		}
@@ -1597,7 +1751,7 @@ func (s *Server) adminJobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"jobs": jobs})
+	writeJSON(w, 200, map[string]any{"jobs": publicIndexJobs(jobs)})
 }
 func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 	job, err := s.store.JobByID(r.Context(), r.PathValue("id"))
@@ -1616,6 +1770,26 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 404, "repository not found")
 		return
 	}
+	if _, managed, err := s.managedRepository(r.Context(), repo.ID); err != nil {
+		s.gitError(w, r, err)
+		return
+	} else if managed {
+		if !s.gitEnabled(w) {
+			return
+		}
+		gs, ok := s.gitStore(w)
+		if !ok {
+			return
+		}
+		newJob, err := gs.EnqueueGitSync(r.Context(), repo.ID, repo.OwnerID, "retry")
+		if err != nil {
+			s.gitError(w, r, err)
+			return
+		}
+		s.audit(r.Context(), currentUser(r), "index_job.retry", "index_job", job.ID, "success", map[string]any{"new_job_id": newJob.ID})
+		writeJSON(w, 202, publicIndexJob(newJob))
+		return
+	}
 	if repo.Paused {
 		writeErrorCode(w, 409, errRepositoryPaused, "repository is paused")
 		return
@@ -1631,7 +1805,7 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r.Context(), currentUser(r), "index_job.retry", "index_job", job.ID, "success", map[string]any{"new_job_id": newJob.ID})
-	writeJSON(w, 202, newJob)
+	writeJSON(w, 202, publicIndexJob(newJob))
 }
 func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 	job, err := s.store.JobByID(r.Context(), r.PathValue("id"))
@@ -1643,12 +1817,31 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "only queued jobs can be cancelled")
 		return
 	}
+	if job.GitMetadata != nil {
+		gs, ok := s.gitStore(w)
+		if !ok {
+			return
+		}
+		if err := gs.FinishGitJob(r.Context(), job.ID, "cancelled"); err != nil {
+			s.gitError(w, r, err)
+			return
+		}
+		job, err = s.store.JobByID(r.Context(), job.ID)
+		if err != nil {
+			s.gitError(w, r, err)
+			return
+		}
+		s.dropStorageCache(r.Context(), job.OwnerID)
+		s.audit(r.Context(), currentUser(r), "index_job.cancel", "index_job", job.ID, "success", nil)
+		writeJSON(w, 200, publicIndexJob(job))
+		return
+	}
 	job.Status = domain.JobCancelled
 	job.Stage = domain.StageCancelled
 	job.CompletedAt = time.Now()
 	_ = s.store.UpdateJob(r.Context(), job)
 	s.audit(r.Context(), currentUser(r), "index_job.cancel", "index_job", job.ID, "success", nil)
-	writeJSON(w, 200, job)
+	writeJSON(w, 200, publicIndexJob(job))
 }
 func (s *Server) infrastructure(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"settings": s.retrievalSettings(r.Context())})
@@ -1913,13 +2106,7 @@ func (s *Server) buildOverview(ctx context.Context, owner string, all bool, late
 	// The console works in ACE projects, so the overview aggregates the same
 	// user_ace_projects rows the project pages show; the legacy repositories
 	// table stays empty when every index arrives through an ACE client.
-	var projects []domain.ACEProject
-	var err error
-	if all {
-		projects, err = s.indexer.ListAllACEProjects(ctx)
-	} else {
-		projects, err = s.indexer.ListACEProjects(ctx, owner)
-	}
+	projects, err := s.mixedProjects(ctx, owner, all)
 	if err != nil {
 		return domain.Overview{}, err
 	}
@@ -1934,6 +2121,13 @@ func (s *Server) buildOverview(ctx context.Context, owner string, all bool, late
 			o.Lagging++
 		} else {
 			o.Healthy++
+		}
+	}
+	// Project sizes overlap; account capacity is the union of owned references.
+	if !all {
+		o.StorageBytes, err = s.store.UserStorageBytes(ctx, owner)
+		if err != nil {
+			return domain.Overview{}, err
 		}
 	}
 	jobs, _ := s.store.ListJobs(ctx, owner, all, 500)
