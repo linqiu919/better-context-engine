@@ -35,8 +35,13 @@ type searchCacheEntry struct {
 // The same key also isolates the single-flight group used by aceSearch.
 const searchCacheRevision = "broad-shape-v2"
 
-func searchCacheKey(checkpointID, query string, maxOutput int, rerankerFingerprint string) string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s|%s", searchCacheRevision, checkpointID, maxOutput, query, rerankerFingerprint)))
+// Omitting the fingerprint preserves the key format used by legacy callers.
+func searchCacheKey(checkpointID, query string, maxOutput int, rerankerFingerprint ...string) string {
+	raw := fmt.Sprintf("%s|%s|%d|%s", searchCacheRevision, checkpointID, maxOutput, query)
+	if len(rerankerFingerprint) > 0 {
+		raw += "|" + rerankerFingerprint[0]
+	}
+	h := sha256.Sum256([]byte(raw))
 	return redisKeyPrefix + "scache:" + hex.EncodeToString(h[:])
 }
 

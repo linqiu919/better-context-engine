@@ -149,3 +149,35 @@ func TestSearchCacheSeparatesRerankerConfigurations(t *testing.T) {
 		previous = current
 	}
 }
+
+func TestSearchCacheKeyCompatibility(t *testing.T) {
+	// Keep existing Redis entries reachable for both legacy callers and callers
+	// that already supply a fingerprint, including an explicitly empty one.
+	for _, tc := range []struct {
+		name string
+		key  string
+		want string
+	}{
+		{
+			name: "legacy caller",
+			key:  searchCacheKey("checkpoint", "handler", 1000),
+			want: "better-context-engine:scache:f1a2d7b9d4d8622099efde9aa4dd35f5dd1d0c31d4aca26fe020d04b80b0df99",
+		},
+		{
+			name: "fingerprint caller",
+			key:  searchCacheKey("checkpoint", "handler", 1000, "fingerprint"),
+			want: "better-context-engine:scache:64a9c627a63739d451f7b0020293a74cbd7a84a78683f3ecc8f07cb829476ab4",
+		},
+		{
+			name: "explicit empty fingerprint",
+			key:  searchCacheKey("checkpoint", "handler", 1000, ""),
+			want: "better-context-engine:scache:9351100663388b34953e8ddd80599a0179cf0396f450165fbd0f60f18c309503",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.key != tc.want {
+				t.Fatalf("cache key = %q, want %q", tc.key, tc.want)
+			}
+		})
+	}
+}
