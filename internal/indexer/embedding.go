@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +21,7 @@ type EmbeddingConfig struct {
 	Provider string
 	URL      string
 	Model    string
-	// APIKeys holds one or more credentials for the embedding/rerank provider.
+	// APIKeys holds one or more credentials for the embedding provider.
 	// Multiple keys (newline/comma-separated in settings) are round-robined
 	// per HTTP request so heavy backfill embedding and search-time rerank
 	// spread across the accounts' separate TPM pools instead of exhausting one.
@@ -28,8 +29,17 @@ type EmbeddingConfig struct {
 	Dimensions int
 }
 
-func (c EmbeddingConfig) enabled() bool { return c.URL != "" && c.Model != "" }
+func (c EmbeddingConfig) enabled() bool  { return c.URL != "" && c.Model != "" }
 func (c EmbeddingConfig) apiKey() string { return pickAPIKey(c.APIKeys) }
+
+// OpenAI-compatible providers can expose fixed-width models that reject dimensions.
+func (c EmbeddingConfig) requestDimensions() int {
+	if c.Dimensions > 0 && !strings.EqualFold(c.Provider, "ollama") &&
+		strings.EqualFold(c.Model, "qwen3.7-text-embedding") {
+		return c.Dimensions
+	}
+	return 0
+}
 
 // keyCursor is the global round-robin position over multi-key credential
 // lists. One counter for both embedding and rerank requests: each Voyage-style
@@ -76,12 +86,15 @@ func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
 		Model:    get("embedding_model", s.defaults.EmbeddingModel),
 		APIKeys:  splitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
 	}
-	// Dedicated credential(s) for the embedding/rerank provider (both paths
-	// share them — see rerankConfig); empty keeps the shared model key.
+	// Dedicated embedding credentials; empty keeps the shared model key.
+	// The reranker reuses these only without a dedicated connection.
 	if keys := splitAPIKeys(values["embedding_api_key"]); len(keys) > 0 {
 		cfg.APIKeys = keys
 	}
 	cfg.Dimensions = s.defaults.EmbeddingDimensions
+	if dims, err := strconv.Atoi(values["embedding_dimensions"]); err == nil && dims > 0 {
+		cfg.Dimensions = dims
+	}
 	return cfg
 }
 
@@ -233,6 +246,10 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 		url += "/v1"
 	}
 	body := map[string]any{"model": cfg.Model, "input": inputs}
+	dimensions := cfg.requestDimensions()
+	if dimensions > 0 {
+		body["dimensions"] = dimensions
+	}
 	// Voyage carries the query/document retrieval asymmetry in input_type
 	// rather than a text prefix. Gated on the model family: other
 	// OpenAI-compatible servers may reject unknown fields.
@@ -244,6 +261,9 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 	}
 	out := make([][]float32, 0, len(response.Data))
 	for _, d := range response.Data {
+		if dimensions > 0 && len(d.Embedding) != dimensions {
+			return nil, fmt.Errorf("model returned %d dimensions, configured %d", len(d.Embedding), dimensions)
+		}
 		out = append(out, d.Embedding)
 	}
 	return out, nil

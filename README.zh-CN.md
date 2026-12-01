@@ -131,7 +131,9 @@ sequenceDiagram
 | 提示增强 | `google/gemini-4-hydrogen`（服务商顺序 `google-ai-studio,google-vertex`） | OpenRouter |
 | 代码摘要 | `deepseek/deepseek-v4.1-flash-1017`（每轮预算 10 次） | OpenRouter |
 
-Voyage 的代码专用模型在代码检索场景表现更好。嵌入与重排共用 `https://api.voyageai.com/v1` 端点和 Key，query/document 非对称经 `input_type` 自动处理。增强与摘要走独立提供方，在 **系统设置 → 检索配置** 中配置。
+Voyage 的代码专用模型在代码检索场景表现更好。此配置中嵌入与重排共用 `https://api.voyageai.com/v1` 端点和 Key，query/document 非对称经 `input_type` 自动处理。增强与摘要走独立提供方，在 **系统设置 → 检索配置** 中配置。
+
+向量化与重排分别配置、分别测试连接。重排服务地址留空时复用向量化连接，也可填写独立的 HTTP(S) 地址及 API Key，接入另一家兼容 Jina/Cohere 协议的服务。独立地址仅使用重排专用 Key；未配置重排 Key 时不发送凭据。清空覆盖值会恢复已设置的 `RERANKER_URL` / `RERANKER_API_KEY` 部署默认值。调整重排配置后，后续检索使用新配置，无需重建索引。
 
 <details>
 <summary><b>增强模型选型建议</b></summary>
@@ -198,12 +200,14 @@ go run ./cmd/server
 | `COOKIE_SECURE` | `false` | 部署在 HTTPS 之后时设为 `true` |
 | `SESSION_TTL` | `24h` | 本地会话有效期 |
 | `DEMO_DATA` | `true` | 播种演示仓库与开发者账户 |
-| `MODEL_API_KEY` | 空 | 全部模型通路共享的 Bearer Key；本地服务忽略 |
+| `MODEL_API_KEY` | 空 | 嵌入、复用嵌入连接的重排和对话模型的兼容回退 Key；本地服务忽略 |
 | `EMBEDDING_PROVIDER` | `openai-compatible` | 可选 `ollama` / `openai-compatible` |
 | `EMBEDDING_URL` | `https://api.siliconflow.cn/v1` | Embedding 服务端点 |
 | `EMBEDDING_MODEL` | `Qwen/Qwen3-Embedding-8B` | 代码/查询嵌入模型 |
 | `EMBEDDING_DIMENSIONS` | `4096` | 向量维度 |
-| `RERANKER_MODEL` | `Qwen/Qwen3-Reranker-8B` | 交叉编码器重排模型（复用嵌入提供商的端点与 Key） |
+| `RERANKER_URL` | 空 | 独立重排服务基础地址或完整 `/rerank` 地址；留空复用嵌入连接 |
+| `RERANKER_API_KEY` | 空 | 重排专用 Key（支持多个）；独立地址不会回退到嵌入或共享 Key |
+| `RERANKER_MODEL` | `Qwen/Qwen3-Reranker-8B` | 交叉编码器重排模型 |
 | `RERANKER_TOP_K` | `24` | 送入重排的融合候选数量 |
 | `ENHANCER_URL` | `https://api.siliconflow.cn/v1` | 提示增强 LLM 端点 |
 | `ENHANCER_MODEL` | `Qwen/Qwen3.5-9B` | 提示增强模型，同时负责中文词扩展与宽泛查询子查询分解 |

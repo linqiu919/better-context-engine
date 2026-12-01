@@ -22,6 +22,8 @@ type Config struct {
 	EmbeddingURL           string
 	EmbeddingModel         string
 	EmbeddingDimensions    int
+	RerankerURL            string
+	RerankerAPIKey         string
 	RerankerModel          string
 	RerankerTopK           int
 	EnhancerURL            string
@@ -36,11 +38,11 @@ type Config struct {
 	// The self-service signup switch lives in the admin console's system
 	// settings (default: open); SMTP below must be configured for the
 	// verification mail to go out.
-	SMTPHost            string
-	SMTPPort            int
-	SMTPUsername        string
-	SMTPPassword        string
-	SMTPFrom            string
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUsername string
+	SMTPPassword string
+	SMTPFrom     string
 	// Turnstile protects login/registration; empty secret disables the check.
 	TurnstileSiteKey   string
 	TurnstileSecretKey string
@@ -125,13 +127,15 @@ func Load() Config {
 		EmbeddingURL:        env("EMBEDDING_URL", "https://api.siliconflow.cn/v1"),
 		EmbeddingModel:      env("EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-8B"),
 		EmbeddingDimensions: envInt("EMBEDDING_DIMENSIONS", 4096),
-		// The reranker shares the embedding provider/URL/key; only the model
-		// name (and top-K) is its own.
-		RerankerModel: env("RERANKER_MODEL", "Qwen/Qwen3-Reranker-8B"),
-		RerankerTopK:  envInt("RERANKER_TOP_K", 24),
-		EnhancerURL:   env("ENHANCER_URL", "https://api.siliconflow.cn/v1"),
-		EnhancerModel: env("ENHANCER_MODEL", "Qwen/Qwen3.5-9B"),
-		SummaryModel:  env("SUMMARY_MODEL", "Qwen/Qwen3-8B"),
+		// Empty URL retains the embedding connection; a dedicated URL uses
+		// only RERANKER_API_KEY (empty is allowed for anonymous services).
+		RerankerURL:    strings.TrimSpace(os.Getenv("RERANKER_URL")),
+		RerankerAPIKey: os.Getenv("RERANKER_API_KEY"),
+		RerankerModel:  env("RERANKER_MODEL", "Qwen/Qwen3-Reranker-8B"),
+		RerankerTopK:   envInt("RERANKER_TOP_K", 24),
+		EnhancerURL:    env("ENHANCER_URL", "https://api.siliconflow.cn/v1"),
+		EnhancerModel:  env("ENHANCER_MODEL", "Qwen/Qwen3.5-9B"),
+		SummaryModel:   env("SUMMARY_MODEL", "Qwen/Qwen3-8B"),
 		// Shared Bearer token for cloud model platforms (SiliconFlow etc.);
 		// empty for local-only deployments.
 		ModelAPIKey: os.Getenv("MODEL_API_KEY"),

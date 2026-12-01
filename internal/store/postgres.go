@@ -1018,20 +1018,22 @@ func (p *Postgres) TopVectorBlobs(ctx context.Context, names []string, modelID s
 	return out, nil
 }
 
-func (p *Postgres) BlobsMissingEmbeddings(ctx context.Context, modelID string, limit int) ([]string, error) {
+func (p *Postgres) BlobsMissingEmbeddings(ctx context.Context, modelID string, dimensions, limit int) ([]string, error) {
 	query := `SELECT DISTINCT c.blob_name FROM chunks c WHERE
-		(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1))
-		OR (c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1))
-		LIMIT $2`
+		(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1 AND ($2=0 OR cv.dims=$2)))
+		OR (c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1 AND ($2=0 OR hv.dims=$2)))
+		LIMIT $3`
 	if p.legacyVec.Load() {
 		// Rows still waiting in the old bytea tables must not look missing, or
 		// the backfill would pay the embedding API again for every one.
 		query = `SELECT DISTINCT c.blob_name FROM chunks c WHERE
-		(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1) AND NOT EXISTS (SELECT 1 FROM chunk_embeddings ce WHERE ce.chunk_id=c.id AND ce.model_id=$1))
-		OR (c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1) AND NOT EXISTS (SELECT 1 FROM hash_embeddings he WHERE he.content_hash=c.content_hash AND he.model_id=$1))
-		LIMIT $2`
+		(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1 AND ($2=0 OR cv.dims=$2))
+			AND NOT EXISTS (SELECT 1 FROM chunk_embeddings ce WHERE ce.chunk_id=c.id AND ce.model_id=$1 AND ($2=0 OR ce.dims=$2)))
+		OR (c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1 AND ($2=0 OR hv.dims=$2))
+			AND NOT EXISTS (SELECT 1 FROM hash_embeddings he WHERE he.content_hash=c.content_hash AND he.model_id=$1 AND ($2=0 OR he.dims=$2)))
+		LIMIT $3`
 	}
-	rows, err := p.db.QueryContext(ctx, query, modelID, limit)
+	rows, err := p.db.QueryContext(ctx, query, modelID, dimensions, limit)
 	if err != nil {
 		return nil, err
 	}

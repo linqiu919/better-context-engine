@@ -131,7 +131,9 @@ The default endpoint is SiliconFlow (`api.siliconflow.cn/v1`); a single `MODEL_A
 | Prompt enhancer | `google/gemini-4-hydrogen` (provider order `google-ai-studio,google-vertex`) | OpenRouter |
 | Chunk summaries | `deepseek/deepseek-v4.1-flash-1017` (budget 10 per round) | OpenRouter |
 
-Voyage's code-specialized models perform noticeably better for code retrieval. Embedding and reranker share the `https://api.voyageai.com/v1` endpoint and key, and the query/document asymmetry is handled automatically via `input_type`. The enhancer/summary path uses its own provider, configured under **System settings → Retrieval configuration**.
+Voyage's code-specialized models perform noticeably better for code retrieval. In this setup, embedding and reranker share the `https://api.voyageai.com/v1` endpoint and key, and the query/document asymmetry is handled automatically via `input_type`. The enhancer/summary path uses its own provider, configured under **System settings → Retrieval configuration**.
+
+Embedding and reranker have separate configuration cards and connection tests. Leave the reranker URL empty to reuse the embedding connection, or set a dedicated HTTP(S) URL and API keys for a different Jina/Cohere-compatible service. A dedicated URL uses only reranker keys; without any configured reranker key it sends no credentials. Clearing overrides restores `RERANKER_URL` / `RERANKER_API_KEY` deployment defaults, when set. Reranker changes take effect on subsequent searches without rebuilding the index.
 
 <details>
 <summary><b>Choosing the enhancer model</b></summary>
@@ -198,12 +200,14 @@ Full setup guide: [documentation](https://bce-doc.wxnext.top).
 | `COOKIE_SECURE` | `false` | Set to `true` when deployed behind HTTPS |
 | `SESSION_TTL` | `24h` | Local session lifetime |
 | `DEMO_DATA` | `true` | Seed a demo repository and developer account |
-| `MODEL_API_KEY` | empty | Bearer key shared by every model path; local servers ignore it |
+| `MODEL_API_KEY` | empty | Legacy fallback key for embedding, shared-connection reranking and chat models; local servers ignore it |
 | `EMBEDDING_PROVIDER` | `openai-compatible` | `ollama` / `openai-compatible` |
 | `EMBEDDING_URL` | `https://api.siliconflow.cn/v1` | Embedding service endpoint |
 | `EMBEDDING_MODEL` | `Qwen/Qwen3-Embedding-8B` | Code/query embedding model |
 | `EMBEDDING_DIMENSIONS` | `4096` | Vector dimensions |
-| `RERANKER_MODEL` | `Qwen/Qwen3-Reranker-8B` | Cross-encoder rerank model (reuses the embedding provider's endpoint and key) |
+| `RERANKER_URL` | empty | Optional dedicated reranker base URL or `/rerank` endpoint; empty reuses the embedding connection |
+| `RERANKER_API_KEY` | empty | Dedicated reranker key(s); a dedicated URL never falls back to embedding or shared keys |
+| `RERANKER_MODEL` | `Qwen/Qwen3-Reranker-8B` | Cross-encoder rerank model |
 | `RERANKER_TOP_K` | `24` | Number of fused candidates sent to the reranker |
 | `ENHANCER_URL` | `https://api.siliconflow.cn/v1` | Prompt-enhancer LLM endpoint |
 | `ENHANCER_MODEL` | `Qwen/Qwen3.5-9B` | Prompt-enhancer model; also drives term expansion for spaceless-script queries and broad-query decomposition |

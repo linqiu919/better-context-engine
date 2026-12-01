@@ -94,15 +94,16 @@ type ModelDefaults struct {
 	EmbeddingURL        string
 	EmbeddingModel      string
 	EmbeddingDimensions int
-	// The reranker rides on the embedding provider/URL/key; it only owns its
-	// model name and top-K.
-	RerankerModel string
-	RerankerTopK  int
-	EnhancerURL   string
-	EnhancerModel string
-	SummaryModel  string
-	// ModelAPIKey is shared by all three model paths (embedding / reranker /
-	// enhancer); local servers such as ollama simply ignore the Bearer header.
+	// Empty RerankerURL keeps the embedding connection for compatibility.
+	RerankerURL    string
+	RerankerAPIKey string
+	RerankerModel  string
+	RerankerTopK   int
+	EnhancerURL    string
+	EnhancerModel  string
+	SummaryModel   string
+	// ModelAPIKey is the legacy fallback for embedding, shared-connection
+	// reranking and enhancer calls; local servers may ignore the Bearer header.
 	ModelAPIKey string
 }
 
@@ -114,7 +115,7 @@ type Service struct {
 	embedMu         sync.Mutex
 	embedding       map[string]bool
 	embedDownUntil  time.Time
-	rerankDownUntil time.Time
+	rerankCooldowns map[string]time.Time
 
 	tfMu    sync.Mutex
 	tfCache map[string]*chunkStats
@@ -385,7 +386,7 @@ func (s *Service) drainMissingEmbeddings() {
 			cancel()
 			return
 		}
-		names, err := s.store.BlobsMissingEmbeddings(ctx, cfg.Model, 100)
+		names, err := s.store.BlobsMissingEmbeddings(ctx, cfg.Model, cfg.requestDimensions(), 100)
 		if err != nil {
 			slog.Warn("embedding backfill: listing missing blobs failed", "error", err)
 		}
@@ -437,8 +438,9 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	// a file are pending at once and most chunks are shared between them.
 	seenHash := map[string]bool{}
 	pending := make([]domain.Chunk, 0, len(chunks))
+	dimensions := cfg.requestDimensions()
 	for _, c := range chunks {
-		if _, ok := existing[c.ID]; ok {
+		if vector, ok := existing[c.ID]; ok && (dimensions == 0 || len(vector) == dimensions) {
 			continue
 		}
 		if c.ContentHash != "" {
@@ -1293,6 +1295,11 @@ func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidat
 		vectors, err := s.store.EmbeddingsByChunkIDs(ctx, missing, q.cfg.Model)
 		if err != nil {
 			vectors = map[string][]float32{}
+		}
+		for id, vector := range vectors {
+			if len(vector) != len(q.vec) {
+				delete(vectors, id)
+			}
 		}
 		if len(vectors) < len(missing) {
 			<-lexDone

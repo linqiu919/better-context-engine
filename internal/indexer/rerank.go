@@ -2,6 +2,9 @@ package indexer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -10,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/linqiu919/better-context-engine/internal/domain"
 )
 
 // Reranker integration. Talks to a Jina/Cohere-compatible /rerank endpoint;
@@ -20,8 +25,7 @@ type RerankConfig struct {
 	Enabled bool
 	URL     string
 	Model   string
-	// APIKeys mirrors EmbeddingConfig.APIKeys: one provider serves both
-	// models, and multi-key values round-robin per request (see pickAPIKey).
+	// Multiple keys round-robin per request (see pickAPIKey).
 	APIKeys []string
 	TopK    int
 }
@@ -30,8 +34,7 @@ func (c RerankConfig) apiKey() string { return pickAPIKey(c.APIKeys) }
 
 func (c RerankConfig) enabled() bool { return c.Enabled && c.URL != "" && c.Model != "" }
 
-// rerankConfig shares the embedding provider's endpoint and credential — one
-// platform serves both models — so only the model name and top-K are its own.
+// rerankConfig resolves persisted settings over deployment defaults.
 func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
 	values, _ := s.store.GetSettings(ctx)
 	get := func(key, fallback string) string {
@@ -51,19 +54,45 @@ func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
 	if topK <= 0 {
 		topK = 24
 	}
-	cfg := RerankConfig{
-		Enabled: enabled,
-		URL:     get("embedding_url", s.defaults.EmbeddingURL),
-		Model:   get("reranker_model", s.defaults.RerankerModel),
-		APIKeys: splitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
-		TopK:    topK,
+	keys := splitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey))
+	if dedicated := splitAPIKeys(values["embedding_api_key"]); len(dedicated) > 0 {
+		keys = dedicated
 	}
-	// Same credential resolution as the embedding path: the dedicated key(s)
-	// of the shared provider win, empty falls back to the global model key.
-	if keys := splitAPIKeys(values["embedding_api_key"]); len(keys) > 0 {
-		cfg.APIKeys = keys
+	return s.resolveRerankConfig(domain.RetrievalSettings{
+		EmbeddingURL:    get("embedding_url", s.defaults.EmbeddingURL),
+		RerankerEnabled: enabled, RerankerURL: values["reranker_url"], RerankerAPIKey: values["reranker_api_key"],
+		RerankerModel: get("reranker_model", s.defaults.RerankerModel), RerankerTopK: topK,
+	}, keys)
+}
+
+// resolveRerankConfig is shared by runtime and unsaved-form probes. Never
+// forward embedding/global credentials to a dedicated reranker endpoint.
+func (s *Service) resolveRerankConfig(rs domain.RetrievalSettings, sharedKeys []string) RerankConfig {
+	url := strings.TrimSpace(rs.RerankerURL)
+	if url == "" {
+		url = strings.TrimSpace(s.defaults.RerankerURL)
+	}
+	key := rs.RerankerAPIKey
+	if strings.TrimSpace(key) == "" {
+		key = s.defaults.RerankerAPIKey
+	}
+	cfg := RerankConfig{Enabled: rs.RerankerEnabled, URL: url, Model: rs.RerankerModel, TopK: rs.RerankerTopK, APIKeys: splitAPIKeys(key)}
+	if cfg.URL == "" {
+		cfg.URL, cfg.APIKeys = rs.EmbeddingURL, sharedKeys
 	}
 	return cfg
+}
+
+func (c RerankConfig) fingerprint() string {
+	raw, _ := json.Marshal(c)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// RerankerConfigFingerprint isolates retrieval caches when the effective
+// connection, credentials, model, enabled flag or top-K changes.
+func (s *Service) RerankerConfigFingerprint(ctx context.Context) string {
+	return s.rerankConfig(ctx).fingerprint()
 }
 
 const (
@@ -175,8 +204,9 @@ func (s *Service) applyRerank(ctx context.Context, query string, subQueries []st
 	if budget < rerankMinBudget {
 		return order, 0, false, false
 	}
+	configID := cfg.fingerprint()
 	s.embedMu.Lock()
-	down := time.Now().Before(s.rerankDownUntil)
+	down := time.Now().Before(s.rerankCooldowns[configID])
 	s.embedMu.Unlock()
 	if down {
 		return order, 0, false, false
@@ -233,7 +263,18 @@ func (s *Service) applyRerank(ctx context.Context, query string, subQueries []st
 		// about server health and must not bench a healthy reranker for 30s.
 		if rctx.Err() == nil || budget >= rerankTTL {
 			s.embedMu.Lock()
-			s.rerankDownUntil = time.Now().Add(rerankCooldown)
+			// Independent cooldowns prevent old requests from changing a new
+			// connection's health. Prune expired configurations on each failure.
+			if s.rerankCooldowns == nil {
+				s.rerankCooldowns = make(map[string]time.Time)
+			}
+			now := time.Now()
+			for id, until := range s.rerankCooldowns {
+				if !now.Before(until) {
+					delete(s.rerankCooldowns, id)
+				}
+			}
+			s.rerankCooldowns[configID] = now.Add(rerankCooldown)
 			s.embedMu.Unlock()
 		}
 		return order, 0, false, false

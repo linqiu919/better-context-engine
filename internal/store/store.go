@@ -125,7 +125,7 @@ type Store interface {
 	// BlobsMissingEmbeddings lists up to limit blob names that still have
 	// chunks without a vector for the given model — the restart-recovery
 	// backfill's work queue.
-	BlobsMissingEmbeddings(context.Context, string, int) ([]string, error)
+	BlobsMissingEmbeddings(ctx context.Context, modelID string, dimensions, limit int) ([]string, error)
 	CreateSnapshot(context.Context, domain.Snapshot) error
 	SnapshotByID(context.Context, string) (domain.Snapshot, error)
 	LatestSnapshot(context.Context) (domain.Snapshot, error)

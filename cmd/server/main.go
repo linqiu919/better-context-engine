@@ -44,7 +44,7 @@ func main() {
 	}
 	admin := ensureUser(ctx, st, cfg.BootstrapAdminUsername, password, domain.RoleAdmin)
 	broker := events.New()
-	idx := indexer.New(st, broker, indexer.ModelDefaults{EmbeddingProvider: cfg.EmbeddingProvider, EmbeddingURL: cfg.EmbeddingURL, EmbeddingModel: cfg.EmbeddingModel, EmbeddingDimensions: cfg.EmbeddingDimensions, RerankerModel: cfg.RerankerModel, RerankerTopK: cfg.RerankerTopK, EnhancerURL: cfg.EnhancerURL, EnhancerModel: cfg.EnhancerModel, SummaryModel: cfg.SummaryModel, ModelAPIKey: cfg.ModelAPIKey})
+	idx := indexer.New(st, broker, indexer.ModelDefaults{EmbeddingProvider: cfg.EmbeddingProvider, EmbeddingURL: cfg.EmbeddingURL, EmbeddingModel: cfg.EmbeddingModel, EmbeddingDimensions: cfg.EmbeddingDimensions, RerankerURL: cfg.RerankerURL, RerankerAPIKey: cfg.RerankerAPIKey, RerankerModel: cfg.RerankerModel, RerankerTopK: cfg.RerankerTopK, EnhancerURL: cfg.EnhancerURL, EnhancerModel: cfg.EnhancerModel, SummaryModel: cfg.SummaryModel, ModelAPIKey: cfg.ModelAPIKey})
 	if cfg.DemoData {
 		seedDemo(ctx, st, idx, admin)
 	}
