@@ -52,7 +52,6 @@ type Server struct {
 	storageCache   map[string]storageCacheEntry
 	loginFails     map[string]failEntry
 	regCodes       map[string]regCodeEntry
-	abuse          map[string]*abuseEntry
 	redis          *redis.Client
 	redisDownUntil time.Time
 
@@ -77,7 +76,7 @@ type storageCacheEntry struct {
 }
 
 func New(cfg config.Config, st store.Store, authService *auth.Service, idx *indexer.Service, broker *events.Broker, logger *slog.Logger) http.Handler {
-	s := &Server{config: cfg, store: st, auth: authService, indexer: idx, events: broker, logger: logger, rpmCounts: map[string]int{}, storageCache: map[string]storageCacheEntry{}, loginFails: map[string]failEntry{}, regCodes: map[string]regCodeEntry{}, abuse: map[string]*abuseEntry{}, redis: newRedisClient(cfg.RedisAddr, cfg.RedisPassword)}
+	s := &Server{config: cfg, store: st, auth: authService, indexer: idx, events: broker, logger: logger, rpmCounts: map[string]int{}, storageCache: map[string]storageCacheEntry{}, loginFails: map[string]failEntry{}, regCodes: map[string]regCodeEntry{}, redis: newRedisClient(cfg.RedisAddr, cfg.RedisPassword)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
@@ -672,9 +671,6 @@ func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	// NOTE: the storage-abuse guard (abuseguard.go, 429 for hours-long
-	// zero-retrieval upload streaks) is currently disabled by operator
-	// decision; re-enable by restoring the abuseUploadAllowed gate here.
 	// Measured in ciphertext units so the ceiling check compares like with
 	// like against the database-side storage totals. Only content the caller
 	// does not already hold counts: blobs are content-addressed and shared,
@@ -858,7 +854,6 @@ func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
 	if user := currentUser(r); user.ID != "" {
 		_ = s.store.SetUserCheckpoint(r.Context(), user.ID, checkpointID)
 		s.indexer.ArchiveACEProject(r.Context(), user.ID, checkpointID, workspaceMeta(req.ProjectName, req.Git), len(req.Blobs.Added), len(req.Blobs.Deleted))
-		s.noteRetrievalUse(r.Context(), user.ID)
 	}
 	// Same workspace content + same question + same output cap = same answer:
 	// the checkpoint ID fingerprints the entire content, so a cache hit skips
@@ -915,7 +910,7 @@ func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
 		"merged", merged,
 		"embed_wait_ms", result.Stages.EmbedWaitMS, "expand_ready", result.Stages.ExpandReady,
 		"rerank_ms", result.Stages.RerankMS, "rerank_budget_ms", result.Stages.RerankBudgetMS, "reranked", result.Stages.Reranked,
-		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS)
+		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS, "load_ms", result.Stages.LoadMS)
 	s.recordACEUsage(r, "retrieval", int64(result.TokenEstimate))
 	s.bumpQuota(r, "retrieval")
 	writeJSON(w, 200, map[string]any{"formatted_retrieval": result.FormattedRetrieval, "checkpoint_id": checkpointID, "retrieval_status": newRetrievalStatus(result)})
@@ -1004,7 +999,6 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 	}
 	s.recordACEUsage(r, "enhance", int64(len(text)/4))
 	s.bumpQuota(r, "enhance")
-	s.noteRetrievalUse(r.Context(), currentUser(r).ID)
 	writeJSON(w, 200, map[string]any{"text": text, "enhanced": true})
 }
 

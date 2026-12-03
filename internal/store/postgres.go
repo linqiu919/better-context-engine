@@ -40,6 +40,8 @@ type Postgres struct {
 	statsMu      sync.Mutex
 	statsPending map[string]string
 	statsRunning bool
+	// cache serves repeat reads of content-addressed blobs/chunks (pgcache.go).
+	cache *blobCache
 }
 
 func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string) (*Postgres, error) {
@@ -57,7 +59,7 @@ func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string) (*Po
 		_ = db.Close()
 		return nil, err
 	}
-	p := &Postgres{db: db, encryptionKey: sha256.Sum256([]byte(encryptionSecret)), statsPending: map[string]string{}}
+	p := &Postgres{db: db, encryptionKey: sha256.Sum256([]byte(encryptionSecret)), statsPending: map[string]string{}, cache: newBlobCache()}
 	if err := p.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -462,12 +464,17 @@ func (p *Postgres) BlobsByNames(ctx context.Context, names []string) ([]domain.B
 	if len(names) == 0 {
 		return []domain.Blob{}, nil
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT name,path,content,created_at FROM blobs WHERE name = ANY($1)`, names)
+	gen := p.cache.generation()
+	hit, miss := p.cache.blobs(names)
+	if len(miss) == 0 {
+		return hit, nil
+	}
+	rows, err := p.db.QueryContext(ctx, `SELECT name,path,content,created_at FROM blobs WHERE name = ANY($1)`, miss)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]domain.Blob, 0, len(names))
+	fetched := make([]domain.Blob, 0, len(miss))
 	for rows.Next() {
 		var b domain.Blob
 		var encrypted string
@@ -477,9 +484,13 @@ func (p *Postgres) BlobsByNames(ctx context.Context, names []string) ([]domain.B
 		if b.Content, err = p.decrypt(encrypted); err != nil {
 			return nil, err
 		}
-		out = append(out, b)
+		fetched = append(fetched, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	p.cache.putBlobs(gen, fetched)
+	return append(hit, fetched...), nil
 }
 func (p *Postgres) ReplaceRepositoryFiles(ctx context.Context, repo string, upserts []domain.RepositoryFile, deleted []string) error {
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -643,23 +654,48 @@ func (p *Postgres) PutChunks(ctx context.Context, blobName string, chunks []doma
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	p.cache.invalidate(blobName)
+	return nil
 }
 func (p *Postgres) ChunksByBlobNames(ctx context.Context, names []string) ([]domain.Chunk, error) {
 	if len(names) == 0 {
 		return []domain.Chunk{}, nil
 	}
-	out := []domain.Chunk{}
-	err := p.queryIndexed(ctx, `SELECT id,blob_name,seq,symbol,symbol_kind,start_line,end_line,language,token_count,summary,content_hash,rid FROM chunks WHERE blob_name = ANY($1) ORDER BY blob_name,seq`, []any{names}, func(rows *sql.Rows) error {
-		var c domain.Chunk
-		if err := rows.Scan(&c.ID, &c.BlobName, &c.Seq, &c.Symbol, &c.SymbolKind, &c.StartLine, &c.EndLine, &c.Language, &c.TokenCount, &c.Summary, &c.ContentHash, &c.RID); err != nil {
-			return err
+	gen := p.cache.generation()
+	byBlob, miss := p.cache.chunks(names)
+	if len(miss) > 0 {
+		fetched := map[string][]domain.Chunk{}
+		err := p.queryIndexed(ctx, `SELECT id,blob_name,seq,symbol,symbol_kind,start_line,end_line,language,token_count,summary,content_hash,rid FROM chunks WHERE blob_name = ANY($1) ORDER BY blob_name,seq`, []any{miss}, func(rows *sql.Rows) error {
+			var c domain.Chunk
+			if err := rows.Scan(&c.ID, &c.BlobName, &c.Seq, &c.Symbol, &c.SymbolKind, &c.StartLine, &c.EndLine, &c.Language, &c.TokenCount, &c.Summary, &c.ContentHash, &c.RID); err != nil {
+				return err
+			}
+			fetched[c.BlobName] = append(fetched[c.BlobName], c)
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, c)
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		p.cache.putChunks(gen, fetched)
+		for name, chunks := range fetched {
+			byBlob[name] = chunks
+		}
+	}
+	// Same order the query's ORDER BY blob_name,seq produced: blob names are
+	// lowercase hex, so byte order matches the database collation.
+	blobNames := make([]string, 0, len(byBlob))
+	total := 0
+	for name, chunks := range byBlob {
+		blobNames = append(blobNames, name)
+		total += len(chunks)
+	}
+	slices.Sort(blobNames)
+	out := make([]domain.Chunk, 0, total)
+	for _, name := range blobNames {
+		out = append(out, byBlob[name]...)
 	}
 	return out, nil
 }
@@ -680,7 +716,15 @@ func (p *Postgres) UpdateChunkSummaries(ctx context.Context, summaries map[strin
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(summaries))
+	for id := range summaries {
+		ids = append(ids, id)
+	}
+	p.cache.invalidateChunkIDs(ids)
+	return nil
 }
 
 // ChunkPostings returns term -> chunkID -> tf restricted to both the query
@@ -918,17 +962,29 @@ func (p *Postgres) BlobPaths(ctx context.Context, names []string) (map[string]st
 	if len(names) == 0 {
 		return out, nil
 	}
-	err := p.queryNoJIT(ctx, `SELECT name,path FROM blobs WHERE name = ANY($1)`, []any{names}, func(rows *sql.Rows) error {
+	gen := p.cache.generation()
+	hit, miss := p.cache.lightFacts(names, func(l *lightEntry) bool { return l.hasPath })
+	for name, l := range hit {
+		out[name] = l.path
+	}
+	if len(miss) == 0 {
+		return out, nil
+	}
+	found := make([]string, 0, len(miss))
+	err := p.queryNoJIT(ctx, `SELECT name,path FROM blobs WHERE name = ANY($1)`, []any{miss}, func(rows *sql.Rows) error {
 		var name, path string
 		if err := rows.Scan(&name, &path); err != nil {
 			return err
 		}
 		out[name] = path
+		found = append(found, name)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	// Only blobs that exist are cached: a missing one may be uploaded later.
+	p.cache.putLight(gen, found, func(name string, l *lightEntry) { l.path, l.hasPath = out[name], true })
 	return out, nil
 }
 
@@ -937,7 +993,17 @@ func (p *Postgres) BlobChunkCounts(ctx context.Context, names []string) (map[str
 	if len(names) == 0 {
 		return out, nil
 	}
-	err := p.queryNoJIT(ctx, `SELECT blob_name, count(*) FROM chunks WHERE blob_name = ANY($1) GROUP BY blob_name`, []any{names}, func(rows *sql.Rows) error {
+	gen := p.cache.generation()
+	hit, miss := p.cache.lightFacts(names, func(l *lightEntry) bool { return l.hasCount })
+	for name, l := range hit {
+		if l.count > 0 {
+			out[name] = l.count
+		}
+	}
+	if len(miss) == 0 {
+		return out, nil
+	}
+	err := p.queryNoJIT(ctx, `SELECT blob_name, count(*) FROM chunks WHERE blob_name = ANY($1) GROUP BY blob_name`, []any{miss}, func(rows *sql.Rows) error {
 		var name string
 		var n int
 		if err := rows.Scan(&name, &n); err != nil {
@@ -949,6 +1015,9 @@ func (p *Postgres) BlobChunkCounts(ctx context.Context, names []string) (map[str
 	if err != nil {
 		return nil, err
 	}
+	// Zero counts are cached too: PutChunks invalidates a blob when its
+	// chunks land, and the generation check drops fills that raced it.
+	p.cache.putLight(gen, miss, func(name string, l *lightEntry) { l.count, l.hasCount = out[name], true })
 	return out, nil
 }
 
@@ -957,16 +1026,31 @@ func (p *Postgres) BlobSymbols(ctx context.Context, names []string) (map[string]
 	if len(names) == 0 {
 		return out, nil
 	}
-	err := p.queryNoJIT(ctx, `SELECT DISTINCT blob_name, symbol FROM chunks WHERE blob_name = ANY($1) AND symbol <> ''`, []any{names}, func(rows *sql.Rows) error {
+	gen := p.cache.generation()
+	hit, miss := p.cache.lightFacts(names, func(l *lightEntry) bool { return l.hasSymbols })
+	for name, l := range hit {
+		if len(l.symbols) > 0 {
+			out[name] = slices.Clone(l.symbols)
+		}
+	}
+	if len(miss) == 0 {
+		return out, nil
+	}
+	fetched := map[string][]string{}
+	err := p.queryNoJIT(ctx, `SELECT DISTINCT blob_name, symbol FROM chunks WHERE blob_name = ANY($1) AND symbol <> ''`, []any{miss}, func(rows *sql.Rows) error {
 		var name, symbol string
 		if err := rows.Scan(&name, &symbol); err != nil {
 			return err
 		}
-		out[name] = append(out[name], symbol)
+		fetched[name] = append(fetched[name], symbol)
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	p.cache.putLight(gen, miss, func(name string, l *lightEntry) { l.symbols, l.hasSymbols = fetched[name], true })
+	for name, symbols := range fetched {
+		out[name] = slices.Clone(symbols)
 	}
 	return out, nil
 }
@@ -1278,6 +1362,9 @@ func (p *Postgres) UserStorageBytes(ctx context.Context, userID string) (int64, 
 	return total, err
 }
 func (p *Postgres) PurgeACEProject(ctx context.Context, userID, name, branch string) error {
+	// Deleted blobs re-uploaded later get new chunk rids: drop cached state
+	// once the transaction is over (committed or not, flushing is harmless).
+	defer p.cache.flush()
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1360,6 +1447,7 @@ const (
 // conditions, so concurrent uploads and a second instance running the same
 // sweep are both safe.
 func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (OrphanCounts, error) {
+	defer p.cache.flush() // see PurgeACEProject
 	var out OrphanCounts
 	cutoff := time.Now().Add(-grace)
 	for {
@@ -1760,10 +1848,6 @@ func (p *Postgres) AddQuotaUsage(ctx context.Context, userID, kind string, n int
 	_, err := p.db.ExecContext(ctx, `INSERT INTO user_quota_usage(user_id,day,kind,used) VALUES($1,`+sqlToday+`,$2,GREATEST($3,0)) ON CONFLICT(user_id,day,kind) DO UPDATE SET used=GREATEST(user_quota_usage.used+$3,0)`, userID, kind, n)
 	return err
 }
-func (p *Postgres) ClearQuotaUsageKind(ctx context.Context, userID, kind string) error {
-	_, err := p.db.ExecContext(ctx, `DELETE FROM user_quota_usage WHERE user_id=$1 AND day=`+sqlToday+` AND kind=$2`, userID, kind)
-	return err
-}
 func (p *Postgres) QuotaUsageToday(ctx context.Context, userID string) (map[string]int64, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT kind,used FROM user_quota_usage WHERE user_id=$1 AND day=`+sqlToday, userID)
 	if err != nil {
@@ -1890,7 +1974,7 @@ func (p *Postgres) ListJobs(ctx context.Context, owner string, all bool, limit i
 	}
 	q += ` ORDER BY created_at DESC`
 	if limit > 0 {
-		q += ` LIMIT $` + itoa(len(args)+1)
+		q += ` LIMIT $` + strconv.Itoa(len(args)+1)
 		args = append(args, limit)
 	}
 	rows, err := p.db.QueryContext(ctx, q, args...)
@@ -1923,13 +2007,6 @@ func (p *Postgres) JobsByStatus(ctx context.Context, status domain.JobStatus) ([
 		out = append(out, j)
 	}
 	return out, rows.Err()
-}
-func itoa(v int) string {
-	const digits = "0123456789"
-	if v < 10 {
-		return string(digits[v])
-	}
-	return "10"
 }
 // sqlToday is the calendar day daily quotas and usage roll over on:
 // Beijing midnight (QuotaZone), not the database server's UTC date.
@@ -1964,12 +2041,12 @@ func (p *Postgres) Metrics(ctx context.Context, repo, name string, since time.Ti
 		args = append(args, repo)
 	}
 	if name != "" {
-		q += ` AND name=$` + itoa(len(args)+1)
+		q += ` AND name=$` + strconv.Itoa(len(args)+1)
 		args = append(args, name)
 	}
 	q += ` ORDER BY recorded_at`
 	if limit > 0 {
-		q += ` LIMIT $` + itoa(len(args)+1)
+		q += ` LIMIT $` + strconv.Itoa(len(args)+1)
 		args = append(args, limit)
 	}
 	rows, err := p.db.QueryContext(ctx, q, args...)

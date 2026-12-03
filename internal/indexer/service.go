@@ -85,6 +85,7 @@ type SearchStages struct {
 	Reranked       bool // the first round produced scores
 	Broad          bool
 	BroadMS        int // whole broad stage: decompose wait plus the second rerank
+	LoadMS         int // blob loading plus candidate collection (chunk reads, line splitting)
 }
 
 // ModelDefaults carries environment-level model configuration; admin settings
@@ -710,17 +711,19 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	begin := time.Now()
 	requested := len(names)
 	missing := -1
-	var embedCh <-chan queryEmbedResult
+	// The query embedding (a network round trip) and the term expansion (an
+	// LLM round trip, ~2s) need only the query, so both start before the
+	// prefilter probe and blob loading on every workspace and overlap them
+	// instead of queueing behind them.
+	embedCh := s.startQueryEmbed(ctx, query)
 	var expandCh <-chan queryExpansion
+	if needsTermExpansion(query) {
+		expandCh = s.startTermExpand(ctx, query)
+	}
 	if counts, heavy := s.shouldPrefilter(ctx, names); heavy {
-		// Term expansion is an LLM round trip (~2s) that needs only the
-		// query, so on a heavy workspace it starts before the prefilter and
-		// overlaps it instead of queueing behind it.
-		if needsTermExpansion(query) {
-			expandCh = s.startTermExpand(ctx, query)
-		}
-		if subset, found, ch := s.prefilterBlobNames(ctx, query, names, counts); ch != nil {
-			embedCh = ch
+		subset, found, ch := s.prefilterBlobNames(ctx, query, names, counts, embedCh)
+		embedCh = ch // nil on the prefilter's error path: the pipeline re-embeds
+		if ch != nil {
 			missing = requested - found
 			if len(subset) > 0 {
 				names = subset
@@ -735,6 +738,7 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	if err != nil {
 		return SearchResponse{}, err
 	}
+	blobLoadMS := int(time.Since(prefiltered).Milliseconds())
 	byName := make(map[string]domain.Blob, len(blobs))
 	for _, b := range blobs {
 		byName[b.Name] = b
@@ -748,6 +752,7 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 		files = append(files, domain.RepositoryFile{BlobName: blob.Name, Path: blob.Path, Content: blob.Content})
 	}
 	result := s.searchWith(ctx, query, files, maxOutput, embedCh, expandCh)
+	result.Stages.LoadMS += blobLoadMS
 	// DurationMS covers this whole call, not just the pipeline: on a heavy
 	// workspace the prefilter and blob loading ran before it and used to be
 	// invisible to the latency metric — a 30k-file project answering in 10s
@@ -770,18 +775,28 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	// The sample is retrieval time minus one thing: inline embedding of vectors a
 	// fresh upload hasn't backfilled yet is one-off indexing debt, and
 	// counting it made every "first search after upload" a fake P99 outlier.
-	_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "ace", UserID: metricUser(ctx), Name: "search_latency_ms", Value: max(0, result.DurationMS-result.InlineEmbedMS), Timestamp: time.Now()})
 	// Companion samples for the admin analytics page: a 0/1 per search feeds
 	// the hourly degraded-rate curve, and the inline-embedding debt (recorded
-	// only when paid) feeds the first-query cost curve.
+	// only when paid) feeds the first-query cost curve. The inserts are
+	// bookkeeping, so they run off the response path.
 	degradedVal := 0.0
 	if result.Degraded {
 		degradedVal = 1
 	}
-	_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "ace", Name: "search_degraded", Value: degradedVal, Timestamp: time.Now()})
-	if result.InlineEmbedMS > 0 {
-		_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "ace", Name: "inline_embed_ms", Value: result.InlineEmbedMS, Timestamp: time.Now()})
+	now := time.Now()
+	points := []domain.MetricPoint{
+		{Scope: "ace", UserID: metricUser(ctx), Name: "search_latency_ms", Value: max(0, result.DurationMS-result.InlineEmbedMS), Timestamp: now},
+		{Scope: "ace", Name: "search_degraded", Value: degradedVal, Timestamp: now},
 	}
+	if result.InlineEmbedMS > 0 {
+		points = append(points, domain.MetricPoint{Scope: "ace", Name: "inline_embed_ms", Value: result.InlineEmbedMS, Timestamp: now})
+	}
+	mctx := context.WithoutCancel(ctx)
+	go func() {
+		for _, pt := range points {
+			_ = s.store.RecordMetric(mctx, pt)
+		}
+	}()
 	s.events.Publish("latency.updated", map[string]any{"duration_ms": result.DurationMS})
 	return result, nil
 }
@@ -900,7 +915,9 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	if expandCh == nil && needsTermExpansion(query) {
 		expandCh = s.startTermExpand(ctx, query)
 	}
+	collectStart := time.Now()
 	candidates := s.collectCandidates(ctx, files)
+	collectMS := int(time.Since(collectStart).Milliseconds())
 	// Three retrieval paths fused with reciprocal rank fusion: BM25 over
 	// code-aware tokens, path/symbol structure, and dense vectors. BM25 and
 	// the vector scoring are each a database round trip over the whole
@@ -921,7 +938,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// queryEmbedWait the pipeline continues without the semantic path (the
 	// in-flight embed still lands in the buffered channel and is discarded;
 	// its own TTL and cooldown are untouched).
-	var stages SearchStages
+	stages := SearchStages{LoadMS: collectMS}
 	var embedRes queryEmbedResult
 	waitStart := time.Now()
 	select {

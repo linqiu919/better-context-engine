@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"net/http"
-	"sort"
 	"time"
 
 	"github.com/linqiu919/better-context-engine/internal/domain"
@@ -92,14 +91,13 @@ func (s *Server) adminAnalytics(w http.ResponseWriter, r *http.Request) {
 	}
 	for key, samples := range latencySamples {
 		b := index[key]
-		sort.Float64s(samples)
 		var sum float64
 		for _, v := range samples {
 			sum += v
 		}
 		b.AvgMS = round1(sum / float64(len(samples)))
-		b.P50MS = round1(samples[int(float64(len(samples)-1)*.5)])
-		b.P95MS = round1(samples[int(float64(len(samples)-1)*.95)])
+		b.P50MS = round1(percentile(samples, .5))
+		b.P95MS = round1(percentile(samples, .95))
 	}
 	for _, p := range fetch("search_degraded") {
 		if b := at(p.Timestamp); b != nil && p.Value > 0 {

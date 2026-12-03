@@ -109,15 +109,17 @@ func (s *Service) shouldPrefilter(ctx context.Context, names []string) (map[stri
 // started — the embedding is needed here for the semantic signal and is
 // handed onward so the pipeline doesn't pay for a second embed call.
 // counts may carry the chunk counts shouldPrefilter already probed; nil means
-// fetch them here.
-func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []string, counts map[string]int) (subset []string, found int, embedCh <-chan queryEmbedResult) {
+// fetch them here. embedIn is the query embed the caller already started; a
+// nil returned channel means it may have been consumed on an error path and
+// the pipeline must start its own.
+func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []string, counts map[string]int, embedIn <-chan queryEmbedResult) (subset []string, found int, embedCh <-chan queryEmbedResult) {
 	started := time.Now()
 	// The whole-workspace reads are independent, so all of them start now and
 	// overlap: run back to back (paths, symbols, embed wait, vector scan,
 	// chunk counts) they summed to ~5s on a 30k-file snapshot — longer than
 	// the search they were trimming. Only the path read stays on this
 	// goroutine; it settles `found` and whether there is anything to do.
-	embedCh = s.startQueryEmbed(ctx, query)
+	embedCh = embedIn
 	symTokens := codeTokens(query)
 	symCh := make(chan map[string][]string, 1)
 	if len(symTokens) > 0 {
