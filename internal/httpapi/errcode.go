@@ -9,7 +9,7 @@ import (
 )
 
 // Error codes are the machine-readable half of every error body. They are
-// part of the API contract (bce-tool, cmd/mcp and agent prompts branch on
+// part of the API contract (bce-tool and agent prompts branch on
 // them), so existing values must never be renamed; add new ones instead.
 const (
 	errBadRequest     = "bad_request"

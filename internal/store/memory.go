@@ -944,12 +944,6 @@ func (m *Memory) AddQuotaUsage(_ context.Context, userID, kind string, n int64) 
 	m.quotaUsage[quotaDayPrefix(userID)+kind] = max(m.quotaUsage[quotaDayPrefix(userID)+kind]+n, 0)
 	return nil
 }
-func (m *Memory) ClearQuotaUsageKind(_ context.Context, userID, kind string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.quotaUsage, quotaDayPrefix(userID)+kind)
-	return nil
-}
 func (m *Memory) QuotaUsageToday(_ context.Context, userID string) (map[string]int64, error) {
 	prefix := quotaDayPrefix(userID)
 	m.mu.RLock()

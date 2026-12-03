@@ -222,8 +222,6 @@ type Store interface {
 	// A negative n refunds (project deletion returns the bytes it actually
 	// freed); the counter never drops below zero.
 	AddQuotaUsage(context.Context, string, string, int64) error
-	// ClearQuotaUsageKind zeroes one of today's counters.
-	ClearQuotaUsageKind(context.Context, string, string) error
 	// QuotaUsageToday returns kind -> used for the user's current day.
 	QuotaUsageToday(context.Context, string) (map[string]int64, error)
 	// QuotaUsageTodayAll returns userID -> kind -> used for the current day
