@@ -29,7 +29,7 @@ export function AuditPage(){
         <thead><tr><th>{t('Time')}</th><th>{t('Actor')}</th><th>{t('Action')}</th><th>{t('Target')}</th><th>{t('Result')}</th></tr></thead>
         <tbody ref={body}>{paged.map(event=><tr key={event.id}>
           <td>{formatDate(event.created_at,language)}</td>
-          <td>{event.actor}</td>
+          <td>{event.actor||<span className="audit-anon">{t('Not signed in')}{typeof event.metadata?.ip==='string'&&event.metadata.ip&&<code>{event.metadata.ip}</code>}</span>}</td>
           <td><code className="inline-code">{event.action}</code></td>
           <td>{event.target_type} / <code>{short(event.target_id)}</code></td>
           <td><Status value={event.result}/></td>
