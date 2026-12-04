@@ -1,14 +1,18 @@
 import React from 'react'
-import { createRoot } from 'react-dom/client'
+import ReactDOM from 'react-dom'
+import { CssBaseline, GeistProvider } from '@geist-ui/core'
 import App from './App'
 import './styles.css'
 import { LocaleProvider } from './i18n'
 import { ErrorBoundary } from './components/ErrorBoundary'
 
-createRoot(document.getElementById('root')!).render(
+ReactDOM.render(
   <React.StrictMode>
-    <ErrorBoundary>
-      <LocaleProvider><App /></LocaleProvider>
-    </ErrorBoundary>
-  </React.StrictMode>,
+    <GeistProvider>
+      <CssBaseline />
+      <ErrorBoundary>
+        <LocaleProvider><App /></LocaleProvider>
+      </ErrorBoundary>
+    </GeistProvider>
+  </React.StrictMode>, document.getElementById('root'),
 )

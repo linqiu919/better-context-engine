@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Loading } from '../components/ui'
+import { Button, Loading } from '@geist-ui/core'
 import { Check, Copy } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { AceProject, QuotaStatus, User } from '../types'

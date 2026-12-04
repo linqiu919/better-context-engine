@@ -1,4 +1,4 @@
-import { Button } from './ui'
+import { Button } from '@geist-ui/core'
 import { useI18n } from '../i18n'
 
 // LoadError is the failed-fetch state: it names the failure and offers a

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Input, Loading, Select } from '../components/ui'
+import { Button, Input, Loading, Select } from '@geist-ui/core'
 import { UserPlus } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { QuotaSettings, Role, User } from '../types'

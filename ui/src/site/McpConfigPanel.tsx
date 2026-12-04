@@ -1,4 +1,4 @@
-import { Button } from '../components/ui'
+import { Button } from '@geist-ui/core'
 import { useI18n } from '../i18n'
 import { useCopy } from '../hooks/useCopy'
 import { TextSwap } from '../components/TextSwap'

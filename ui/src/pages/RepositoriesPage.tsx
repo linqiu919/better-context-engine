@@ -1,5 +1,5 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
-import { Button, Loading } from '../components/ui'
+import { Button, Loading } from '@geist-ui/core'
 import { Box, GitBranch, Info, Search, Share2, Trash2 } from '@geist-ui/icons'
 import { api } from '../api'
 import type { AceProject } from '../types'

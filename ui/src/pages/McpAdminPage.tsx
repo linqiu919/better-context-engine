@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Input, Loading } from '../components/ui'
+import { Input, Loading } from '@geist-ui/core'
 import { api } from '../api'
 import type { AceUsage, AceUsageDay } from '../types'
 import { useI18n } from '../i18n'
