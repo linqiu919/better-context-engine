@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loading } from '../components/ui'
+import { Loading } from '@geist-ui/core'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../api'
 import type { MetricPoint, Overview } from '../types'

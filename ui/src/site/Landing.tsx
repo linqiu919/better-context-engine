@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button } from '../components/ui'
+import { Button } from '@geist-ui/core'
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Clock, Copy, GitBranch, Layers, Share2, Shield, Terminal, Trash2, UploadCloud } from '@geist-ui/icons'
 import { BrandLogo } from '../BrandLogo'
 import { useI18n } from '../i18n'

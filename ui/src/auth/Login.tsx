@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Input } from '../components/ui'
+import { Button, Input } from '@geist-ui/core'
 import { api, jsonBody } from '../api'
 import type { AuthConfig } from '../types'
 import { useI18n } from '../i18n'

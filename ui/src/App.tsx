@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Bell, BookOpen, LogOut, Menu, Terminal } from '@geist-ui/icons'
-import { Button, Loading } from './components/ui'
+import { Button, Loading } from '@geist-ui/core'
 import { api, jsonBody, setCSRF, setUnauthorizedHandler } from './api'
 import type { Announcement, AuthConfig } from './types'
 import { BrandLogo } from './BrandLogo'
@@ -16,12 +16,11 @@ import { useGlide } from './hooks/useGlide'
 import { LangThemeSwitch } from './components/LangThemeSwitch'
 import { DeepSeekLink, McpMark } from './components/ToolMarks'
 import { Landing } from './site/Landing'
-
-const McpPage = lazy(() => import('./site/McpPage').then(m => ({ default: m.McpPage })))
-const SkillPage = lazy(() => import('./site/SkillPage').then(m => ({ default: m.SkillPage })))
-const Login = lazy(() => import('./auth/Login').then(m => ({ default: m.Login })))
-const Register = lazy(() => import('./auth/Register').then(m => ({ default: m.Register })))
-const PageContent = lazy(() => import('./pages/PageContent').then(m => ({ default: m.PageContent })))
+import { McpPage } from './site/McpPage'
+import { SkillPage } from './site/SkillPage'
+import { Login } from './auth/Login'
+import { Register } from './auth/Register'
+import { PageContent } from './pages/PageContent'
 
 type Entry='landing'|'login'|'mcp'|'skill'|'register'
 
@@ -137,20 +136,19 @@ export default function App(){
   const navigate=(next:Page)=>{location.hash=next;setPage(next);setMobileNav(false)}
   const logout=async()=>{await api('/api/v1/auth/logout',{method:'POST'}).catch(()=>{});setCSRF('');location.hash='';setEntry('landing');setPage('overview');setAuth(null)}
   if(loading)return <div className="center"><Loading>{t('Live index telemetry')}</Loading></div>
-  const suspenseFallback=<div className="center"><Loading/></div>
   if(!auth)return entry==='login'
-    ?<Suspense fallback={suspenseFallback}><Login onLogin={signIn} onBack={()=>{location.hash='';setEntry('landing')}} onRegister={()=>{location.hash='register';setEntry('register')}} cfg={authCfg} dark={dark} toggleTheme={toggleTheme}/></Suspense>
+    ?<Login onLogin={signIn} onBack={()=>{location.hash='';setEntry('landing')}} onRegister={()=>{location.hash='register';setEntry('register')}} cfg={authCfg} dark={dark} toggleTheme={toggleTheme}/>
     :entry==='register'
-    ?<Suspense fallback={suspenseFallback}><Register onLogin={signIn} onBack={()=>{location.hash='login';setEntry('login')}} cfg={authCfg} dark={dark} toggleTheme={toggleTheme}/></Suspense>
+    ?<Register onLogin={signIn} onBack={()=>{location.hash='login';setEntry('login')}} cfg={authCfg} dark={dark} toggleTheme={toggleTheme}/>
     :entry==='mcp'
-    ?<Suspense fallback={suspenseFallback}><McpPage dark={dark} toggleTheme={toggleTheme}/></Suspense>
+    ?<McpPage dark={dark} toggleTheme={toggleTheme}/>
     :entry==='skill'
-    ?<Suspense fallback={suspenseFallback}><SkillPage dark={dark} toggleTheme={toggleTheme}/></Suspense>
+    ?<SkillPage dark={dark} toggleTheme={toggleTheme}/>
     :<Landing onSignIn={()=>{location.hash='login';setEntry('login')}} dark={dark} toggleTheme={toggleTheme}/>
   // Signed-in users can still open '#mcp' / '#skill' (e.g. from the console
   // topbar buttons, which open a new tab): show the public page, not the console.
-  if(entry==='mcp')return <Suspense fallback={suspenseFallback}><McpPage dark={dark} toggleTheme={toggleTheme}/></Suspense>
-  if(entry==='skill')return <Suspense fallback={suspenseFallback}><SkillPage dark={dark} toggleTheme={toggleTheme}/></Suspense>
+  if(entry==='mcp')return <McpPage dark={dark} toggleTheme={toggleTheme}/>
+  if(entry==='skill')return <SkillPage dark={dark} toggleTheme={toggleTheme}/>
   // Admin pages are only reachable for admins: a non-admin arriving on one
   // (typed or restored hash) sees the overview instead.
   const shown:Page=auth.user.role!=='admin'&&adminNav.some(i=>i.page===page)?'overview':page
@@ -195,7 +193,7 @@ export default function App(){
           </ToolGroup>
         </div>
       </header>
-      <div className={`page-container page-${shown}`}><ErrorBoundary resetKey={shown}><Suspense fallback={suspenseFallback}><PageContent page={shown} auth={auth} refresh={refresh}/></Suspense></ErrorBoundary></div>
+      <div className={`page-container page-${shown}`}><ErrorBoundary resetKey={shown}><PageContent page={shown} auth={auth} refresh={refresh}/></ErrorBoundary></div>
     </main>
     {announcement&&<div className="modal-backdrop"><div className="modal-card announcement-card" role="dialog" aria-modal="true" aria-label={t('Announcement')}>
       <span className="announcement-kicker"><Bell size={13}/>{t('Announcement')}</span>
