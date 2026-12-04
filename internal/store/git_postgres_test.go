@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -42,7 +44,16 @@ func postgresGitFixture(t *testing.T) *Postgres {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	p := &Postgres{db: db, encryptionKey: sha256.Sum256([]byte("git-test-encryption-secret")), statsPending: map[string]string{}}
+	key := sha256.Sum256([]byte("git-test-encryption-secret"))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Postgres{db: db, bgDB: db, aead: aead, statsPending: map[statsKey]struct{}{}}
 	if err = p.migrate(ctx); err != nil {
 		t.Fatal(err)
 	}

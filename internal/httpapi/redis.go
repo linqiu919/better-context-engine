@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -55,7 +56,12 @@ func (s *Server) redisUsable() bool {
 	return time.Now().After(s.redisDownUntil)
 }
 
-func (s *Server) noteRedisError(op string, err error) {
+func (s *Server) noteRedisError(ctx context.Context, op string, err error) {
+	// A caller canceling or timing out their own HTTP request aborts the
+	// derived redisCtx too; that is client churn, never a Redis outage.
+	if ctx != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return
+	}
 	s.quotaMu.Lock()
 	s.redisDownUntil = time.Now().Add(redisCooldown)
 	s.quotaMu.Unlock()
@@ -76,24 +82,105 @@ func (s *Server) allowRPMRedis(ctx context.Context, userID, kind string, limit i
 	count := pipe.Incr(rctx, key)
 	pipe.Expire(rctx, key, 2*time.Minute)
 	if _, err := pipe.Exec(rctx); err != nil {
-		s.noteRedisError("rpm", err)
+		s.noteRedisError(ctx, "rpm", err)
 		return false, false
 	}
 	return count.Val() <= int64(limit), true
 }
 
-// clientIP prefers the first X-Forwarded-For hop (the deployment fronts the
-// server with a reverse proxy, so RemoteAddr is usually the proxy itself).
-func clientIP(r *http.Request) string {
-	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
-		first, _, _ := strings.Cut(fwd, ",")
-		return strings.TrimSpace(first)
+// cloudflareRanges are Cloudflare's published edge ranges
+// (https://www.cloudflare.com/ips/), enabled by the "cloudflare" keyword in
+// BCE_TRUSTED_PROXIES. With Cloudflare in front of the host proxy the
+// forwarded chain reads "client, cf-edge"; trusting the edge hop lets the
+// right-to-left scan stop at the real client instead of the edge IP.
+var cloudflareRanges = []string{
+	"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22",
+	"141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+	"197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+	"104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+	"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32",
+	"2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+}
+
+func parseTrustedProxies(raw string) []netip.Prefix {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.EqualFold(raw, "none") {
+		return nil
 	}
+	var parts []string
+	for _, part := range strings.Split(raw, ",") {
+		if strings.EqualFold(strings.TrimSpace(part), "cloudflare") {
+			parts = append(parts, cloudflareRanges...)
+			continue
+		}
+		parts = append(parts, part)
+	}
+	var out []netip.Prefix
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(part); err == nil {
+			out = append(out, p.Masked())
+			continue
+		}
+		if ip, err := netip.ParseAddr(part); err == nil {
+			ip = ip.Unmap()
+			out = append(out, netip.PrefixFrom(ip, ip.BitLen()))
+		}
+	}
+	return out
+}
+
+func (s *Server) isTrustedProxy(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	for _, p := range s.trustedProxies {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// clientIP resolves the caller's IP while resisting X-Forwarded-For spoofing:
+// forwarded headers are honored only when RemoteAddr is a trusted reverse
+// proxy, and X-Forwarded-For is scanned right-to-left past trusted proxy hops
+// so a client-prepended fake IP on the left cannot override the real peer IP.
+func (s *Server) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	remoteIP, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return strings.TrimSpace(host)
+	}
+	remoteIP = remoteIP.Unmap()
+	if !s.isTrustedProxy(remoteIP) {
+		return remoteIP.String()
+	}
+	fwd := r.Header.Get("X-Forwarded-For")
+	if fwd == "" {
+		return remoteIP.String()
+	}
+	parts := strings.Split(fwd, ",")
+	var leftmostValid netip.Addr
+	for i := len(parts) - 1; i >= 0; i-- {
+		ip, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
+		if err != nil {
+			continue
+		}
+		ip = ip.Unmap()
+		leftmostValid = ip
+		if !s.isTrustedProxy(ip) {
+			return ip.String()
+		}
+	}
+	if leftmostValid.IsValid() {
+		return leftmostValid.String()
+	}
+	return remoteIP.String()
 }
 
 func loginFailKeys(username, ip string) [2]string {
@@ -119,7 +206,7 @@ func (s *Server) loginThrottled(ctx context.Context, username, ip string) bool {
 			}
 			return false
 		}
-		s.noteRedisError("login-throttle", err)
+		s.noteRedisError(ctx, "login-throttle", err)
 	}
 	now := time.Now()
 	s.quotaMu.Lock()
@@ -156,7 +243,7 @@ func (s *Server) noteLoginFailure(ctx context.Context, username, ip string) {
 		if err == nil {
 			return
 		}
-		s.noteRedisError("login-throttle", err)
+		s.noteRedisError(ctx, "login-throttle", err)
 	}
 	now := time.Now()
 	s.quotaMu.Lock()
@@ -181,7 +268,7 @@ func (s *Server) clearLoginFailures(ctx context.Context, username string) {
 		rctx, cancel := redisCtx(ctx)
 		defer cancel()
 		if err := s.redis.Del(rctx, key).Err(); err != nil {
-			s.noteRedisError("login-throttle", err)
+			s.noteRedisError(ctx, "login-throttle", err)
 		}
 	}
 	s.quotaMu.Lock()
@@ -201,12 +288,12 @@ func (s *Server) storageBytesRedis(ctx context.Context, userID string) (int64, b
 		return total, true
 	}
 	if !errors.Is(err, redis.Nil) {
-		s.noteRedisError("storage-cache", err)
+		s.noteRedisError(ctx, "storage-cache", err)
 		return 0, false
 	}
 	total = s.computeStorageBytes(ctx, userID)
 	if err := s.redis.Set(rctx, key, total, storageCacheTTL).Err(); err != nil {
-		s.noteRedisError("storage-cache", err)
+		s.noteRedisError(ctx, "storage-cache", err)
 	}
 	return total, true
 }
@@ -222,7 +309,7 @@ func (s *Server) noteStoredBytesRedis(ctx context.Context, userID string, n int6
 	rctx, cancel := redisCtx(ctx)
 	defer cancel()
 	if err := storageBumpScript.Run(rctx, s.redis, []string{redisKeyPrefix + "storage:" + userID}, n, storageCacheTTL.Milliseconds()).Err(); err != nil {
-		s.noteRedisError("storage-cache", err)
+		s.noteRedisError(ctx, "storage-cache", err)
 		return false
 	}
 	return true
@@ -248,7 +335,7 @@ func (s *Server) quotaBlocked(ctx context.Context, userID string) bool {
 	defer cancel()
 	n, err := s.redis.Exists(rctx, quotaBlockKey(userID)).Result()
 	if err != nil {
-		s.noteRedisError("quota-block", err)
+		s.noteRedisError(ctx, "quota-block", err)
 		return false
 	}
 	return n > 0
@@ -262,7 +349,7 @@ func (s *Server) setQuotaBlock(ctx context.Context, userID string) {
 	rctx, cancel := redisCtx(ctx)
 	defer cancel()
 	if err := s.redis.Set(rctx, quotaBlockKey(userID), "1", quotaBlockTTL).Err(); err != nil {
-		s.noteRedisError("quota-block", err)
+		s.noteRedisError(ctx, "quota-block", err)
 	}
 }
 
@@ -276,7 +363,7 @@ func (s *Server) clearQuotaBlock(ctx context.Context, userID string) {
 	rctx, cancel := redisCtx(ctx)
 	defer cancel()
 	if err := s.redis.Del(rctx, quotaBlockKey(userID)).Err(); err != nil {
-		s.noteRedisError("quota-block", err)
+		s.noteRedisError(ctx, "quota-block", err)
 	}
 }
 
@@ -290,7 +377,7 @@ func (s *Server) dropStorageCache(ctx context.Context, userID string) {
 		rctx, cancel := redisCtx(ctx)
 		defer cancel()
 		if err := s.redis.Del(rctx, redisKeyPrefix+"storage:"+userID).Err(); err != nil {
-			s.noteRedisError("storage-cache", err)
+			s.noteRedisError(ctx, "storage-cache", err)
 		}
 	}
 }

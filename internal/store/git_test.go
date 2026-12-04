@@ -327,7 +327,13 @@ func TestACEArchiveAfterReservationExpiryRechecksCapacity(t *testing.T) {
 	}
 }
 
-func gitTestStore(t *testing.T) Store {
+type gitStoreUnderTest interface {
+	Store
+	PurgeACEProject(context.Context, string, string, string) error
+	LatestSnapshot(context.Context) (domain.Snapshot, error)
+}
+
+func gitTestStore(t *testing.T) gitStoreUnderTest {
 	if os.Getenv("BCE_TEST_STORE") == "postgres" {
 		return postgresGitFixture(t)
 	}

@@ -64,7 +64,7 @@ type OrphanCollector interface {
 // OrphanCounts reports what one CollectOrphans sweep removed (partial counts
 // when it stops early).
 type OrphanCounts struct {
-	Snapshots, Blobs, Vectors int64
+	Snapshots, Blobs, Vectors, Metrics, Audits int64
 }
 
 type Store interface {
@@ -93,9 +93,18 @@ type Store interface {
 
 	CreateRepository(context.Context, domain.Repository) error
 	UpdateRepository(context.Context, domain.Repository) error
+	// SettleRepository updates a repository's status only when it is not paused,
+	// preventing background sync completion from clearing a concurrent Pause.
+	SettleRepository(context.Context, string, domain.RepositoryStatus, time.Time) (domain.Repository, error)
+	// UpdateRepositoryLatency updates only search_p95_ms and updated_at so
+	// searches never overwrite concurrent status/paused/snapshot updates.
+	UpdateRepositoryLatency(context.Context, string, float64, time.Time) error
 	RepositoryByID(context.Context, string) (domain.Repository, error)
 	ListRepositories(context.Context, string, bool) ([]domain.Repository, error)
 	PutBlob(context.Context, domain.Blob) error
+	// PutBlobWithChunks atomically persists a blob together with its chunks and
+	// postings so a mid-upload failure cannot leave a chunk-less zombie blob.
+	PutBlobWithChunks(context.Context, domain.Blob, []domain.Chunk, []domain.ChunkPosting) error
 	// BlobsByNames fetches a blob set in one round trip; the ACE search path
 	// resolves whole workspaces at once, where per-name queries dominate
 	// latency. Missing names are silently absent from the result.
@@ -164,7 +173,6 @@ type Store interface {
 	BlobsMissingEmbeddings(context.Context, string, int) ([]string, error)
 	CreateSnapshot(context.Context, domain.Snapshot) error
 	SnapshotByID(context.Context, string) (domain.Snapshot, error)
-	LatestSnapshot(context.Context) (domain.Snapshot, error)
 	// SetUserCheckpoint records the checkpoint a user's ACE client last
 	// resolved; UserCheckpoint reads it back. Content-addressed checkpoints
 	// are shared between users, so ownership lives in this pointer, not on
@@ -188,16 +196,20 @@ type Store interface {
 	EnsureACEProject(context.Context, string, domain.ACEProjectRef) (bool, error)
 	ACEProjectRefs(context.Context, string) ([]domain.ACEProjectRef, error)
 	DeleteACEProject(context.Context, string, string, string) error
-	// PurgeACEProject physically deletes a user's archived project row
-	// (name, branch): the pointer row, its ACE index-activity jobs, every
-	// checkpoint snapshot of the same workspace (blob overlap >= 0.5 with the
-	// project's snapshot, mirroring archival dedupe) that no surviving
+	// DetachACEProject is the fast first half of deleting a user's archived
+	// project row (name, branch): it removes the pointer row and its ACE
+	// index-activity jobs and returns the snapshot ID the row pointed at
+	// (empty for a placeholder row). Returns ErrNotFound when the row does
+	// not exist. The project then no longer counts toward UserStorageBytes.
+	DetachACEProject(context.Context, string, string, string) (string, error)
+	// PurgeACESnapshot is the slow second half: it physically deletes every
+	// checkpoint snapshot of the detached project's workspace (blob overlap
+	// >= 0.5 with snapshot snapID, mirroring archival dedupe) that no
 	// project row or other user's checkpoint still references, and any blobs
 	// left unreferenced afterwards (chunks/postings/embeddings go with them).
 	// Sibling branch/worktree rows keep their snapshots and the blobs they
-	// share. Repository sync snapshots (repository_id set) are never
-	// touched. Returns ErrNotFound when the project row does not exist.
-	PurgeACEProject(context.Context, string, string, string) error
+	// share. Repository sync snapshots (repository_id set) are never touched.
+	PurgeACESnapshot(ctx context.Context, userID, snapID string) error
 	// UserHeldBlobNames reports which names exist and are held by the user's
 	// projects or accepted uploads (including Git candidates) — the per-user view of
 	// ExistingBlobNames that upload accounting and the missing-blob probe
@@ -259,8 +271,10 @@ type Store interface {
 	// A negative n refunds (project deletion returns the bytes it actually
 	// freed); the counter never drops below zero.
 	AddQuotaUsage(context.Context, string, string, int64) error
-	// ClearQuotaUsageKind zeroes one of today's counters.
-	ClearQuotaUsageKind(context.Context, string, string) error
+	// TryConsumeQuota atomically adds delta to today's (user, kind) counter
+	// only if the resulting total does not exceed limit, preventing concurrent
+	// TOCTOU quota bypasses.
+	TryConsumeQuota(ctx context.Context, userID, kind string, delta, limit int64) (allowed bool, used int64, err error)
 	// QuotaUsageToday returns kind -> used for the user's current day.
 	QuotaUsageToday(context.Context, string) (map[string]int64, error)
 	// QuotaUsageTodayAll returns userID -> kind -> used for the current day

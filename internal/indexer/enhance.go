@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/linqiu919/better-context-engine/internal/domain"
+	"github.com/linqiu919/better-context-engine/internal/store"
 )
 
 // Prompt enhancer backing the ACE /prompt-enhancer endpoint (the ace-tool-rs
@@ -81,7 +82,7 @@ func (c EnhanceConfig) summariesEnabled() bool {
 }
 
 func (s *Service) enhanceConfig(ctx context.Context) EnhanceConfig {
-	values, _ := s.store.GetSettings(ctx)
+	values := s.cachedSettings(ctx)
 	get := func(key, fallback string) string {
 		if v := values[key]; v != "" {
 			return v
@@ -112,15 +113,18 @@ func (s *Service) enhanceConfig(ctx context.Context) EnhanceConfig {
 }
 
 // contextSnapshot picks the snapshot the enhancer grounds its context in: the
-// user's own last-resolved checkpoint when the caller used a personal ACE
-// token, otherwise the globally most recent snapshot (shared-token /
-// single-tenant behavior).
+// caller's own project or last-resolved checkpoint, never another user's. A
+// user without a snapshot yet (or right after deleting a project) enhances
+// without context.
 func (s *Service) contextSnapshot(ctx context.Context, userID string, ws WorkspaceMeta) (domain.Snapshot, error) {
+	if userID == "" {
+		return domain.Snapshot{}, store.ErrNotFound
+	}
 	// A git-aware client names the workspace it is enhancing from; use that
 	// project's own checkpoint so a sibling worktree's last search does not
 	// supply the context. Falls through to the user's latest checkpoint when
 	// the row is unknown or still uploading.
-	if userID != "" && ws.Name != "" {
+	if ws.Name != "" {
 		branch := ""
 		if ws.Git {
 			branch = clipName(ws.Branch)
@@ -131,14 +135,12 @@ func (s *Service) contextSnapshot(ctx context.Context, userID string, ws Workspa
 			}
 		}
 	}
-	if userID != "" {
-		if id, err := s.store.UserCheckpoint(ctx, userID); err == nil {
-			if snapshot, err := s.store.SnapshotByID(ctx, id); err == nil {
-				return snapshot, nil
-			}
+	if id, err := s.store.UserCheckpoint(ctx, userID); err == nil {
+		if snapshot, err := s.store.SnapshotByID(ctx, id); err == nil {
+			return snapshot, nil
 		}
 	}
-	return s.store.LatestSnapshot(ctx)
+	return domain.Snapshot{}, store.ErrNotFound
 }
 
 // ChatTurn mirrors the chat_history entries of the ACE prompt-enhancer
@@ -222,6 +224,47 @@ func skipQueryLLM(ctx context.Context) bool {
 // deployment state rather than an upstream fault (HTTP 501, not 502).
 var ErrEnhancerNotConfigured = errors.New("prompt enhancer is not configured: set enhancer_url and enhancer_model")
 
+// stripThinkBlocks removes inline <think>...</think> reasoning blocks emitted
+// by non-OpenRouter reasoning models (e.g. local Ollama / vLLM DeepSeek-R1 or
+// Qwen3) before parsing structured output or returning enhanced prompts.
+func stripThinkBlocks(s string) string {
+	for {
+		start := indexASCIIFold(s, "<think>")
+		if start < 0 {
+			return s
+		}
+		endRel := indexASCIIFold(s[start+len("<think>"):], "</think>")
+		if endRel < 0 {
+			return strings.TrimSpace(s[:start])
+		}
+		end := start + len("<think>") + endRel + len("</think>")
+		s = s[:start] + s[end:]
+	}
+}
+
+// indexASCIIFold is strings.Index with ASCII case folding. It compares bytes
+// of s itself, so the returned offset is always valid for slicing s (unlike an
+// index into strings.ToLower(s), whose byte length can differ for non-ASCII).
+func indexASCIIFold(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		match := true
+		for j := 0; j < len(sub); j++ {
+			c := s[i+j]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != sub[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
 func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws WorkspaceMeta, prompt string, history []ChatTurn) (string, error) {
 	cfg := s.enhanceConfig(ctx)
 	if !cfg.enabled() {
@@ -298,8 +341,12 @@ func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws Workspace
 	if err != nil {
 		return "", err
 	}
-	if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
+	if len(response.Choices) == 0 {
 		return "", fmt.Errorf("enhancer model returned no content")
 	}
-	return strings.TrimSpace(response.Choices[0].Message.Content), nil
+	cleaned := strings.TrimSpace(stripThinkBlocks(response.Choices[0].Message.Content))
+	if cleaned == "" {
+		return "", fmt.Errorf("enhancer model returned no content")
+	}
+	return cleaned, nil
 }

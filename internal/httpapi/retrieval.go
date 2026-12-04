@@ -116,20 +116,20 @@ func (s *Server) aceRepositorySearch(w http.ResponseWriter, r *http.Request, req
 		s.gitError(w, r, err)
 		return
 	}
-	if !s.enforceQuota(w, r, "retrieval", 0) {
+	refund, ok := s.reserveQuota(w, r, "retrieval", 0)
+	if !ok {
 		return
 	}
 	maxOutput := userMaxOutput(r, req.MaxOutput)
 	profile := s.indexer.GitIndexProfile(ctx)
 	keyData, _ := json.Marshal([]string{snap.ID, snap.IndexProfile, profile})
-	key := searchCacheKey("git:"+string(keyData), req.InformationRequest, maxOutput)
+	key := searchCacheKey("git:"+string(keyData), req.InformationRequest, maxOutput, s.indexer.RetrievalConfigFingerprint(ctx))
 	respond := func(formatted string, status retrievalStatus) {
 		writeJSON(w, 200, map[string]any{"formatted_retrieval": formatted, "repository_id": repo.ID, "snapshot_id": snap.ID, "commit": snap.SourceRevision, "retrieval_status": status})
 	}
 	if entry, ok := s.searchCacheGet(ctx, key); ok {
 		_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 1, Timestamp: time.Now()})
 		s.recordACEUsage(r, "retrieval", entry.Tokens)
-		s.bumpQuota(r, "retrieval")
 		respond(entry.Formatted, retrievalStatus{Cached: true})
 		return
 	}
@@ -149,17 +149,18 @@ func (s *Server) aceRepositorySearch(w http.ResponseWriter, r *http.Request, req
 	var result indexer.SearchResponse
 	select {
 	case <-ctx.Done():
+		refund()
 		s.gitError(w, r, ctx.Err())
 		return
 	case outcome := <-call:
 		if outcome.Err != nil {
+			refund()
 			s.gitError(w, r, outcome.Err)
 			return
 		}
 		result = outcome.Val.(indexer.SearchResponse)
 	}
 	s.recordACEUsage(r, "retrieval", int64(result.TokenEstimate))
-	s.bumpQuota(r, "retrieval")
 	respond(result.FormattedRetrieval, newRetrievalStatus(result))
 }
 

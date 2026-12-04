@@ -48,7 +48,7 @@ Better Context Engine（BCE）以 Go 编写，实时索引代码库，在 5 秒�
 **接入与安全**
 
 - **检索端点** – `/blobs/missing`（探测缺失内容，只传差异）、`/batch-upload`、`/agents/codebase-retrieval`（未知 checkpoint 返回 `410`）、`/prompt-enhancer`，兼容 ace-tool-rs 类客户端。
-- **令牌与配额** – 全局令牌 + 个人令牌（SHA-256 存储），按用户限 RPM、每日次数与存储上限。
+- **令牌与配额** – 仅个人令牌（SHA-256 存储），按用户限 RPM、每日次数与存储上限。
 - **注册与登录** – 邮箱验证码自助注册（Turnstile 人机校验、邮箱域名白名单）与 LinuxDo OAuth 登录；未配置对应变量时入口自动隐藏。
 - **安全加固** – Argon2id 密码、CSRF 防护、RBAC、审计日志。
 
@@ -182,7 +182,6 @@ go run ./cmd/server
 
 | 令牌 | 格式 | 归属 |
 | :--- | :--- | :--- |
-| 全局令牌 | `ACE_TOKEN` | 共享，不受按用户配额限制 |
 | 个人令牌 | `bce_...`（账户设置页生成） | 用量、配额与增强上下文归属调用用户 |
 
 ## 服务端 Git 托管
@@ -214,7 +213,6 @@ MCP 与 Git 项目各自独立，同名同分支也不会互相覆盖。同步�
 | `BCE_GIT_TEMP_DIR` | 系统临时目录下 `bce-git` | Git 专属临时根目录，含持久 SSH `known_hosts` |
 | `BCE_GIT_SYNC_CONCURRENCY` | `2` | 同时运行的同步任务上限，同一用户最多一个 |
 | `BCE_GIT_SYNC_TIMEOUT` | `10m` | 单次同步超时，同时受 Git 读取器 10 分钟上限约束 |
-| `ACE_TOKEN` | `development-token` | ACE 端点的全局 Bearer Token |
 | `BCE_ENCRYPTION_KEY` | 空 | AES-256-GCM 源码加密密钥；使用 PostgreSQL 时必填 |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | 首个管理员用户名 |
 | `BOOTSTRAP_ADMIN_PASSWORD` | 自动生成 | 首个管理员密码；省略时生成值打印到日志 |

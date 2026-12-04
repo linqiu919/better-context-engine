@@ -63,8 +63,14 @@ func (m *Memory) Close() error { return nil }
 func (m *Memory) CreateUser(_ context.Context, user domain.User) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, exists := m.users[user.ID]; exists {
+		return ErrConflict
+	}
 	for _, existing := range m.users {
-		if existing.Username == user.Username {
+		if existing.Username == user.Username ||
+			(user.Email != "" && existing.Email == user.Email) ||
+			(user.LinuxDoID != 0 && existing.LinuxDoID == user.LinuxDoID) ||
+			(user.ACETokenHash != "" && existing.ACETokenHash == user.ACETokenHash) {
 			return ErrConflict
 		}
 	}
@@ -213,6 +219,35 @@ func (m *Memory) UpdateRepository(_ context.Context, repo domain.Repository) err
 	m.repos[repo.ID] = repo
 	return nil
 }
+func (m *Memory) SettleRepository(_ context.Context, id string, status domain.RepositoryStatus, updatedAt time.Time) (domain.Repository, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	repo, ok := m.repos[id]
+	if !ok {
+		return domain.Repository{}, ErrNotFound
+	}
+	if !repo.Paused {
+		repo.Status = status
+	}
+	repo.UpdatedAt = updatedAt
+	m.repos[id] = repo
+	if u, ok := m.users[repo.OwnerID]; ok {
+		repo.OwnerUsername = u.Username
+	}
+	return repo, nil
+}
+func (m *Memory) UpdateRepositoryLatency(_ context.Context, id string, p95 float64, updatedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	repo, ok := m.repos[id]
+	if !ok {
+		return ErrNotFound
+	}
+	repo.SearchP95MS = p95
+	repo.UpdatedAt = updatedAt
+	m.repos[id] = repo
+	return nil
+}
 func (m *Memory) RepositoryByID(_ context.Context, id string) (domain.Repository, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -265,8 +300,40 @@ func (m *Memory) PutBlob(ctx context.Context, b domain.Blob) error {
 			return ErrConflict
 		}
 	}
-	if _, ok := m.blobs[b.Name]; !ok {
+	if existing, ok := m.blobs[b.Name]; !ok {
 		m.blobs[b.Name] = b
+	} else if b.CreatedAt.After(existing.CreatedAt) {
+		existing.CreatedAt = b.CreatedAt
+		m.blobs[b.Name] = existing
+	}
+	return nil
+}
+func (m *Memory) PutBlobWithChunks(_ context.Context, b domain.Blob, chunks []domain.Chunk, postings []domain.ChunkPosting) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.blobs[b.Name]; !ok {
+		m.blobs[b.Name] = b
+	} else if b.CreatedAt.After(existing.CreatedAt) {
+		existing.CreatedAt = b.CreatedAt
+		m.blobs[b.Name] = existing
+	}
+	if len(chunks) == 0 {
+		return nil
+	}
+	if _, ok := m.chunks[b.Name]; ok {
+		return nil
+	}
+	m.chunks[b.Name] = append([]domain.Chunk(nil), chunks...)
+	for _, c := range chunks {
+		if c.ContentHash != "" {
+			m.chunkHash[c.ID] = c.ContentHash
+		}
+	}
+	for _, p := range postings {
+		if m.postings[p.Term] == nil {
+			m.postings[p.Term] = map[string]int{}
+		}
+		m.postings[p.Term][p.ChunkID] = p.TF
 	}
 	return nil
 }
@@ -527,6 +594,9 @@ func topKeysByScore[V int | float64](scores map[string]V, k int) []string {
 	return keys
 }
 func (m *Memory) BlobsMissingEmbeddings(_ context.Context, modelID string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return []string{}, nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	names := []string{}
@@ -628,6 +698,9 @@ func (m *Memory) UserCheckpoint(_ context.Context, userID string) (string, error
 	return "", ErrNotFound
 }
 func (m *Memory) UserOwnsSnapshot(_ context.Context, userID, snapshotID string) (bool, error) {
+	if snapshotID == "" {
+		return false, nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.userCkpts[userID] == snapshotID {
@@ -694,12 +767,12 @@ func (m *Memory) UserStorageBytes(_ context.Context, userID string) (int64, erro
 	total, _ := m.gitUsage(userID)
 	return total, nil
 }
-func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string) error {
+func (m *Memory) DetachACEProject(_ context.Context, userID, name, branch string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	pr, ok := m.aceProjs[userID][aceKey(name, branch)]
 	if !ok {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	delete(m.aceProjs[userID], aceKey(name, branch))
 	label := domain.ACEProjectLabel(name, branch)
@@ -708,12 +781,18 @@ func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string)
 			delete(m.jobs, id)
 		}
 	}
+	return pr.SnapshotID, nil
+}
+
+func (m *Memory) PurgeACESnapshot(_ context.Context, userID, snapID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	target := map[string]bool{}
-	for _, n := range m.snapshots[pr.SnapshotID].BlobNames {
+	for _, n := range m.snapshots[snapID].BlobNames {
 		target[n] = true
 	}
-	// Snapshots something else still needs: surviving project rows (ours is
-	// already gone) and other users' checkpoint pointers.
+	// Snapshots something else still needs: surviving project rows (the
+	// detached one is already gone) and other users' checkpoint pointers.
 	keep := map[string]bool{}
 	for _, projects := range m.aceProjs {
 		for _, p := range projects {
@@ -721,7 +800,7 @@ func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string)
 		}
 	}
 	for uid, snap := range m.userCkpts {
-		if uid != userID {
+		if uid != userID || snap != snapID {
 			keep[snap] = true
 		}
 	}
@@ -730,7 +809,7 @@ func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string)
 		if s.RepositoryID != "" || keep[id] {
 			continue
 		}
-		if id == pr.SnapshotID {
+		if id == snapID {
 			doomed[id] = true
 			continue
 		}
@@ -752,7 +831,7 @@ func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string)
 		}
 		delete(m.snapshots, id)
 	}
-	if doomed[m.userCkpts[userID]] {
+	if m.userCkpts[userID] == snapID && doomed[snapID] {
 		delete(m.userCkpts, userID)
 	}
 	for _, s := range m.snapshots {
@@ -787,6 +866,17 @@ func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string)
 	}
 	return nil
 }
+
+// PurgeACEProject preserves the pre-v0.3.0 store method for callers that
+// detach and immediately purge in one operation.
+func (m *Memory) PurgeACEProject(ctx context.Context, userID, name, branch string) error {
+	snapID, err := m.DetachACEProject(ctx, userID, name, branch)
+	if err != nil {
+		return err
+	}
+	return m.PurgeACESnapshot(ctx, userID, snapID)
+}
+
 func (m *Memory) SaveACEProject(_ context.Context, userID string, ref domain.ACEProjectRef) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -993,11 +1083,19 @@ func (m *Memory) AddQuotaUsage(_ context.Context, userID, kind string, n int64) 
 	m.quotaUsage[quotaDayPrefix(userID)+kind] = max(m.quotaUsage[quotaDayPrefix(userID)+kind]+n, 0)
 	return nil
 }
-func (m *Memory) ClearQuotaUsageKind(_ context.Context, userID, kind string) error {
+func (m *Memory) TryConsumeQuota(_ context.Context, userID, kind string, delta, limit int64) (bool, int64, error) {
+	if delta < 0 {
+		delta = 0
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.quotaUsage, quotaDayPrefix(userID)+kind)
-	return nil
+	key := quotaDayPrefix(userID) + kind
+	cur := m.quotaUsage[key]
+	if cur+delta > limit {
+		return false, cur, nil
+	}
+	m.quotaUsage[key] = cur + delta
+	return true, cur + delta, nil
 }
 func (m *Memory) QuotaUsageToday(_ context.Context, userID string) (map[string]int64, error) {
 	prefix := quotaDayPrefix(userID)

@@ -96,10 +96,7 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 		if c.Summary != "" || !llmSummaryWorthy(pathOf[c.BlobName]) {
 			continue
 		}
-		text := texts[i]
-		if len(text) > summarizeSnippetMax {
-			text = text[:summarizeSnippetMax]
-		}
+		text := truncateUTF8(texts[i], summarizeSnippetMax)
 		items = append(items, item{id: c.ID, path: logicalPath(pathOf[c.BlobName]), text: text, score: summaryScore(pathOf[c.BlobName], c)})
 	}
 	if len(items) == 0 {
@@ -182,6 +179,7 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 // from the exact "N:" format ("For 1 — path: ..."), so the position is the
 // first integer anywhere before the separator, not a strict line prefix.
 func parseSummaries(content string, n int) []string {
+	content = stripThinkBlocks(content)
 	out := make([]string, n)
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
@@ -198,12 +196,9 @@ func parseSummaries(content string, n int) []string {
 		if err != nil || num < 1 || num > n {
 			continue
 		}
-		summary := strings.TrimSpace(line[i+1:])
+		summary := truncateUTF8(strings.TrimSpace(line[i+1:]), summaryMaxChars)
 		if summary == "" {
 			continue
-		}
-		if len(summary) > summaryMaxChars {
-			summary = summary[:summaryMaxChars]
 		}
 		if out[num-1] == "" {
 			out[num-1] = summary

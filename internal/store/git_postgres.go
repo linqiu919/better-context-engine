@@ -16,7 +16,7 @@ import (
 var _ GitStore = (*Postgres)(nil)
 
 func (p *Postgres) putGitBlob(ctx context.Context, id string, b domain.Blob) error {
-	cipher, err := p.encrypt(b.Content)
+	cipher, err := p.encryptWithAAD(b.Content, blobAAD(b.Name))
 	if err != nil {
 		return err
 	}
@@ -141,6 +141,17 @@ func gitNow(ctx context.Context, tx *sql.Tx) (time.Time, error) {
 
 const gitSourceSelect = `SELECT id,owner_id,name,remote_url,remote_key,credential_username,credential_cipher,config_version,created_at,updated_at FROM git_sources`
 
+func gitSourceAAD(id string) string {
+	return "git_source_token:" + id
+}
+
+func (p *Postgres) sealGitSourceToken(id, token string) (string, error) {
+	if token == "" {
+		return "", nil
+	}
+	return p.encryptWithAAD(token, gitSourceAAD(id))
+}
+
 func (p *Postgres) scanGitSource(row interface{ Scan(...any) error }) (domain.GitSource, error) {
 	var s domain.GitSource
 	var cipher string
@@ -149,7 +160,7 @@ func (p *Postgres) scanGitSource(row interface{ Scan(...any) error }) (domain.Gi
 		return s, mapSQLError(err)
 	}
 	if cipher != "" {
-		s.CredentialToken, err = p.decrypt(cipher)
+		s.CredentialToken, err = p.decryptWithAAD(cipher, gitSourceAAD(s.ID), false)
 	}
 	return s, err
 }
@@ -185,7 +196,7 @@ func (p *Postgres) SaveGitSource(ctx context.Context, s domain.GitSource) error 
 		return err
 	}
 	old, err := p.scanGitSource(tx.QueryRowContext(ctx, gitSourceSelect+` WHERE id=$1 FOR UPDATE`, s.ID))
-	cipher, sealErr := p.sealToken(s.CredentialToken)
+	cipher, sealErr := p.sealGitSourceToken(s.ID, s.CredentialToken)
 	if sealErr != nil {
 		return sealErr
 	}
@@ -1106,7 +1117,10 @@ func (p *Postgres) RepositoryJobs(ctx context.Context, repoID string, limit int,
 func insertSnapshot(ctx context.Context, tx *sql.Tx, s domain.Snapshot, ignoreConflict bool) error {
 	q := `INSERT INTO snapshots(id,repository_id,parent_id,created_at,source_revision,index_profile,published_at,retired_at) VALUES($1,NULLIF($2,''),NULLIF($3,''),$4,NULLIF($5,''),NULLIF($6,''),$7,$8)`
 	if ignoreConflict {
-		q += ` ON CONFLICT(id) DO NOTHING`
+		// Deterministic checkpoint IDs make identical blob sets race on creation;
+		// refresh created_at when one is reused so its orphan-GC grace clock
+		// restarts before user_ace_projects / user_checkpoints link it.
+		q += ` ON CONFLICT(id) DO UPDATE SET created_at=GREATEST(snapshots.created_at, EXCLUDED.created_at)`
 	}
 	if _, err := tx.ExecContext(ctx, q, s.ID, s.RepositoryID, s.ParentID, s.CreatedAt, s.SourceRevision, s.IndexProfile, nullTime(s.PublishedAt), nullTime(s.RetiredAt)); err != nil {
 		return err

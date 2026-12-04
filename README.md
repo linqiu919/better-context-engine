@@ -48,7 +48,7 @@ Better Context Engine (BCE) is written in Go. It indexes codebases in real time 
 **Integration & security**
 
 - **Endpoints** – `/blobs/missing` (probe for missing content, upload only the diff), `/batch-upload`, `/agents/codebase-retrieval` (`410` for unknown checkpoints), `/prompt-enhancer`; compatible with ace-tool-rs-style clients.
-- **Tokens & quotas** – global token + personal tokens (stored as SHA-256), per-user RPM, daily allowance and storage ceiling.
+- **Tokens & quotas** – personal tokens only (stored as SHA-256), per-user RPM, daily allowance and storage ceiling.
 - **Sign-up & login** – self-service sign-up with email verification codes (Turnstile check, email-domain allowlist) and LinuxDo OAuth login; each entry point stays hidden until its variables are configured.
 - **Hardening** – Argon2id passwords, CSRF protection, RBAC, audit log.
 
@@ -182,7 +182,6 @@ Full setup guide: [documentation](https://bce-doc.wxnext.top).
 
 | Token | Format | Attribution |
 | :--- | :--- | :--- |
-| Global | `ACE_TOKEN` | Shared; exempt from per-user quotas |
 | Personal | `bce_...` (account settings page) | Usage, quotas and enhancement context follow the calling user |
 
 ## Server-managed Git repositories
@@ -214,7 +213,6 @@ See the [Git repository guide](guides/git-repositories.md) for credentials, API 
 | `BCE_GIT_TEMP_DIR` | system temp `/bce-git` | Private Git temporary root, including persistent SSH `known_hosts` |
 | `BCE_GIT_SYNC_CONCURRENCY` | `2` | Maximum concurrent sync jobs; one job per owner |
 | `BCE_GIT_SYNC_TIMEOUT` | `10m` | Maximum sync duration (also bounded by the reader's 10-minute limit) |
-| `ACE_TOKEN` | `development-token` | Global bearer token for the ACE endpoints |
 | `BCE_ENCRYPTION_KEY` | empty | AES-256-GCM key for source encryption; required with PostgreSQL |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | First administrator username |
 | `BOOTSTRAP_ADMIN_PASSWORD` | generated | First administrator password; if omitted, a generated value is printed to the log |

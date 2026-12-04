@@ -21,17 +21,6 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/store"
 )
 
-func TestRepositoryRetrievalRequiresPersonalToken(t *testing.T) {
-	h := testServer(t)
-	r := httptest.NewRequest(http.MethodPost, "/agents/codebase-retrieval", strings.NewReader(`{"repository_id":"repo_private","information_request":"authentication"}`))
-	r.Header.Set("Authorization", "Bearer ace-token")
-	w := httptest.NewRecorder()
-	h.ServeHTTP(w, r)
-	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "personal_token_required") {
-		t.Fatalf("shared token must not mount a repository: %d %s", w.Code, w.Body.String())
-	}
-}
-
 func gitHTTPFixture(t *testing.T, enabled bool, options ...ServerOption) (http.Handler, *store.Memory, *indexer.Service) {
 	t.Helper()
 	st := store.NewMemory()
@@ -50,7 +39,7 @@ func gitHTTPFixture(t *testing.T, enabled bool, options ...ServerOption) (http.H
 	}
 	b := events.New()
 	idx := indexer.New(st, b, indexer.ModelDefaults{})
-	h := New(config.Config{ACEToken: "shared-token", SessionTTL: time.Hour, GitEnabled: enabled}, st, auth.New(st, time.Hour), idx, b, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), options...)
+	h := New(config.Config{SessionTTL: time.Hour, GitEnabled: enabled}, st, auth.New(st, time.Hour), idx, b, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), options...)
 	return h, st, idx
 }
 
@@ -265,7 +254,7 @@ func TestGitSnapshotInspectAndLegacyCheckpointIsolation(t *testing.T) {
 			t.Fatalf("inspect %s: %d %s", user, w.Code, w.Body.String())
 		}
 	}
-	for _, user := range []string{"owner", "shared"} {
+	for _, user := range []string{"owner", "other"} {
 		w := gitRequest(t, h, user, "POST", "/agents/codebase-retrieval", `{"information_request":"auth","blobs":{"checkpoint_id":"`+snap.ID+`"}}`)
 		if w.Code != 410 {
 			t.Fatalf("Git checkpoint %s: %d %s", user, w.Code, w.Body.String())
@@ -501,7 +490,7 @@ func TestGitAdminCannotReadDisabledOwnersSnapshot(t *testing.T) {
 	// administrative metadata remains readable (as PostgreSQL does).
 	observed := &observingGitHTTPStore{Memory: st}
 	b := events.New()
-	h = New(config.Config{ACEToken: "shared-token", GitEnabled: true}, observed, auth.New(observed, time.Hour), indexer.New(observed, b, indexer.ModelDefaults{}), b, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	h = New(config.Config{GitEnabled: true}, observed, auth.New(observed, time.Hour), indexer.New(observed, b, indexer.ModelDefaults{}), b, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	for _, path := range []string{"/api/v1/admin/ace-projects?include_git=true", "/api/v1/admin/overview", "/api/v1/admin/users"} {
 		w := gitRequest(t, h, "admin", "GET", path, "")
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "repositories") && !strings.Contains(w.Body.String(), repo.ID) {
@@ -607,7 +596,7 @@ func TestGitEvalResolvesOnceAndBoundsWholeOperation(t *testing.T) {
 	observed := &observingGitHTTPStore{Memory: st}
 	b := events.New()
 	service := indexer.New(observed, b, indexer.ModelDefaults{})
-	h := New(config.Config{ACEToken: "shared-token", GitEnabled: true}, observed, auth.New(observed, time.Hour), service, b, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	h := New(config.Config{GitEnabled: true}, observed, auth.New(observed, time.Hour), service, b, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	started := time.Now()
 	w := gitRequest(t, h, "owner", "POST", "/api/v1/repositories/"+repo.ID+"/eval-run", `{}`)
 	if w.Code != 200 || observed.repoReads != 1 || observed.resolveReads != 1 {
@@ -736,7 +725,7 @@ func (w *cancelOnFlushRecorder) Flush() { w.ResponseRecorder.Flush(); w.cancel()
 
 func TestGitAdminEventsOmitIngestAccounting(t *testing.T) {
 	b := events.New()
-	s := &Server{events: b}
+	s := &Server{events: b, stopCtx: context.Background()}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, userKey, domain.User{Role: domain.RoleAdmin})
@@ -774,7 +763,7 @@ func personalGitTestHandler(t *testing.T) (http.Handler, *store.Memory) {
 		t.Fatal(err)
 	}
 	broker := events.New()
-	h := New(config.Config{ACEToken: "shared-token", SessionTTL: time.Hour}, st, auth.New(st, time.Hour), indexer.New(st, broker, indexer.ModelDefaults{}), broker, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	h := New(config.Config{SessionTTL: time.Hour}, st, auth.New(st, time.Hour), indexer.New(st, broker, indexer.ModelDefaults{}), broker, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	return h, st
 }
 

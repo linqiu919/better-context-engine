@@ -147,10 +147,7 @@ func firstParagraph(content string) string {
 		}
 		lines = append(lines, line)
 	}
-	p := strings.Join(lines, " ")
-	if len(p) > summaryMaxChars {
-		p = p[:summaryMaxChars]
-	}
+	p := truncateUTF8(strings.Join(lines, " "), summaryMaxChars)
 	return strings.TrimSpace(p)
 }
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -26,50 +27,112 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/domain"
 )
 
+type statsKey struct {
+	snapshotID string
+	modelID    string
+}
+
 type Postgres struct {
-	db            *sql.DB
-	encryptionKey [32]byte
-	// legacyVec is true while the pre-pgvector bytea tables (chunk_embeddings,
-	// hash_embeddings) still exist; vector reads then include a fallback arm
-	// against them. The background migration drops the tables and clears the
-	// flag once every row is copied into the vector-typed tables.
-	legacyVec atomic.Bool
-	// statsPending queues snapshot_stats refreshes (snapshot ID -> model ID)
+	// db serves latency-sensitive online requests (auth, search, upload, console);
+	// bgDB isolates heavy background loops (migrations, orphan GC, project purge,
+	// snapshot_stats refreshes, backfill scans) so background IO never starves
+	// online searches while keeping total open connections bounded at 20.
+	db   *sql.DB
+	bgDB *sql.DB
+	aead cipher.AEAD
+	// legacyHashVec / legacyChunkVec track each pre-pgvector bytea table
+	// independently so dropping one table never leaves reads probing it.
+	legacyHashVec  atomic.Bool
+	legacyChunkVec atomic.Bool
+	// statsPending queues snapshot_stats refreshes keyed by (snapshot, model)
 	// for the single background worker; statsRunning is true while it drains.
 	// Requests never compute stats inline, see snapshotStats.
 	statsMu      sync.Mutex
-	statsPending map[string]string
+	statsPending map[statsKey]struct{}
 	statsRunning bool
+	// cache serves repeat reads of content-addressed blobs/chunks (pgcache.go).
+	cache *blobCache
+	// stopCtx/bgWG coordinate clean teardown of background migrations and stats.
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+	bgWG       sync.WaitGroup
 }
 
 func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string) (*Postgres, error) {
 	if len(encryptionSecret) < 20 {
 		return nil, errors.New("BCE_ENCRYPTION_KEY must contain at least 20 characters when PostgreSQL is enabled")
 	}
+	key := sha256.Sum256([]byte(encryptionSecret))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
 	db, err := sql.Open("pgx", databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(20)
-	db.SetMaxIdleConns(5)
+	db.SetMaxOpenConns(16)
+	db.SetMaxIdleConns(6)
 	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	p := &Postgres{db: db, encryptionKey: sha256.Sum256([]byte(encryptionSecret)), statsPending: map[string]string{}}
+	bgDB, err := sql.Open("pgx", databaseURL)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	bgDB.SetMaxOpenConns(4)
+	bgDB.SetMaxIdleConns(1)
+	bgDB.SetConnMaxLifetime(30 * time.Minute)
+	bgDB.SetConnMaxIdleTime(5 * time.Minute)
+	if err := bgDB.PingContext(ctx); err != nil {
+		_ = bgDB.Close()
+		_ = db.Close()
+		return nil, err
+	}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+	p := &Postgres{
+		db:           db,
+		bgDB:         bgDB,
+		aead:         aead,
+		statsPending: map[statsKey]struct{}{},
+		cache:        newBlobCache(),
+		stopCtx:      stopCtx,
+		stopCancel:   stopCancel,
+	}
 	if err := p.migrate(ctx); err != nil {
+		stopCancel()
+		_ = bgDB.Close()
 		_ = db.Close()
 		return nil, err
 	}
-	var legacy bool
-	if err := p.db.QueryRowContext(ctx, `SELECT to_regclass('chunk_embeddings') IS NOT NULL OR to_regclass('hash_embeddings') IS NOT NULL`).Scan(&legacy); err != nil {
+	var hasLegacyHash, hasLegacyChunk bool
+	if err := p.db.QueryRowContext(ctx, `SELECT to_regclass('hash_embeddings') IS NOT NULL, to_regclass('chunk_embeddings') IS NOT NULL`).Scan(&hasLegacyHash, &hasLegacyChunk); err != nil {
+		stopCancel()
+		_ = bgDB.Close()
 		_ = db.Close()
 		return nil, err
 	}
-	p.legacyVec.Store(legacy)
-	go p.migrateChunkTerms()
+	p.legacyHashVec.Store(hasLegacyHash)
+	p.legacyChunkVec.Store(hasLegacyChunk)
+	p.bgWG.Add(3)
 	go func() {
+		defer p.bgWG.Done()
+		p.ensureBackgroundIndexes()
+	}()
+	go func() {
+		defer p.bgWG.Done()
+		p.migrateChunkTerms()
+	}()
+	go func() {
+		defer p.bgWG.Done()
 		// Sketch backfill runs after the legacy migration: migrateVectors
 		// writes sketches for the rows it copies, so ordering leaves no gap.
 		p.migrateVectors()
@@ -87,9 +150,9 @@ func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string) (*Po
 // short, and is idempotent (ON CONFLICT DO NOTHING): a crash mid-way resumes
 // on the next boot.
 func (p *Postgres) migrateChunkTerms() {
-	ctx := context.Background()
+	ctx := p.stopCtx
 	var exists bool
-	if err := p.db.QueryRowContext(ctx, `SELECT to_regclass('chunk_terms') IS NOT NULL`).Scan(&exists); err != nil {
+	if err := p.bgDB.QueryRowContext(ctx, `SELECT to_regclass('chunk_terms') IS NOT NULL`).Scan(&exists); err != nil {
 		slog.Error("chunk_terms migration: probe failed", "err", err)
 		return
 	}
@@ -97,7 +160,7 @@ func (p *Postgres) migrateChunkTerms() {
 		return
 	}
 	var hasLegacy bool
-	if err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chunk_terms)`).Scan(&hasLegacy); err != nil {
+	if err := p.bgDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chunk_terms)`).Scan(&hasLegacy); err != nil {
 		slog.Error("chunk_terms migration: probe failed", "err", err)
 		return
 	}
@@ -105,7 +168,7 @@ func (p *Postgres) migrateChunkTerms() {
 		// Only chunks that existed before this boot need copying; anything
 		// newer was already written to chunk_postings directly.
 		var maxRid int64
-		if err := p.db.QueryRowContext(ctx, `SELECT COALESCE(max(rid),0) FROM chunks`).Scan(&maxRid); err != nil {
+		if err := p.bgDB.QueryRowContext(ctx, `SELECT COALESCE(max(rid),0) FROM chunks`).Scan(&maxRid); err != nil {
 			slog.Error("chunk_terms migration: max rid failed", "err", err)
 			return
 		}
@@ -113,7 +176,7 @@ func (p *Postgres) migrateChunkTerms() {
 		const batch = 20000 // rids per statement ≈ 1-2M posting rows
 		for lo := int64(1); lo <= maxRid; lo += batch {
 			hi := lo + batch
-			if _, err := p.db.ExecContext(ctx, `
+			if _, err := p.bgDB.ExecContext(ctx, `
 				INSERT INTO chunk_postings(chunk_rid,term,tf)
 				SELECT c.rid, t.term, t.tf FROM chunk_terms t JOIN chunks c ON c.id = t.chunk_id
 				WHERE c.rid >= $1 AND c.rid < $2
@@ -124,7 +187,7 @@ func (p *Postgres) migrateChunkTerms() {
 			slog.Info("chunk_terms migration: batch done", "through_rid", min(hi-1, maxRid), "max_rid", maxRid)
 		}
 	}
-	if _, err := p.db.ExecContext(ctx, `DROP TABLE chunk_terms`); err != nil {
+	if _, err := p.bgDB.ExecContext(ctx, `DROP TABLE chunk_terms`); err != nil {
 		slog.Error("chunk_terms migration: drop failed", "err", err)
 		return
 	}
@@ -137,28 +200,38 @@ func (p *Postgres) migrateChunkTerms() {
 // switch off. Background, keyset-paginated, and idempotent (ON CONFLICT DO
 // NOTHING — concurrent fresh writes go to the new tables directly and win).
 func (p *Postgres) migrateVectors() {
-	if !p.legacyVec.Load() {
+	if !p.legacyHashVec.Load() && !p.legacyChunkVec.Load() {
 		return
 	}
-	ctx := context.Background()
-	type spec struct{ oldTable, keyCol, newTable, newKeyCol string }
+	ctx := p.stopCtx
+	type spec struct {
+		oldTable, keyCol, newTable, newKeyCol string
+		flag                                  *atomic.Bool
+	}
 	specs := []spec{
-		{"hash_embeddings", "content_hash", "hash_vectors", "content_hash"},
-		{"chunk_embeddings", "chunk_id", "chunk_vectors", "chunk_id"},
+		{"hash_embeddings", "content_hash", "hash_vectors", "content_hash", &p.legacyHashVec},
+		{"chunk_embeddings", "chunk_id", "chunk_vectors", "chunk_id", &p.legacyChunkVec},
 	}
 	for _, sp := range specs {
+		if !sp.flag.Load() || ctx.Err() != nil {
+			continue
+		}
 		var exists bool
-		if err := p.db.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, sp.oldTable).Scan(&exists); err != nil {
+		if err := p.bgDB.QueryRowContext(ctx, `SELECT to_regclass($1) IS NOT NULL`, sp.oldTable).Scan(&exists); err != nil {
 			slog.Error("vector migration: probe failed", "table", sp.oldTable, "err", err)
 			return
 		}
 		if !exists {
+			sp.flag.Store(false)
 			continue
 		}
 		slog.Info("vector migration: starting", "table", sp.oldTable)
 		lastKey, lastModel, copied := "", "", 0
 		for {
-			rows, err := p.db.QueryContext(ctx, fmt.Sprintf(
+			if ctx.Err() != nil {
+				return
+			}
+			rows, err := p.bgDB.QueryContext(ctx, fmt.Sprintf(
 				`SELECT %s, model_id, dims, vector FROM %s WHERE (%s, model_id) > ($1, $2) ORDER BY %s, model_id LIMIT 200`,
 				sp.keyCol, sp.oldTable, sp.keyCol, sp.keyCol), lastKey, lastModel)
 			if err != nil {
@@ -190,47 +263,54 @@ func (p *Postgres) migrateVectors() {
 			}
 			placeholders := make([]string, 0, len(batch))
 			args := make([]any, 0, len(batch)*4)
-			for i, r := range batch {
-				base := i * 4
+			validCount := 0
+			for _, r := range batch {
+				vec := decodeVector(r.raw)
+				if !validVector(vec, r.dims) {
+					slog.Warn("vector migration: skipping invalid legacy vector", "table", sp.oldTable, "key", r.key, "model", r.model, "dims", r.dims, "decoded", len(vec))
+					continue
+				}
+				base := validCount * 4
 				placeholders = append(placeholders, fmt.Sprintf("($%d,$%d,$%d,$%d::vector,binary_quantize($%d::vector))", base+1, base+2, base+3, base+4, base+4))
-				args = append(args, r.key, r.model, r.dims, formatVector(decodeVector(r.raw)))
+				args = append(args, r.key, r.model, r.dims, formatVector(vec))
+				validCount++
 			}
-			if _, err := p.db.ExecContext(ctx, fmt.Sprintf(
-				`INSERT INTO %s(%s,model_id,dims,vec,sketch) VALUES %s ON CONFLICT(%s,model_id) DO NOTHING`,
-				sp.newTable, sp.newKeyCol, strings.Join(placeholders, ","), sp.newKeyCol), args...); err != nil {
-				slog.Error("vector migration: insert failed, will retry next boot", "table", sp.newTable, "err", err)
-				return
+			if validCount > 0 {
+				if _, err := p.bgDB.ExecContext(ctx, fmt.Sprintf(
+					`INSERT INTO %s(%s,model_id,dims,vec,sketch) VALUES %s ON CONFLICT(%s,model_id) DO NOTHING`,
+					sp.newTable, sp.newKeyCol, strings.Join(placeholders, ","), sp.newKeyCol), args...); err != nil {
+					slog.Error("vector migration: insert failed, will retry next boot", "table", sp.newTable, "err", err)
+					return
+				}
 			}
 			last := batch[len(batch)-1]
 			lastKey, lastModel = last.key, last.model
-			copied += len(batch)
-			if copied%20000 == 0 {
+			copied += validCount
+			if copied > 0 && copied%20000 < validCount {
 				slog.Info("vector migration: progress", "table", sp.oldTable, "rows", copied)
 			}
 		}
-		if _, err := p.db.ExecContext(ctx, `DROP TABLE `+sp.oldTable); err != nil {
+		// Disable fallback reads against this table before dropping it so
+		// concurrent readers cannot hit 42P01 while the second table copies.
+		sp.flag.Store(false)
+		if _, err := p.bgDB.ExecContext(ctx, `DROP TABLE `+sp.oldTable); err != nil {
 			slog.Error("vector migration: drop failed", "table", sp.oldTable, "err", err)
 			return
 		}
 		slog.Info("vector migration: table done and dropped", "table", sp.oldTable, "rows", copied)
 	}
-	p.legacyVec.Store(false)
 	slog.Info("vector migration: complete, legacy fallback disabled")
 }
 
-// backfillSketches fills the binary-quantized sketch column for vectors that
-// predate it. The sketch (128 bytes at 1024 dims, stored inline) is what the
-// search prefilter's semantic file selection scans: full-precision vectors
-// are ~5.5KB each and mostly TOASTed, so selecting files over a big project
-// read ~200MB and took 6-16s cold — the sketch scan reads ~40x less. Batches
-// are small and spaced out so production queries keep priority; a crash
-// resumes on the next boot (sketch IS NULL is the work queue).
 func (p *Postgres) backfillSketches() {
-	ctx := context.Background()
+	ctx := p.stopCtx
 	for _, table := range []string{"hash_vectors", "chunk_vectors"} {
 		total := 0
 		for {
-			res, err := p.db.ExecContext(ctx, fmt.Sprintf(
+			if ctx.Err() != nil {
+				return
+			}
+			res, err := p.bgDB.ExecContext(ctx, fmt.Sprintf(
 				`UPDATE %s SET sketch = binary_quantize(vec) WHERE ctid IN (SELECT ctid FROM %s WHERE sketch IS NULL LIMIT 2000)`, table, table))
 			if err != nil {
 				slog.Error("sketch backfill: update failed, will resume next boot", "table", table, "err", err)
@@ -244,7 +324,9 @@ func (p *Postgres) backfillSketches() {
 			if total%50000 < 2000 {
 				slog.Info("sketch backfill: progress", "table", table, "rows", total)
 			}
-			time.Sleep(300 * time.Millisecond)
+			if err := sleepCtx(ctx, 300*time.Millisecond); err != nil {
+				return
+			}
 		}
 		if total > 0 {
 			slog.Info("sketch backfill: table complete", "table", table, "rows", total)
@@ -252,11 +334,54 @@ func (p *Postgres) backfillSketches() {
 	}
 }
 
-func (p *Postgres) Close() error { return p.db.Close() }
+func (p *Postgres) Close() error {
+	p.stopCancel()
+	p.bgWG.Wait()
+	return errors.Join(p.bgDB.Close(), p.db.Close())
+}
 
 func (p *Postgres) migrate(ctx context.Context) error {
 	_, err := p.db.ExecContext(ctx, schema+gitSchema)
 	return err
+}
+
+// backgroundIndexes are built after startup with CREATE INDEX CONCURRENTLY so
+// a large existing table never blocks writes (or the boot) while it builds:
+// snapshot_blobs(blob_name) serves the purge/orphan-GC "still referenced?"
+// probes, metrics(recorded_at) the 30-day telemetry TTL sweep.
+var backgroundIndexes = []struct{ name, ddl string }{
+	{"snapshot_blobs_blob_idx", `CREATE INDEX CONCURRENTLY IF NOT EXISTS snapshot_blobs_blob_idx ON snapshot_blobs(blob_name)`},
+	{"metrics_recorded_at_idx", `CREATE INDEX CONCURRENTLY IF NOT EXISTS metrics_recorded_at_idx ON metrics(recorded_at)`},
+}
+
+func (p *Postgres) ensureBackgroundIndexes() {
+	for _, ix := range backgroundIndexes {
+		if p.stopCtx.Err() != nil {
+			return
+		}
+		// A build interrupted by a restart leaves an INVALID index that
+		// IF NOT EXISTS would keep forever: drop it and rebuild.
+		var valid sql.NullBool
+		err := p.bgDB.QueryRowContext(p.stopCtx, `SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid WHERE c.relname=$1`, ix.name).Scan(&valid)
+		if err == nil && valid.Bool {
+			continue
+		}
+		if err == nil {
+			if _, err := p.bgDB.ExecContext(p.stopCtx, `DROP INDEX CONCURRENTLY IF EXISTS `+ix.name); err != nil {
+				slog.Warn("background index: drop invalid", "index", ix.name, "error", err)
+				continue
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			slog.Warn("background index: probe", "index", ix.name, "error", err)
+			continue
+		}
+		started := time.Now()
+		if _, err := p.bgDB.ExecContext(p.stopCtx, ix.ddl); err != nil {
+			slog.Warn("background index: build", "index", ix.name, "error", err)
+			continue
+		}
+		slog.Info("background index built", "index", ix.name, "ms", time.Since(started).Milliseconds())
+	}
 }
 
 func mapSQLError(err error) error {
@@ -266,13 +391,16 @@ func mapSQLError(err error) error {
 	return err
 }
 
-// sealToken encrypts a personal token for at-rest storage; empty stays empty
-// so users without a token do not produce a ciphertext.
-func (p *Postgres) sealToken(token string) (string, error) {
+func blobAAD(name string) string        { return "blob:" + name }
+func userTokenAAD(userID string) string { return "user_ace_token:" + userID }
+
+// sealToken encrypts a personal token bound to its owning user ID; empty stays
+// empty so users without a token do not produce a ciphertext.
+func (p *Postgres) sealToken(userID, token string) (string, error) {
 	if token == "" {
 		return "", nil
 	}
-	return p.encrypt(token)
+	return p.encryptWithAAD(token, userTokenAAD(userID))
 }
 
 // userColumns is the single source of truth for the users column list; keep
@@ -280,21 +408,21 @@ func (p *Postgres) sealToken(token string) (string, error) {
 const userColumns = "id,username,role,disabled,password_hash,ace_token_hash,ace_token_cipher,email,avatar_url,linuxdo_id,linuxdo_username,trust_level,created_at,last_active_at,max_output_tokens,auto_purge_days"
 
 func (p *Postgres) CreateUser(ctx context.Context, u domain.User) error {
-	cipherToken, err := p.sealToken(u.ACEToken)
+	cipherToken, err := p.sealToken(u.ID, u.ACEToken)
 	if err != nil {
 		return err
 	}
 	_, err = p.db.ExecContext(ctx, `INSERT INTO users(`+userColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.ACETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays)
-	return err
+	return mapSQLError(err)
 }
 func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
-	cipherToken, err := p.sealToken(u.ACEToken)
+	cipherToken, err := p.sealToken(u.ID, u.ACEToken)
 	if err != nil {
 		return err
 	}
 	r, err := p.db.ExecContext(ctx, `UPDATE users SET username=$2,role=$3,disabled=$4,password_hash=$5,ace_token_hash=$6,ace_token_cipher=$7,email=$8,avatar_url=$9,linuxdo_id=$10,linuxdo_username=$11,trust_level=$12,last_active_at=$13,max_output_tokens=$14,auto_purge_days=$15 WHERE id=$1`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.ACETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays)
 	if err != nil {
-		return err
+		return mapSQLError(err)
 	}
 	n, _ := r.RowsAffected()
 	if n == 0 {
@@ -310,7 +438,7 @@ func (p *Postgres) scanUser(row interface{ Scan(...any) error }) (domain.User, e
 	}
 	if cipherToken != "" {
 		var err error
-		if u.ACEToken, err = p.decrypt(cipherToken); err != nil {
+		if u.ACEToken, err = p.decryptWithAAD(cipherToken, userTokenAAD(u.ID), true); err != nil {
 			return u, err
 		}
 	}
@@ -416,6 +544,28 @@ func (p *Postgres) UpdateRepository(ctx context.Context, r domain.Repository) er
 	}
 	return tx.Commit()
 }
+func (p *Postgres) SettleRepository(ctx context.Context, id string, status domain.RepositoryStatus, updatedAt time.Time) (domain.Repository, error) {
+	res, err := p.db.ExecContext(ctx, `UPDATE repositories SET status = CASE WHEN paused THEN status ELSE $2 END, updated_at=$3 WHERE id=$1`, id, status, updatedAt)
+	if err != nil {
+		return domain.Repository{}, err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return domain.Repository{}, ErrNotFound
+	}
+	return p.RepositoryByID(ctx, id)
+}
+func (p *Postgres) UpdateRepositoryLatency(ctx context.Context, id string, p95 float64, updatedAt time.Time) error {
+	res, err := p.db.ExecContext(ctx, `UPDATE repositories SET search_p95_ms=$2, updated_at=$3 WHERE id=$1`, id, p95, updatedAt)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
 
 const repoSelect = `SELECT r.id,r.owner_id,u.username,r.name,r.root_path,r.branch,r.base_snapshot,r.snapshot_id,r.status,r.file_count,r.chunk_count,r.storage_bytes,r.current_revision,r.indexed_revision,r.index_lag_ms,r.search_p95_ms,r.embedding_model,r.last_synced_at,r.created_at,r.updated_at,r.paused FROM repositories r JOIN users u ON u.id=r.owner_id`
 
@@ -454,12 +604,42 @@ func (p *Postgres) PutBlob(ctx context.Context, b domain.Blob) error {
 	if id := gitJobFromContext(ctx); id != "" {
 		return p.putGitBlob(ctx, id, b)
 	}
-	encrypted, err := p.encrypt(b.Content)
+	encrypted, err := p.encryptWithAAD(b.Content, blobAAD(b.Name))
 	if err != nil {
 		return err
 	}
-	_, err = p.db.ExecContext(ctx, `INSERT INTO blobs(name,path,content,created_at) VALUES($1,$2,$3,$4) ON CONFLICT(name) DO NOTHING`, b.Name, b.Path, encrypted, b.CreatedAt)
+	// Refresh created_at on conflict so re-uploading an older content-addressed
+	// blob resets its GC grace clock before CreateSnapshot links it.
+	_, err = p.db.ExecContext(ctx, `INSERT INTO blobs(name,path,content,created_at) VALUES($1,$2,$3,$4) ON CONFLICT(name) DO UPDATE SET created_at=GREATEST(blobs.created_at, EXCLUDED.created_at)`, b.Name, b.Path, encrypted, b.CreatedAt)
 	return err
+}
+func (p *Postgres) PutBlobWithChunks(ctx context.Context, b domain.Blob, chunks []domain.Chunk, postings []domain.ChunkPosting) error {
+	encrypted, err := p.encryptWithAAD(b.Content, blobAAD(b.Name))
+	if err != nil {
+		return err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO blobs(name,path,content,created_at) VALUES($1,$2,$3,$4) ON CONFLICT(name) DO UPDATE SET created_at=GREATEST(blobs.created_at, EXCLUDED.created_at)`, b.Name, b.Path, encrypted, b.CreatedAt); err != nil {
+		return err
+	}
+	wroteChunks := false
+	if len(chunks) > 0 {
+		wroteChunks, err = insertChunksTx(ctx, tx, b.Name, chunks, postings)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if wroteChunks {
+		p.cache.invalidate(b.Name)
+	}
+	return nil
 }
 func (p *Postgres) ExistingBlobNames(ctx context.Context, names []string) (map[string]bool, error) {
 	out := map[string]bool{}
@@ -471,39 +651,65 @@ func (p *Postgres) ExistingBlobNames(ctx context.Context, names []string) (map[s
 		return nil, err
 	}
 	defer rows.Close()
+	found := make([]string, 0, len(names))
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
 			return nil, err
 		}
 		out[name] = true
+		found = append(found, name)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Write barrier for CAS GC: touching blobs older than 1 day refreshes
+	// created_at before UploadBlobs skips re-writing them, preventing
+	// concurrent CollectOrphans / PurgeACESnapshot from sweeping a reused blob
+	// while avoiding any WAL writes for recently uploaded files.
+	if len(found) > 0 {
+		_, _ = p.db.ExecContext(ctx, `UPDATE blobs SET created_at=now() WHERE name = ANY($1) AND created_at < now() - interval '1 day'`, found)
+	}
+	return out, nil
 }
 func (p *Postgres) BlobsByNames(ctx context.Context, names []string) ([]domain.Blob, error) {
 	if len(names) == 0 {
 		return []domain.Blob{}, nil
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT name,path,content,created_at FROM blobs WHERE name = ANY($1)`, names)
+	hit, miss, snap := p.cache.blobs(names)
+	if len(miss) == 0 {
+		return hit, nil
+	}
+	rows, err := p.db.QueryContext(ctx, `SELECT name,path,content,created_at FROM blobs WHERE name = ANY($1)`, miss)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]domain.Blob, 0, len(names))
+	fetched := make([]domain.Blob, 0, len(miss))
 	for rows.Next() {
 		var b domain.Blob
 		var encrypted string
 		if err := rows.Scan(&b.Name, &b.Path, &encrypted, &b.CreatedAt); err != nil {
 			return nil, err
 		}
-		if b.Content, err = p.decrypt(encrypted); err != nil {
+		if b.Content, err = p.decryptWithAAD(encrypted, blobAAD(b.Name), true); err != nil {
 			return nil, err
 		}
-		out = append(out, b)
+		fetched = append(fetched, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	p.cache.putBlobs(snap, fetched)
+	return append(hit, fetched...), nil
 }
 func (p *Postgres) ReplaceRepositoryFiles(ctx context.Context, repo string, upserts []domain.RepositoryFile, deleted []string) error {
+	sortedDel := slices.Clone(deleted)
+	slices.Sort(sortedDel)
+	sortedUpserts := slices.Clone(upserts)
+	slices.SortFunc(sortedUpserts, func(a, b domain.RepositoryFile) int {
+		return cmp.Compare(a.Path, b.Path)
+	})
 	tx, err := p.gitBegin(ctx, false)
 	if err != nil {
 		return err
@@ -512,13 +718,13 @@ func (p *Postgres) ReplaceRepositoryFiles(ctx context.Context, repo string, upse
 	if err = gitLockLegacyRepository(ctx, tx, repo); err != nil {
 		return err
 	}
-	for _, path := range deleted {
+	for _, path := range sortedDel {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM repository_files WHERE repository_id=$1 AND path=$2`, repo, path); err != nil {
 			return err
 		}
 	}
-	for _, f := range upserts {
-		_, err = tx.ExecContext(ctx, `INSERT INTO repository_files(repository_id,blob_name,path,content_hash,line_count,language,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(repository_id,path) DO UPDATE SET blob_name=excluded.blob_name,content_hash=excluded.content_hash,line_count=excluded.line_count,language=excluded.language,updated_at=excluded.updated_at`, f.RepositoryID, f.BlobName, f.Path, f.ContentHash, f.LineCount, f.Language, f.UpdatedAt)
+	for _, f := range sortedUpserts {
+		_, err = tx.ExecContext(ctx, `INSERT INTO repository_files(repository_id,blob_name,path,content_hash,line_count,language,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(repository_id,path) DO UPDATE SET blob_name=excluded.blob_name,content_hash=excluded.content_hash,line_count=excluded.line_count,language=excluded.language,updated_at=excluded.updated_at`, repo, f.BlobName, f.Path, f.ContentHash, f.LineCount, f.Language, f.UpdatedAt)
 		if err != nil {
 			return err
 		}
@@ -538,7 +744,7 @@ func (p *Postgres) RepositoryFiles(ctx context.Context, repo string) ([]domain.R
 		if err := rows.Scan(&f.RepositoryID, &f.BlobName, &f.Path, &encrypted, &f.ContentHash, &f.LineCount, &f.Language, &f.UpdatedAt); err != nil {
 			return nil, err
 		}
-		f.Content, err = p.decrypt(encrypted)
+		f.Content, err = p.decryptWithAAD(encrypted, blobAAD(f.BlobName), true)
 		if err != nil {
 			return nil, err
 		}
@@ -547,56 +753,132 @@ func (p *Postgres) RepositoryFiles(ctx context.Context, repo string) ([]domain.R
 	return out, rows.Err()
 }
 
-func (p *Postgres) encrypt(plaintext string) (string, error) {
-	block, err := aes.NewCipher(p.encryptionKey[:])
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
+// encryptWithAAD still writes the legacy enc:v1: format (no AAD): releases up
+// to v0.2.59 only understand enc:v1: and return any other prefix verbatim as
+// plaintext, so writing enc:v2: would make a rollback serve ciphertext as file
+// content. aad is accepted for the future switch; decryptWithAAD already
+// reads both formats.
+func (p *Postgres) encryptWithAAD(plaintext, _ string) (string, error) {
+	nonce := make([]byte, p.aead.NonceSize())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return "", err
 	}
-	ciphertext := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
+	ciphertext := p.aead.Seal(nonce, nonce, []byte(plaintext), nil)
 	return "enc:v1:" + base64.RawStdEncoding.EncodeToString(ciphertext), nil
 }
 
-// EstimatedStoredSize is the byte length encrypt produces for a plaintext of
-// the given size: "enc:v1:" (7) plus unpadded base64 of nonce(12)||plaintext||
-// tag(16). Quota accounting uses it so incoming uploads are measured in the
-// same ciphertext units the database reports back. Keep it in lockstep with
-// encrypt above.
+// EstimatedStoredSize is the byte length encryptWithAAD produces for a
+// plaintext of the given size: "enc:v1:" (7 bytes)
+// plus unpadded base64 of nonce(12)||plaintext||tag(16). Quota accounting uses
+// it so incoming uploads are measured in the same ciphertext units the
+// database reports back. Keep it in lockstep with encryptWithAAD above.
 func EstimatedStoredSize(plain int64) int64 {
+	if plain < 0 {
+		plain = 0
+	}
 	return (4*(plain+28)+2)/3 + 7
 }
 
-func (p *Postgres) decrypt(value string) (string, error) {
-	if !strings.HasPrefix(value, "enc:v1:") {
-		return value, nil
+// decryptWithAAD opens enc:v2: ciphertexts bound to aad, and keeps backward
+// compatibility with legacy enc:v1: (no AAD) rows. Plaintext fallback is only
+// permitted for legacy unencrypted blobs, never for secret token columns.
+func (p *Postgres) decryptWithAAD(value, aad string, allowPlaintext bool) (string, error) {
+	var encoded string
+	var authData []byte
+	switch {
+	case strings.HasPrefix(value, "enc:v2:"):
+		encoded = strings.TrimPrefix(value, "enc:v2:")
+		authData = []byte(aad)
+	case strings.HasPrefix(value, "enc:v1:"):
+		encoded = strings.TrimPrefix(value, "enc:v1:")
+	default:
+		if allowPlaintext {
+			return value, nil
+		}
+		return "", fmt.Errorf("unexpected unencrypted secret value")
 	}
-	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(value, "enc:v1:"))
+	raw, err := base64.RawStdEncoding.DecodeString(encoded)
 	if err != nil {
 		return "", err
 	}
-	block, err := aes.NewCipher(p.encryptionKey[:])
-	if err != nil {
-		return "", err
+	nonceSize := p.aead.NonceSize()
+	if len(raw) < nonceSize {
+		return "", fmt.Errorf("encrypted value is truncated")
 	}
-	gcm, err := cipher.NewGCM(block)
+	plaintext, err := p.aead.Open(nil, raw[:nonceSize], raw[nonceSize:], authData)
 	if err != nil {
-		return "", err
-	}
-	if len(raw) < gcm.NonceSize() {
-		return "", fmt.Errorf("encrypted blob is truncated")
-	}
-	plaintext, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
-	if err != nil {
-		return "", fmt.Errorf("decrypt blob: %w", err)
+		return "", fmt.Errorf("decrypt value: %w", err)
 	}
 	return string(plaintext), nil
+}
+
+func insertChunksTx(ctx context.Context, tx *sql.Tx, blobName string, chunks []domain.Chunk, postings []domain.ChunkPosting) (bool, error) {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chunks WHERE blob_name=$1)`, blobName).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists {
+		return false, nil
+	}
+	// Multi-row inserts: one statement per group instead of one per row. A
+	// large blob carries thousands of posting rows; row-at-a-time execution
+	// made the write phase dominate first-upload latency.
+	const chunkCols, chunkRowsPerStmt = 11, 500
+	for start := 0; start < len(chunks); start += chunkRowsPerStmt {
+		group := chunks[start:min(start+chunkRowsPerStmt, len(chunks))]
+		placeholders := make([]string, 0, len(group))
+		args := make([]any, 0, len(group)*chunkCols)
+		for i, c := range group {
+			base := i * chunkCols
+			placeholders = append(placeholders, fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)", base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11))
+			args = append(args, c.ID, c.BlobName, c.Seq, c.Symbol, c.SymbolKind, c.StartLine, c.EndLine, c.Language, c.TokenCount, c.Summary, c.ContentHash)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO chunks(id,blob_name,seq,symbol,symbol_kind,start_line,end_line,language,token_count,summary,content_hash) VALUES `+strings.Join(placeholders, ",")+` ON CONFLICT(id) DO NOTHING`, args...); err != nil {
+			return false, err
+		}
+	}
+	// Postings are keyed by the chunk's int8 surrogate rid, not its ~70-char
+	// text ID: at tens of millions of rows the wide text key (stored again in
+	// the primary key) dominated the whole database's disk footprint.
+	rids := map[string]int64{}
+	ridRows, err := tx.QueryContext(ctx, `SELECT id, rid FROM chunks WHERE blob_name=$1`, blobName)
+	if err != nil {
+		return false, err
+	}
+	for ridRows.Next() {
+		var id string
+		var rid int64
+		if err := ridRows.Scan(&id, &rid); err != nil {
+			ridRows.Close()
+			return false, err
+		}
+		rids[id] = rid
+	}
+	ridRows.Close()
+	if err := ridRows.Err(); err != nil {
+		return false, err
+	}
+	const postingCols, postingRowsPerStmt = 3, 5000
+	validPostings := make([]domain.ChunkPosting, 0, len(postings))
+	for _, posting := range postings {
+		if rids[posting.ChunkID] > 0 {
+			validPostings = append(validPostings, posting)
+		}
+	}
+	for start := 0; start < len(validPostings); start += postingRowsPerStmt {
+		group := validPostings[start:min(start+postingRowsPerStmt, len(validPostings))]
+		placeholders := make([]string, 0, len(group))
+		args := make([]any, 0, len(group)*postingCols)
+		for i, posting := range group {
+			base := i * postingCols
+			placeholders = append(placeholders, fmt.Sprintf("($%d,$%d,$%d)", base+1, base+2, base+3))
+			args = append(args, rids[posting.ChunkID], posting.Term, posting.TF)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO chunk_postings(chunk_rid,term,tf) VALUES `+strings.Join(placeholders, ",")+` ON CONFLICT(chunk_rid,term) DO NOTHING`, args...); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // PutChunks writes a blob's chunks and inverted-index postings in one
@@ -616,75 +898,53 @@ func (p *Postgres) PutChunks(ctx context.Context, blobName string, chunks []doma
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// Multi-row inserts: one statement per group instead of one per row. A
-	// large blob carries thousands of posting rows; row-at-a-time execution
-	// made the write phase dominate first-upload latency.
-	const chunkCols, chunkRowsPerStmt = 11, 500
-	for start := 0; start < len(chunks); start += chunkRowsPerStmt {
-		group := chunks[start:min(start+chunkRowsPerStmt, len(chunks))]
-		placeholders := make([]string, 0, len(group))
-		args := make([]any, 0, len(group)*chunkCols)
-		for i, c := range group {
-			base := i * chunkCols
-			placeholders = append(placeholders, fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)", base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8, base+9, base+10, base+11))
-			args = append(args, c.ID, c.BlobName, c.Seq, c.Symbol, c.SymbolKind, c.StartLine, c.EndLine, c.Language, c.TokenCount, c.Summary, c.ContentHash)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO chunks(id,blob_name,seq,symbol,symbol_kind,start_line,end_line,language,token_count,summary,content_hash) VALUES `+strings.Join(placeholders, ",")+` ON CONFLICT(id) DO NOTHING`, args...); err != nil {
-			return err
-		}
-	}
-	// Postings are keyed by the chunk's int8 surrogate rid, not its ~70-char
-	// text ID: at tens of millions of rows the wide text key (stored again in
-	// the primary key) dominated the whole database's disk footprint.
-	rids := map[string]int64{}
-	ridRows, err := tx.QueryContext(ctx, `SELECT id, rid FROM chunks WHERE blob_name=$1`, blobName)
+	wrote, err := insertChunksTx(ctx, tx, blobName, chunks, postings)
 	if err != nil {
 		return err
 	}
-	for ridRows.Next() {
-		var id string
-		var rid int64
-		if err := ridRows.Scan(&id, &rid); err != nil {
-			ridRows.Close()
-			return err
-		}
-		rids[id] = rid
-	}
-	ridRows.Close()
-	if err := ridRows.Err(); err != nil {
+	if err := tx.Commit(); err != nil {
 		return err
 	}
-	const postingCols, postingRowsPerStmt = 3, 5000
-	for start := 0; start < len(postings); start += postingRowsPerStmt {
-		group := postings[start:min(start+postingRowsPerStmt, len(postings))]
-		placeholders := make([]string, 0, len(group))
-		args := make([]any, 0, len(group)*postingCols)
-		for i, posting := range group {
-			base := i * postingCols
-			placeholders = append(placeholders, fmt.Sprintf("($%d,$%d,$%d)", base+1, base+2, base+3))
-			args = append(args, rids[posting.ChunkID], posting.Term, posting.TF)
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO chunk_postings(chunk_rid,term,tf) VALUES `+strings.Join(placeholders, ",")+` ON CONFLICT(chunk_rid,term) DO NOTHING`, args...); err != nil {
-			return err
-		}
+	if wrote {
+		p.cache.invalidate(blobName)
 	}
-	return tx.Commit()
+	return nil
 }
 func (p *Postgres) ChunksByBlobNames(ctx context.Context, names []string) ([]domain.Chunk, error) {
 	if len(names) == 0 {
 		return []domain.Chunk{}, nil
 	}
-	out := []domain.Chunk{}
-	err := p.queryIndexed(ctx, `SELECT id,blob_name,seq,symbol,symbol_kind,start_line,end_line,language,token_count,summary,content_hash,rid FROM chunks WHERE blob_name = ANY($1) ORDER BY blob_name,seq`, []any{names}, func(rows *sql.Rows) error {
-		var c domain.Chunk
-		if err := rows.Scan(&c.ID, &c.BlobName, &c.Seq, &c.Symbol, &c.SymbolKind, &c.StartLine, &c.EndLine, &c.Language, &c.TokenCount, &c.Summary, &c.ContentHash, &c.RID); err != nil {
-			return err
+	byBlob, miss, snap := p.cache.chunks(names)
+	if len(miss) > 0 {
+		fetched := map[string][]domain.Chunk{}
+		err := p.queryIndexed(ctx, `SELECT id,blob_name,seq,symbol,symbol_kind,start_line,end_line,language,token_count,summary,content_hash,rid FROM chunks WHERE blob_name = ANY($1) ORDER BY blob_name,seq`, []any{miss}, func(rows *sql.Rows) error {
+			var c domain.Chunk
+			if err := rows.Scan(&c.ID, &c.BlobName, &c.Seq, &c.Symbol, &c.SymbolKind, &c.StartLine, &c.EndLine, &c.Language, &c.TokenCount, &c.Summary, &c.ContentHash, &c.RID); err != nil {
+				return err
+			}
+			fetched[c.BlobName] = append(fetched[c.BlobName], c)
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, c)
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		p.cache.putChunks(snap, fetched)
+		for name, chunks := range fetched {
+			byBlob[name] = chunks
+		}
+	}
+	// Same order the query's ORDER BY blob_name,seq produced: blob names are
+	// lowercase hex, so byte order matches the database collation.
+	blobNames := make([]string, 0, len(byBlob))
+	total := 0
+	for name, chunks := range byBlob {
+		blobNames = append(blobNames, name)
+		total += len(chunks)
+	}
+	slices.Sort(blobNames)
+	out := make([]domain.Chunk, 0, total)
+	for _, name := range blobNames {
+		out = append(out, byBlob[name]...)
 	}
 	return out, nil
 }
@@ -695,17 +955,28 @@ func (p *Postgres) UpdateChunkSummaries(ctx context.Context, summaries map[strin
 	if len(summaries) == 0 {
 		return nil
 	}
+	// Sort chunk IDs before updating so concurrent transactions acquire row
+	// locks in a deterministic order and never deadlock (40P01).
+	ids := make([]string, 0, len(summaries))
+	for id := range summaries {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for id, summary := range summaries {
-		if _, err := tx.ExecContext(ctx, `UPDATE chunks SET summary=$2 WHERE id=$1`, id, summary); err != nil {
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE chunks SET summary=$2 WHERE id=$1`, id, summaries[id]); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	p.cache.invalidateChunkIDs(ids)
+	return nil
 }
 
 // ChunkPostings returns term -> chunkID -> tf restricted to both the query
@@ -751,16 +1022,52 @@ func (p *Postgres) ChunkPostings(ctx context.Context, terms []string, chunks []d
 // reuse vectors — while hash-less chunks (pre-migration data, on-the-fly
 // candidates) keep the legacy per-chunk-ID row. The two keyspaces are
 // disjoint by construction: a hashed chunk never writes a legacy row.
+func validVector(vec []float32, dims int) bool {
+	if len(vec) == 0 || (dims > 0 && len(vec) != dims) {
+		return false
+	}
+	for _, v := range vec {
+		f := float64(v)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Postgres) PutEmbeddings(ctx context.Context, embeddings []domain.ChunkEmbedding) error {
 	if len(embeddings) == 0 {
 		return nil
 	}
+	sorted := make([]domain.ChunkEmbedding, 0, len(embeddings))
+	for _, e := range embeddings {
+		dims := e.Dims
+		if dims == 0 {
+			dims = len(e.Vector)
+		}
+		if !validVector(e.Vector, dims) {
+			return fmt.Errorf("invalid embedding vector for chunk %s (dims=%d len=%d)", e.ChunkID, dims, len(e.Vector))
+		}
+		e.Dims = dims
+		sorted = append(sorted, e)
+	}
+	// Deterministic lock ordering across concurrent backfill/inline writers
+	// prevents 40P01 deadlocks when two batches share content hashes.
+	slices.SortFunc(sorted, func(a, b domain.ChunkEmbedding) int {
+		if c := cmp.Compare(a.ContentHash, b.ContentHash); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.ChunkID, b.ChunkID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ModelID, b.ModelID)
+	})
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, e := range embeddings {
+	for _, e := range sorted {
 		if e.ContentHash != "" {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO hash_vectors(content_hash,model_id,dims,vec,sketch) VALUES($1,$2,$3,$4::vector,binary_quantize($4::vector)) ON CONFLICT(content_hash,model_id) DO UPDATE SET dims=excluded.dims,vec=excluded.vec,sketch=excluded.sketch`, e.ContentHash, e.ModelID, e.Dims, formatVector(e.Vector)); err != nil {
 				return err
@@ -804,13 +1111,17 @@ func (p *Postgres) EmbeddingsByChunkIDs(ctx context.Context, chunkIDs []string, 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if !p.legacyVec.Load() {
+	var legacyArms []string
+	if p.legacyHashVec.Load() {
+		legacyArms = append(legacyArms, `SELECT c.id, e.vector FROM chunks c JOIN hash_embeddings e ON e.content_hash=c.content_hash AND e.model_id=$1 WHERE c.content_hash <> '' AND c.id = ANY($2)`)
+	}
+	if p.legacyChunkVec.Load() {
+		legacyArms = append(legacyArms, `SELECT ce.chunk_id, ce.vector FROM chunk_embeddings ce LEFT JOIN chunks c ON c.id=ce.chunk_id WHERE (c.id IS NULL OR c.content_hash='') AND ce.model_id=$1 AND ce.chunk_id = ANY($2)`)
+	}
+	if len(legacyArms) == 0 {
 		return out, nil
 	}
-	legacy, err := p.db.QueryContext(ctx, `
-		SELECT c.id, e.vector FROM chunks c JOIN hash_embeddings e ON e.content_hash=c.content_hash AND e.model_id=$1 WHERE c.content_hash <> '' AND c.id = ANY($2)
-		UNION ALL
-		SELECT chunk_id, vector FROM chunk_embeddings WHERE model_id=$1 AND chunk_id = ANY($2)`, modelID, chunkIDs)
+	legacy, err := p.db.QueryContext(ctx, strings.Join(legacyArms, " UNION ALL "), modelID, chunkIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -916,7 +1227,11 @@ func (p *Postgres) queryIndexed(ctx context.Context, query string, args []any, s
 // queryTuned runs one read query in a read-only transaction after applying
 // transaction-local planner settings.
 func (p *Postgres) queryTuned(ctx context.Context, settings []string, query string, args []any, scan func(*sql.Rows) error) error {
-	tx, err := p.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	return p.queryTunedOn(ctx, p.db, settings, query, args, scan)
+}
+
+func (p *Postgres) queryTunedOn(ctx context.Context, db *sql.DB, settings []string, query string, args []any, scan func(*sql.Rows) error) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
@@ -944,17 +1259,28 @@ func (p *Postgres) BlobPaths(ctx context.Context, names []string) (map[string]st
 	if len(names) == 0 {
 		return out, nil
 	}
-	err := p.queryNoJIT(ctx, `SELECT name,path FROM blobs WHERE name = ANY($1)`, []any{names}, func(rows *sql.Rows) error {
+	hit, miss, snap := p.cache.lightFacts(names, func(l *lightEntry) bool { return l.hasPath })
+	for name, l := range hit {
+		out[name] = l.path
+	}
+	if len(miss) == 0 {
+		return out, nil
+	}
+	found := make([]string, 0, len(miss))
+	err := p.queryNoJIT(ctx, `SELECT name,path FROM blobs WHERE name = ANY($1)`, []any{miss}, func(rows *sql.Rows) error {
 		var name, path string
 		if err := rows.Scan(&name, &path); err != nil {
 			return err
 		}
 		out[name] = path
+		found = append(found, name)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	// Only blobs that exist are cached: a missing one may be uploaded later.
+	p.cache.putLight(snap, found, func(name string, l *lightEntry) { l.path, l.hasPath = out[name], true })
 	return out, nil
 }
 
@@ -963,7 +1289,16 @@ func (p *Postgres) BlobChunkCounts(ctx context.Context, names []string) (map[str
 	if len(names) == 0 {
 		return out, nil
 	}
-	err := p.queryNoJIT(ctx, `SELECT blob_name, count(*) FROM chunks WHERE blob_name = ANY($1) GROUP BY blob_name`, []any{names}, func(rows *sql.Rows) error {
+	hit, miss, snap := p.cache.lightFacts(names, func(l *lightEntry) bool { return l.hasCount })
+	for name, l := range hit {
+		if l.count > 0 {
+			out[name] = l.count
+		}
+	}
+	if len(miss) == 0 {
+		return out, nil
+	}
+	err := p.queryNoJIT(ctx, `SELECT blob_name, count(*) FROM chunks WHERE blob_name = ANY($1) GROUP BY blob_name`, []any{miss}, func(rows *sql.Rows) error {
 		var name string
 		var n int
 		if err := rows.Scan(&name, &n); err != nil {
@@ -975,6 +1310,9 @@ func (p *Postgres) BlobChunkCounts(ctx context.Context, names []string) (map[str
 	if err != nil {
 		return nil, err
 	}
+	// Zero counts are cached too: PutChunks/PutBlobWithChunks invalidates a
+	// blob when its chunks land, and the shard-generation check drops races.
+	p.cache.putLight(snap, miss, func(name string, l *lightEntry) { l.count, l.hasCount = out[name], true })
 	return out, nil
 }
 
@@ -983,16 +1321,30 @@ func (p *Postgres) BlobSymbols(ctx context.Context, names []string) (map[string]
 	if len(names) == 0 {
 		return out, nil
 	}
-	err := p.queryNoJIT(ctx, `SELECT DISTINCT blob_name, symbol FROM chunks WHERE blob_name = ANY($1) AND symbol <> ''`, []any{names}, func(rows *sql.Rows) error {
+	hit, miss, snap := p.cache.lightFacts(names, func(l *lightEntry) bool { return l.hasSymbols })
+	for name, l := range hit {
+		if len(l.symbols) > 0 {
+			out[name] = l.symbols
+		}
+	}
+	if len(miss) == 0 {
+		return out, nil
+	}
+	fetched := map[string][]string{}
+	err := p.queryNoJIT(ctx, `SELECT DISTINCT blob_name, symbol FROM chunks WHERE blob_name = ANY($1) AND symbol <> ''`, []any{miss}, func(rows *sql.Rows) error {
 		var name, symbol string
 		if err := rows.Scan(&name, &symbol); err != nil {
 			return err
 		}
-		out[name] = append(out[name], symbol)
+		fetched[name] = append(fetched[name], symbol)
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	p.cache.putLight(snap, miss, func(name string, l *lightEntry) { l.symbols, l.hasSymbols = slices.Clone(fetched[name]), true })
+	for name, symbols := range fetched {
+		out[name] = slices.Clone(symbols)
 	}
 	return out, nil
 }
@@ -1045,19 +1397,21 @@ func (p *Postgres) TopVectorBlobs(ctx context.Context, names []string, modelID s
 }
 
 func (p *Postgres) BlobsMissingEmbeddings(ctx context.Context, modelID string, limit int) ([]string, error) {
-	query := `SELECT DISTINCT c.blob_name FROM chunks c WHERE
-		(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1))
-		OR (c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1))
-		LIMIT $2`
-	if p.legacyVec.Load() {
-		// Rows still waiting in the old bytea tables must not look missing, or
-		// the backfill would pay the embedding API again for every one.
-		query = `SELECT DISTINCT c.blob_name FROM chunks c WHERE
-		(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1) AND NOT EXISTS (SELECT 1 FROM chunk_embeddings ce WHERE ce.chunk_id=c.id AND ce.model_id=$1))
-		OR (c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1) AND NOT EXISTS (SELECT 1 FROM hash_embeddings he WHERE he.content_hash=c.content_hash AND he.model_id=$1))
-		LIMIT $2`
+	if limit <= 0 {
+		return []string{}, nil
 	}
-	rows, err := p.db.QueryContext(ctx, query, modelID, limit)
+	chunkCond := `(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1)`
+	if p.legacyChunkVec.Load() {
+		chunkCond += ` AND NOT EXISTS (SELECT 1 FROM chunk_embeddings ce WHERE ce.chunk_id=c.id AND ce.model_id=$1)`
+	}
+	chunkCond += `)`
+	hashCond := `(c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1)`
+	if p.legacyHashVec.Load() {
+		hashCond += ` AND NOT EXISTS (SELECT 1 FROM hash_embeddings he WHERE he.content_hash=c.content_hash AND he.model_id=$1)`
+	}
+	hashCond += `)`
+	query := `SELECT DISTINCT c.blob_name FROM chunks c WHERE ` + chunkCond + ` OR ` + hashCond + ` LIMIT $2`
+	rows, err := p.bgDB.QueryContext(ctx, query, modelID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1117,7 +1471,7 @@ func (p *Postgres) CreateSnapshot(ctx context.Context, s domain.Snapshot) error 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if err = insertSnapshot(ctx, tx, s, true); err != nil {
 		return err
 	}
@@ -1157,6 +1511,9 @@ func (p *Postgres) UserCheckpoint(ctx context.Context, userID string) (string, e
 	return id, nil
 }
 func (p *Postgres) UserOwnsSnapshot(ctx context.Context, userID, snapshotID string) (bool, error) {
+	if snapshotID == "" {
+		return false, nil
+	}
 	var owned bool
 	err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_ace_projects WHERE user_id=$1 AND snapshot_id=$2)
 		OR EXISTS(SELECT 1 FROM user_checkpoints WHERE user_id=$1 AND snapshot_id=$2)`, userID, snapshotID).Scan(&owned)
@@ -1300,38 +1657,48 @@ func (p *Postgres) UserStorageBytes(ctx context.Context, userID string) (int64, 
 	total, _, err := gitOwnerUsage(ctx, p.db, userID)
 	return total, err
 }
-func (p *Postgres) PurgeACEProject(ctx context.Context, userID, name, branch string) error {
+func (p *Postgres) DetachACEProject(ctx context.Context, userID, name, branch string) (string, error) {
 	tx, err := p.gitBegin(ctx, true)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := gitOwner(ctx, tx, userID); err != nil {
-		return err
+		return "", err
 	}
 	var snapID string
-	if err := tx.QueryRowContext(ctx, `SELECT snapshot_id FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch).Scan(&snapID); err != nil {
-		return mapSQLError(err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch); err != nil {
-		return err
+	if err := tx.QueryRowContext(ctx, `DELETE FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3 RETURNING snapshot_id`, userID, name, branch).Scan(&snapID); err != nil {
+		return "", mapSQLError(err)
 	}
 	// ACE activity jobs carry no repository row; the empty repository_id
 	// guard keeps legacy repo jobs with a same-named repository alive.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM index_jobs WHERE owner_id=$1 AND repository_name=$2 AND repository_id=''`, userID, domain.ACEProjectLabel(name, branch)); err != nil {
+		return "", err
+	}
+	return snapID, tx.Commit()
+}
+
+// PurgeACEProject preserves the pre-v0.3.0 store method for callers that
+// detach and immediately purge in one operation.
+func (p *Postgres) PurgeACEProject(ctx context.Context, userID, name, branch string) error {
+	snapID, err := p.DetachACEProject(ctx, userID, name, branch)
+	if err != nil {
 		return err
 	}
-	// One statement resolves the deletable set and removes it. "doomed" =
-	// checkpoint snapshots of this workspace (>=50% blob overlap with the
-	// project's snapshot, same coefficient as archival dedupe) minus anything
-	// a surviving project row or another user's checkpoint still needs; the
-	// caller's own dangling checkpoint pointer is deleted instead (their
-	// client then gets 410 and re-uploads from scratch). Blobs are dropped
-	// only when no snapshot outside the doomed set and no repository file
-	// references them; chunks, postings and embeddings follow via FK cascade.
-	// History snapshots that drifted below 50% overlap survive as orphans
-	// until the nightly CollectOrphans sweep picks them up.
-	_, err = tx.ExecContext(ctx, `
+	return p.PurgeACESnapshot(ctx, userID, snapID)
+}
+
+func (p *Postgres) PurgeACESnapshot(ctx context.Context, userID, snapID string) error {
+	// Record the write-barrier timestamp up front: any snapshot or blob created
+	// or touched by concurrent uploads/searches after startedAt is spared so
+	// CAS reuse can never be swept out from under a live checkpoint.
+	startedAt := time.Now()
+	// Resolve the deletable snapshot family: snapID itself plus older history
+	// snapshots of the same workspace (>=50% blob overlap), sparing anything
+	// referenced by a surviving project row or by any active checkpoint (only
+	// the caller's pointer to snapID itself is cleared so concurrent searches
+	// on sibling branches are never harmed).
+	doomed, err := p.scanStrings(ctx, `
 WITH target AS (
 	SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$1
 ), tsize AS (
@@ -1341,31 +1708,49 @@ WITH target AS (
 	SELECT sb.snapshot_id, count(t.blob_name) AS shared, count(*) AS total
 	FROM snapshot_blobs sb LEFT JOIN target t ON t.blob_name=sb.blob_name
 	GROUP BY sb.snapshot_id
-), doomed AS (
-	SELECT s.id FROM snapshots s
-	LEFT JOIN ovl o ON o.snapshot_id=s.id
-	WHERE coalesce(s.repository_id,'')=''
-	  AND (s.id=$1 OR (coalesce(o.shared,0) > 0
-	       AND o.shared::float8 / NULLIF(LEAST(o.total,(SELECT n FROM tsize)),0) >= 0.5))
-	  AND NOT EXISTS (SELECT 1 FROM user_ace_projects up WHERE up.snapshot_id=s.id)
-	  AND NOT EXISTS (SELECT 1 FROM user_checkpoints uc WHERE uc.snapshot_id=s.id AND uc.user_id<>$2)
-), dead_blobs AS (
-	SELECT DISTINCT sb.blob_name FROM snapshot_blobs sb
-	WHERE sb.snapshot_id IN (SELECT id FROM doomed)
-	  AND NOT EXISTS (SELECT 1 FROM snapshot_blobs sb2
-	       WHERE sb2.blob_name=sb.blob_name AND sb2.snapshot_id NOT IN (SELECT id FROM doomed))
-	  AND NOT EXISTS (SELECT 1 FROM repository_files rf WHERE rf.blob_name=sb.blob_name)
-	  AND NOT EXISTS (SELECT 1 FROM ace_upload_reservations a WHERE a.blob_name=sb.blob_name)
-), del_ckpt AS (
-	DELETE FROM user_checkpoints WHERE user_id=$2 AND snapshot_id IN (SELECT id FROM doomed)
-), del_snaps AS (
-	DELETE FROM snapshots WHERE id IN (SELECT id FROM doomed)
 )
-DELETE FROM blobs WHERE name IN (SELECT blob_name FROM dead_blobs)`, snapID, userID)
+SELECT s.id FROM snapshots s
+LEFT JOIN ovl o ON o.snapshot_id=s.id
+WHERE coalesce(s.repository_id,'')=''
+  AND (
+    s.id=$1
+    OR (s.created_at <= $3
+        AND coalesce(o.shared,0) > 0
+        AND o.shared::float8 / NULLIF(LEAST(o.total,(SELECT n FROM tsize)),0) >= 0.5)
+  )
+  AND NOT EXISTS (SELECT 1 FROM user_ace_projects up WHERE up.snapshot_id=s.id)
+  AND NOT EXISTS (SELECT 1 FROM user_checkpoints uc WHERE uc.snapshot_id=s.id AND (uc.user_id<>$2 OR s.id<>$1))`, snapID, userID, startedAt)
+	if err != nil || len(doomed) == 0 {
+		return err
+	}
+	candidates, err := p.scanStrings(ctx, `SELECT DISTINCT blob_name FROM snapshot_blobs WHERE snapshot_id = ANY($1)`, doomed)
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if slices.Contains(doomed, snapID) {
+		if _, err := p.bgDB.ExecContext(ctx, `DELETE FROM user_checkpoints WHERE user_id=$1 AND snapshot_id=$2`, userID, snapID); err != nil {
+			return err
+		}
+	}
+	// Delete snapshots and then orphaned blobs in small batches, re-checking
+	// live references and the write barrier on every batch so a big project
+	// deletion never monopolizes the 2-core host or deletes reused blobs.
+	if _, err := p.deleteInBatches(ctx, doomed, orphanSnapshotBatch, `DELETE FROM snapshots s WHERE s.id = ANY($1)
+		AND coalesce(s.repository_id,'')=''
+		AND NOT EXISTS (SELECT 1 FROM user_ace_projects up WHERE up.snapshot_id=s.id)
+		AND NOT EXISTS (SELECT 1 FROM user_checkpoints uc WHERE uc.snapshot_id=s.id)`, nil, nil); err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	_, err = p.deleteInBatches(ctx, candidates, orphanBlobBatch, `DELETE FROM blobs b WHERE b.name = ANY($1)
+		AND b.created_at <= $2
+		AND NOT EXISTS (SELECT 1 FROM snapshot_blobs s WHERE s.blob_name=b.name)
+		AND NOT EXISTS (SELECT 1 FROM repository_files r WHERE r.blob_name=b.name)`, []any{startedAt}, func(batch []string) {
+		p.cache.invalidate(batch...)
+	})
+	return err
 }
 
 const (
@@ -1373,19 +1758,22 @@ const (
 	orphanBlobBatch     = 1000
 	// Vector rows have no cascades, only their TOASTed vector to free.
 	orphanVectorBatch = 2000
+	// Metrics/audit TTL cleanup bounds table growth on long-running instances.
+	telemetryDeleteBatch = 5000
+	metricsRetention     = 30 * 24 * time.Hour
+	auditRetention       = 180 * 24 * time.Hour
 	// orphanBatchPause spaces the batches out so the cascade deletes
 	// (snapshot_blobs, chunks, chunk_postings) never monopolize the 2-core
 	// host's IO while searches are running.
 	orphanBatchPause = 500 * time.Millisecond
 )
 
-// CollectOrphans is the periodic counterpart of PurgeACEProject's targeted
+// CollectOrphans is the periodic counterpart of PurgeACESnapshot's targeted
 // cleanup: checkpoint snapshots no project row or user checkpoint points at,
 // then blobs no snapshot or repository file references (chunks, postings and
 // chunk vectors follow via FK cascade), then hash_vectors no chunk uses any
-// more. Each batch is its own statement and re-checks the reference
-// conditions, so concurrent uploads and a second instance running the same
-// sweep are both safe.
+// more, plus TTL retention cleanup for metrics (30d) and audit_events (180d).
+// Runs on bgDB so nightly sweeps never contend with the online connection pool.
 func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (OrphanCounts, error) {
 	var out OrphanCounts
 	cutoff := time.Now().Add(-grace)
@@ -1438,40 +1826,69 @@ func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (Orp
 	if err != nil {
 		return out, err
 	}
-	// Re-checked per batch: the candidate scan may be minutes old and a new
-	// checkpoint can have started referencing a blob since.
+	// Re-checked per batch against both references and the cutoff write
+	// barrier (ExistingBlobNames/PutBlob refresh created_at on reuse); pgcache
+	// is invalidated per batch instead of waiting hours for the whole sweep.
 	out.Blobs, err = p.deleteInBatches(ctx, names, orphanBlobBatch, `DELETE FROM blobs b WHERE b.name = ANY($1)
+		AND b.created_at < $2
 		AND NOT EXISTS (SELECT 1 FROM snapshot_blobs s WHERE s.blob_name=b.name)
 		AND NOT EXISTS (SELECT 1 FROM ace_upload_reservations a WHERE a.blob_name=b.name)
-		AND NOT EXISTS (SELECT 1 FROM repository_files r WHERE r.blob_name=b.name)`)
+		AND NOT EXISTS (SELECT 1 FROM repository_files r WHERE r.blob_name=b.name)`, []any{cutoff}, func(batch []string) {
+		p.cache.invalidate(batch...)
+	})
 	if err != nil {
 		return out, err
 	}
-	// Vectors are keyed by content hash rather than chunk, so the blob
-	// cascade above never reaches them; left alone they outgrew the live
-	// chunk set (production: 2.7M vectors for 1.6M chunks, ~40% unreferenced,
-	// ~6 GB of TOASTed 1024-dim rows). A vector only loses its last chunk
-	// when that chunk's blob was itself swept, i.e. after the grace window
-	// above, so no extra grace is applied here. The rare loser is content
-	// re-uploaded after its sweep: it simply embeds again. A chunk inserted
-	// concurrently with a delete is caught by the embedding backfill, which
-	// re-embeds any chunk whose hash has no vector.
-	hashes, err := p.scanStrings(ctx, `SELECT h.content_hash FROM hash_vectors h
+	hashes, err := p.scanStrings(ctx, `SELECT DISTINCT h.content_hash FROM hash_vectors h
 		WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.content_hash=h.content_hash AND c.content_hash<>'')`)
 	if err != nil {
 		return out, err
 	}
 	out.Vectors, err = p.deleteInBatches(ctx, hashes, orphanVectorBatch, `DELETE FROM hash_vectors h WHERE h.content_hash = ANY($1)
-		AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.content_hash=h.content_hash AND c.content_hash<>'')`)
-	return out, err
+		AND NOT EXISTS (SELECT 1 FROM chunks c WHERE c.content_hash=h.content_hash AND c.content_hash<>'')`, nil, nil)
+	if err != nil {
+		return out, err
+	}
+	metricsCutoff := time.Now().Add(-metricsRetention)
+	for {
+		res, err := p.bgDB.ExecContext(ctx, `DELETE FROM metrics WHERE id IN (SELECT id FROM metrics WHERE recorded_at < $1 LIMIT $2)`, metricsCutoff, telemetryDeleteBatch)
+		if err != nil {
+			return out, err
+		}
+		n, _ := res.RowsAffected()
+		out.Metrics += n
+		if n < telemetryDeleteBatch {
+			break
+		}
+		if err := sleepCtx(ctx, orphanBatchPause); err != nil {
+			return out, err
+		}
+	}
+	auditCutoff := time.Now().Add(-auditRetention)
+	for {
+		res, err := p.bgDB.ExecContext(ctx, `DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE created_at < $1 LIMIT $2)`, auditCutoff, telemetryDeleteBatch)
+		if err != nil {
+			return out, err
+		}
+		n, _ := res.RowsAffected()
+		out.Audits += n
+		if n < telemetryDeleteBatch {
+			break
+		}
+		if err := sleepCtx(ctx, orphanBatchPause); err != nil {
+			return out, err
+		}
+	}
+	_, _ = p.bgDB.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < now()`)
+	return out, nil
 }
 
-// scanStrings collects a single text column (JIT off: the orphan scans are
-// large anti-joins where JIT compile time only adds latency).
+// scanStrings collects a single text column on bgDB (JIT off: the orphan scans
+// are large anti-joins where JIT compile time only adds latency).
 func (p *Postgres) scanStrings(ctx context.Context, query string, args ...any) ([]string, error) {
 	out := []string{}
-	// queryTuned drives rows.Next itself and calls back once per row.
-	err := p.queryNoJIT(ctx, query, args, func(rows *sql.Rows) error {
+	// queryTunedOn drives rows.Next itself and calls back once per row.
+	err := p.queryTunedOn(ctx, p.bgDB, []string{`SET LOCAL jit = off`}, query, args, func(rows *sql.Rows) error {
 		var v string
 		if err := rows.Scan(&v); err != nil {
 			return err
@@ -1482,16 +1899,21 @@ func (p *Postgres) scanStrings(ctx context.Context, query string, args ...any) (
 	return out, err
 }
 
-// deleteInBatches runs stmt (with keys bound to $1) over keys in batches,
-// pausing between them, and returns the total rows deleted.
-func (p *Postgres) deleteInBatches(ctx context.Context, keys []string, size int, stmt string) (int64, error) {
+// deleteInBatches runs stmt on bgDB (with keys bound to $1 and optional
+// extraArgs at $2..) over keys in batches, invoking onBatch after each
+// committed batch and pausing between them to keep 2-core host IO responsive.
+func (p *Postgres) deleteInBatches(ctx context.Context, keys []string, size int, stmt string, extraArgs []any, onBatch func([]string)) (int64, error) {
 	var total int64
+	args := make([]any, 1+len(extraArgs))
+	copy(args[1:], extraArgs)
 	for start := 0; start < len(keys); start += size {
+		batch := keys[start:min(start+size, len(keys))]
+		args[0] = batch
 		tx, err := p.gitBegin(ctx, true)
 		if err != nil {
 			return total, err
 		}
-		res, err := tx.ExecContext(ctx, stmt, keys[start:min(start+size, len(keys))])
+		res, err := tx.ExecContext(ctx, stmt, args...)
 		if err == nil {
 			err = tx.Commit()
 		} else {
@@ -1502,8 +1924,13 @@ func (p *Postgres) deleteInBatches(ctx context.Context, keys []string, size int,
 		}
 		n, _ := res.RowsAffected()
 		total += n
-		if err := sleepCtx(ctx, orphanBatchPause); err != nil {
-			return total, err
+		if onBatch != nil && n > 0 {
+			onBatch(batch)
+		}
+		if start+size < len(keys) {
+			if err := sleepCtx(ctx, orphanBatchPause); err != nil {
+				return total, err
+			}
 		}
 	}
 	return total, nil
@@ -1643,38 +2070,50 @@ func (p *Postgres) snapshotStats(ctx context.Context, snapIDs []string, modelID 
 	return out, nil
 }
 
-// queueSnapshotStats schedules one snapshot's stats refresh. A single worker
-// drains the queue serially: a full aggregate over a 30k-file snapshot costs
-// seconds, and several of them racing on a 2-core host stalled every other
-// request. Queueing an already-pending snapshot is a no-op.
+// queueSnapshotStats schedules one (snapshot, model) stats refresh. A single
+// worker drains the queue serially: a full aggregate over a 30k-file snapshot
+// costs seconds, and several racing on a 2-core host stall searches.
 func (p *Postgres) queueSnapshotStats(snapshotID, modelID string) {
+	if p.stopCtx.Err() != nil {
+		return
+	}
 	p.statsMu.Lock()
 	defer p.statsMu.Unlock()
-	p.statsPending[snapshotID] = modelID
+	p.statsPending[statsKey{snapshotID: snapshotID, modelID: modelID}] = struct{}{}
 	if !p.statsRunning {
 		p.statsRunning = true
-		go p.drainSnapshotStats()
+		p.bgWG.Add(1)
+		go func() {
+			defer p.bgWG.Done()
+			p.drainSnapshotStats()
+		}()
 	}
 }
 
 func (p *Postgres) drainSnapshotStats() {
 	for {
 		p.statsMu.Lock()
-		var id, model string
-		for k, v := range p.statsPending {
-			id, model = k, v
-			break
-		}
-		if id == "" {
+		if p.stopCtx.Err() != nil {
+			p.statsPending = map[statsKey]struct{}{}
 			p.statsRunning = false
 			p.statsMu.Unlock()
 			return
 		}
-		delete(p.statsPending, id)
+		var item statsKey
+		for k := range p.statsPending {
+			item = k
+			break
+		}
+		if item.snapshotID == "" {
+			p.statsRunning = false
+			p.statsMu.Unlock()
+			return
+		}
+		delete(p.statsPending, item)
 		p.statsMu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		if err := p.refreshSnapshotStats(ctx, id, model); err != nil {
-			slog.Warn("snapshot stats refresh failed", "snapshot", id, "err", err)
+		ctx, cancel := context.WithTimeout(p.stopCtx, 2*time.Minute)
+		if err := p.refreshSnapshotStats(ctx, item.snapshotID, item.modelID); err != nil && p.stopCtx.Err() == nil {
+			slog.Warn("snapshot stats refresh failed", "snapshot", item.snapshotID, "err", err)
 		}
 		cancel()
 	}
@@ -1682,15 +2121,11 @@ func (p *Postgres) drainSnapshotStats() {
 
 // refreshSnapshotStats recomputes one snapshot's row. With a complete base
 // ancestor (recorded when the project pointer moved) only the blob-set
-// difference is aggregated: an edit-then-search checkpoint differs from its
-// base by a handful of blobs, so this is milliseconds instead of a pass over
-// every chunk of the snapshot. Because the base is complete, every removed
-// chunk was embedded, and only added chunks need their coverage checked.
-// Without a usable base (first archive, base purged or never finished) it
-// falls back to the full aggregate. Both run with the candidate-read planner
-// settings (see queryIndexed).
+// difference is aggregated, falling back to the full aggregate whenever a
+// shared logical path (e.g. filenames containing '#' or partial pseudo-chunk
+// changes) or inconsistent counts could drift the delta.
 func (p *Postgres) refreshSnapshotStats(ctx context.Context, snapshotID, modelID string) error {
-	tx, err := p.db.BeginTx(ctx, nil)
+	tx, err := p.bgDB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -1700,52 +2135,12 @@ func (p *Postgres) refreshSnapshotStats(ctx context.Context, snapshotID, modelID
 			return err
 		}
 	}
-	var base string
-	var bst snapStat
-	err = tx.QueryRowContext(ctx, `SELECT s.base_snapshot_id, b.files, b.bytes, b.chunks, b.embedded
-		FROM snapshot_stats s JOIN snapshot_stats b ON b.snapshot_id=s.base_snapshot_id AND b.model_id=s.model_id AND b.complete
-		WHERE s.snapshot_id=$1 AND s.model_id=$2 AND s.base_snapshot_id <> ''`, snapshotID, modelID).Scan(&base, &bst.files, &bst.bytes, &bst.chunks, &bst.embedded)
-	switch {
-	case err == nil:
-		var dFiles, dBytes, addChunks, addEmbedded, rmChunks int64
-		err = tx.QueryRowContext(ctx, `WITH added AS (
-			SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$1 EXCEPT SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$2
-		), removed AS (
-			SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$2 EXCEPT SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$1
-		), ab AS (
-			SELECT split_part(b.path,'#',1) AS lp, octet_length(b.content) AS sz FROM added a JOIN blobs b ON b.name=a.blob_name
-		), rb AS (
-			SELECT split_part(b.path,'#',1) AS lp, octet_length(b.content) AS sz FROM removed r JOIN blobs b ON b.name=r.blob_name
-		), ac AS (
-			SELECT count(*) AS chunks, count(*) FILTER (WHERE cv.chunk_id IS NOT NULL OR hv.content_hash IS NOT NULL) AS embedded
-			FROM added a JOIN chunks c ON c.blob_name=a.blob_name
-			LEFT JOIN chunk_vectors cv ON cv.chunk_id=c.id AND cv.model_id=$3
-			LEFT JOIN hash_vectors hv ON c.content_hash<>'' AND hv.content_hash=c.content_hash AND hv.model_id=$3
-		)
-		SELECT
-			(SELECT count(DISTINCT lp) FROM ab WHERE lp NOT IN (SELECT lp FROM rb)) - (SELECT count(DISTINCT lp) FROM rb WHERE lp NOT IN (SELECT lp FROM ab)),
-			coalesce((SELECT sum(sz) FROM ab),0) - coalesce((SELECT sum(sz) FROM rb),0),
-			(SELECT chunks FROM ac), (SELECT embedded FROM ac),
-			(SELECT count(*) FROM removed r JOIN chunks c ON c.blob_name=r.blob_name)`,
-			snapshotID, base, modelID).Scan(&dFiles, &dBytes, &addChunks, &addEmbedded, &rmChunks)
-		if err != nil {
-			return err
-		}
-		// Pseudo-path blobs (path#chunkNofM) are all renamed when a file's
-		// chunk count changes, so a logical path only appears on one side of
-		// the difference when the file itself was added or removed.
-		st := snapStat{files: bst.files + dFiles, bytes: bst.bytes + dBytes, chunks: bst.chunks - rmChunks + addChunks, embedded: bst.embedded - rmChunks + addEmbedded}
-		// The casts are load-bearing: a bare $6 >= $5 deduces text for both
-		// parameters and conflicts with the bigint column assignments.
-		if _, err := tx.ExecContext(ctx, `UPDATE snapshot_stats SET files=$3, bytes=$4, chunks=$5, embedded=$6, complete=$6::bigint >= $5::bigint, updated_at=now()
-			WHERE snapshot_id=$1 AND model_id=$2`, snapshotID, modelID, st.files, st.bytes, st.chunks, st.embedded); err != nil {
-			return err
-		}
-	case errors.Is(err, sql.ErrNoRows):
+	refreshFull := func() error {
 		// storage_bytes measures ciphertext at rest; large files arrive as
 		// path#chunkNofM pseudo-path blobs, so the file count collapses that
-		// suffix. An existing row keeps its base_snapshot_id.
-		if _, err := tx.ExecContext(ctx, `WITH blob_stats AS (
+		// suffix. A non-empty snapshot with 0 chunks yet must stay incomplete
+		// so subsequent chunk writes and embeddings still refresh it.
+		_, err := tx.ExecContext(ctx, `WITH blob_stats AS (
 			SELECT count(DISTINCT split_part(b.path,'#',1)) AS files, coalesce(sum(octet_length(b.content)),0) AS bytes
 			FROM snapshot_blobs sb JOIN blobs b ON b.name=sb.blob_name
 			WHERE sb.snapshot_id = $2
@@ -1759,11 +2154,73 @@ func (p *Postgres) refreshSnapshotStats(ctx context.Context, snapshotID, modelID
 			WHERE sb.snapshot_id = $2
 		)
 		INSERT INTO snapshot_stats(snapshot_id, model_id, files, bytes, chunks, embedded, complete, updated_at)
-		SELECT $2, $1, bs.files, bs.bytes, cs.chunks, cs.embedded, cs.embedded >= cs.chunks, now()
+		SELECT $2, $1, bs.files, bs.bytes, cs.chunks, cs.embedded, (bs.files = 0 OR (cs.chunks > 0 AND cs.embedded >= cs.chunks)), now()
 		FROM blob_stats bs, chunk_stats cs
 		WHERE EXISTS (SELECT 1 FROM snapshots WHERE id=$2)
 		ON CONFLICT (snapshot_id, model_id) DO UPDATE SET files=excluded.files, bytes=excluded.bytes,
-			chunks=excluded.chunks, embedded=excluded.embedded, complete=excluded.complete, updated_at=excluded.updated_at`, modelID, snapshotID); err != nil {
+			chunks=excluded.chunks, embedded=excluded.embedded, complete=excluded.complete, updated_at=excluded.updated_at`, modelID, snapshotID)
+		return err
+	}
+	var base string
+	var bst snapStat
+	err = tx.QueryRowContext(ctx, `SELECT s.base_snapshot_id, b.files, b.bytes, b.chunks, b.embedded
+		FROM snapshot_stats s JOIN snapshot_stats b ON b.snapshot_id=s.base_snapshot_id AND b.model_id=s.model_id AND b.complete
+		WHERE s.snapshot_id=$1 AND s.model_id=$2 AND s.base_snapshot_id <> ''`, snapshotID, modelID).Scan(&base, &bst.files, &bst.bytes, &bst.chunks, &bst.embedded)
+	switch {
+	case err == nil:
+		var dFiles, dBytes, addChunks, addEmbedded, rmChunks int64
+		var hasSharedLP bool
+		err = tx.QueryRowContext(ctx, `WITH added AS (
+			SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$1 EXCEPT SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$2
+		), removed AS (
+			SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$2 EXCEPT SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$1
+		), ab AS (
+			SELECT split_part(b.path,'#',1) AS lp, octet_length(b.content) AS sz FROM added a JOIN blobs b ON b.name=a.blob_name
+		), rb AS (
+			SELECT split_part(b.path,'#',1) AS lp, octet_length(b.content) AS sz FROM removed r JOIN blobs b ON b.name=r.blob_name
+		), ac AS (
+			SELECT count(*) AS chunks, count(*) FILTER (WHERE cv.chunk_id IS NOT NULL OR hv.content_hash IS NOT NULL) AS embedded
+			FROM added a JOIN chunks c ON c.blob_name=a.blob_name
+			LEFT JOIN chunk_vectors cv ON cv.chunk_id=c.id AND cv.model_id=$3
+			LEFT JOIN hash_vectors hv ON c.content_hash<>'' AND hv.content_hash=c.content_hash AND hv.model_id=$3
+		), touched_lp AS (
+			SELECT lp FROM ab UNION SELECT lp FROM rb
+		)
+		SELECT
+			(SELECT count(DISTINCT lp) FROM ab WHERE lp NOT IN (SELECT lp FROM rb)) - (SELECT count(DISTINCT lp) FROM rb WHERE lp NOT IN (SELECT lp FROM ab)),
+			coalesce((SELECT sum(sz) FROM ab),0) - coalesce((SELECT sum(sz) FROM rb),0),
+			(SELECT chunks FROM ac), (SELECT embedded FROM ac),
+			(SELECT count(*) FROM removed r JOIN chunks c ON c.blob_name=r.blob_name),
+			EXISTS (
+				SELECT 1 FROM (
+					SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$1
+					INTERSECT
+					SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$2
+				) keep
+				JOIN blobs b ON b.name=keep.blob_name
+				WHERE split_part(b.path,'#',1) IN (SELECT lp FROM touched_lp)
+			)`,
+			snapshotID, base, modelID).Scan(&dFiles, &dBytes, &addChunks, &addEmbedded, &rmChunks, &hasSharedLP)
+		if err != nil {
+			return err
+		}
+		st := snapStat{files: bst.files + dFiles, bytes: bst.bytes + dBytes, chunks: bst.chunks - rmChunks + addChunks, embedded: bst.embedded - rmChunks + addEmbedded}
+		if hasSharedLP || st.files < 0 || st.bytes < 0 || st.chunks < 0 || st.embedded < 0 || st.embedded > st.chunks {
+			if err := refreshFull(); err != nil {
+				return err
+			}
+		} else {
+			// Explicit ::bigint casts prevent PG 42P08 type deduction errors.
+			if _, err := tx.ExecContext(ctx, `UPDATE snapshot_stats
+				SET files=$3, bytes=$4, chunks=$5, embedded=$6,
+				    complete=($3::bigint = 0 OR ($5::bigint > 0 AND $6::bigint >= $5::bigint)),
+				    updated_at=now()
+				WHERE snapshot_id=$1 AND model_id=$2`, snapshotID, modelID, st.files, st.bytes, st.chunks, st.embedded); err != nil {
+				return err
+			}
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if err := refreshFull(); err != nil {
 			return err
 		}
 	default:
@@ -1820,9 +2277,30 @@ func (p *Postgres) AddQuotaUsage(ctx context.Context, userID, kind string, n int
 	_, err := p.db.ExecContext(ctx, `INSERT INTO user_quota_usage(user_id,day,kind,used) VALUES($1,`+sqlToday+`,$2,GREATEST($3,0)) ON CONFLICT(user_id,day,kind) DO UPDATE SET used=GREATEST(user_quota_usage.used+$3,0)`, userID, kind, n)
 	return err
 }
-func (p *Postgres) ClearQuotaUsageKind(ctx context.Context, userID, kind string) error {
-	_, err := p.db.ExecContext(ctx, `DELETE FROM user_quota_usage WHERE user_id=$1 AND day=`+sqlToday+` AND kind=$2`, userID, kind)
-	return err
+func (p *Postgres) TryConsumeQuota(ctx context.Context, userID, kind string, delta, limit int64) (bool, int64, error) {
+	if delta < 0 {
+		delta = 0
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO user_quota_usage(user_id,day,kind,used) VALUES($1,`+sqlToday+`,$2,0) ON CONFLICT(user_id,day,kind) DO NOTHING`, userID, kind); err != nil {
+		return false, 0, err
+	}
+	var used int64
+	err = tx.QueryRowContext(ctx, `UPDATE user_quota_usage SET used = used + $3 WHERE user_id=$1 AND day=`+sqlToday+` AND kind=$2 AND used + $3 <= $4 RETURNING used`, userID, kind, delta, limit).Scan(&used)
+	if err == nil {
+		return true, used, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, 0, err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT used FROM user_quota_usage WHERE user_id=$1 AND day=`+sqlToday+` AND kind=$2`, userID, kind).Scan(&used); err != nil {
+		return false, 0, err
+	}
+	return false, used, tx.Commit()
 }
 func (p *Postgres) QuotaUsageToday(ctx context.Context, userID string) (map[string]int64, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT kind,used FROM user_quota_usage WHERE user_id=$1 AND day=`+sqlToday, userID)
@@ -1921,8 +2399,22 @@ func nullTime(t time.Time) any {
 	return t
 }
 func (p *Postgres) UpdateJob(ctx context.Context, j domain.IndexJob) error {
-	_, err := p.db.ExecContext(ctx, `UPDATE index_jobs SET status=$2,stage=$3,files_added=$4,files_updated=$5,files_deleted=$6,duration_ms=$7,queue_ms=$8,parse_ms=$9,embedding_ms=$10,write_ms=$11,error=$12,started_at=$13,completed_at=$14 WHERE id=$1 AND (git_metadata IS NULL OR status IN ('queued','running') AND $2 NOT IN ('completed','failed','cancelled'))`, j.ID, j.Status, j.Stage, j.FilesAdded, j.FilesUpdated, j.FilesDeleted, j.DurationMS, j.QueueMS, j.ParseMS, j.EmbeddingMS, j.WriteMS, j.Error, nullTime(j.StartedAt), nullTime(j.CompletedAt))
-	return err
+	res, err := p.db.ExecContext(ctx, `UPDATE index_jobs SET status=$2,stage=$3,files_added=$4,files_updated=$5,files_deleted=$6,duration_ms=$7,queue_ms=$8,parse_ms=$9,embedding_ms=$10,write_ms=$11,error=$12,started_at=$13,completed_at=$14 WHERE id=$1 AND (git_metadata IS NULL OR status IN ('queued','running') AND $2 NOT IN ('completed','failed','cancelled'))`, j.ID, j.Status, j.Stage, j.FilesAdded, j.FilesUpdated, j.FilesDeleted, j.DurationMS, j.QueueMS, j.ParseMS, j.EmbeddingMS, j.WriteMS, j.Error, nullTime(j.StartedAt), nullTime(j.CompletedAt))
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		var exists bool
+		if err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM index_jobs WHERE id=$1)`, j.ID).Scan(&exists); err != nil {
+			return mapSQLError(err)
+		}
+		if !exists {
+			return ErrNotFound
+		}
+		return ErrConflict
+	}
+	return nil
 }
 func scanJob(row interface{ Scan(...any) error }) (domain.IndexJob, error) {
 	var j domain.IndexJob
@@ -1955,7 +2447,7 @@ func (p *Postgres) ListJobs(ctx context.Context, owner string, all bool, limit i
 	}
 	q += ` ORDER BY created_at DESC`
 	if limit > 0 {
-		q += ` LIMIT $` + itoa(len(args)+1)
+		q += ` LIMIT $` + strconv.Itoa(len(args)+1)
 		args = append(args, limit)
 	}
 	rows, err := p.db.QueryContext(ctx, q, args...)
@@ -1988,13 +2480,6 @@ func (p *Postgres) JobsByStatus(ctx context.Context, status domain.JobStatus) ([
 		out = append(out, j)
 	}
 	return out, rows.Err()
-}
-func itoa(v int) string {
-	const digits = "0123456789"
-	if v < 10 {
-		return string(digits[v])
-	}
-	return "10"
 }
 
 // sqlToday is the calendar day daily quotas and usage roll over on:
@@ -2030,13 +2515,14 @@ func (p *Postgres) Metrics(ctx context.Context, repo, name string, since time.Ti
 		args = append(args, repo)
 	}
 	if name != "" {
-		q += ` AND name=$` + itoa(len(args)+1)
+		q += ` AND name=$` + strconv.Itoa(len(args)+1)
 		args = append(args, name)
 	}
-	q += ` ORDER BY recorded_at`
 	if limit > 0 {
-		q += ` LIMIT $` + itoa(len(args)+1)
+		q += ` ORDER BY recorded_at DESC LIMIT $` + strconv.Itoa(len(args)+1)
 		args = append(args, limit)
+	} else {
+		q += ` ORDER BY recorded_at`
 	}
 	rows, err := p.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -2050,6 +2536,9 @@ func (p *Postgres) Metrics(ctx context.Context, repo, name string, since time.Ti
 			return nil, err
 		}
 		out = append(out, m)
+	}
+	if limit > 0 {
+		slices.Reverse(out)
 	}
 	return out, rows.Err()
 }
@@ -2140,13 +2629,22 @@ func (p *Postgres) GetSettings(ctx context.Context) (map[string]string, error) {
 	return out, rows.Err()
 }
 func (p *Postgres) SetSettings(ctx context.Context, values map[string]string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	// Sort keys so concurrent setting saves lock rows in a fixed order.
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for k, v := range values {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES($1,$2,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, k, v); err != nil {
+	for _, k := range keys {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES($1,$2,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, k, values[k]); err != nil {
 			return err
 		}
 	}
@@ -2218,7 +2716,7 @@ ALTER TABLE user_ace_projects ADD COLUMN IF NOT EXISTS worktree boolean NOT NULL
 -- sibling branches/worktrees of one repository get their own rows. The
 -- table holds one row per project, so the key rebuild is instantaneous.
 DO $$ BEGIN
-	IF (SELECT count(*) FROM information_schema.key_column_usage WHERE table_name='user_ace_projects' AND constraint_name='user_ace_projects_pkey') = 2 THEN
+	IF (SELECT count(*) FROM information_schema.key_column_usage WHERE table_schema=current_schema() AND table_name='user_ace_projects' AND constraint_name='user_ace_projects_pkey') = 2 THEN
 		ALTER TABLE user_ace_projects DROP CONSTRAINT user_ace_projects_pkey, ADD PRIMARY KEY(user_id,project_name,branch);
 	END IF;
 END $$;
