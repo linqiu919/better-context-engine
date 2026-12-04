@@ -439,7 +439,9 @@ type RetrievalSettings struct {
 	// the accounts' separate rate limits. The legacy shared model_api_key
 	// (env MODEL_API_KEY / stored setting) remains a code-level fallback but
 	// is no longer exposed or editable through the API.
-	EmbeddingAPIKey string    `json:"embedding_api_key"`
-	EnhancerAPIKey  string    `json:"enhancer_api_key"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	EmbeddingAPIKey       string    `json:"embedding_api_key"`
+	EnhancerAPIKey        string    `json:"enhancer_api_key"`
+	EmbeddingAPIKeyMasked string    `json:"embedding_api_key_masked,omitempty"`
+	EnhancerAPIKeyMasked  string    `json:"enhancer_api_key_masked,omitempty"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }

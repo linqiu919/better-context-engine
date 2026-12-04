@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Input, Loading } from '@geist-ui/core'
+import { Input, Loading } from '../components/ui'
 import { api } from '../api'
 import type { AceUsage, AceUsageDay } from '../types'
 import { useI18n } from '../i18n'
@@ -8,7 +8,7 @@ import { Panel } from '../components/Panel'
 import { MetricStrip } from '../components/MetricStrip'
 import { Pagination } from '../components/Pagination'
 import { usePaged } from '../hooks/usePaged'
-import { compact, formatDate } from '../lib/format'
+import { compact, formatDay } from '../lib/format'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 import { RangeSwitch, USAGE_ENDPOINTS, UsageTrend, usageColor, usageTotals, usageWindowMeta } from './usageShared'
@@ -71,7 +71,7 @@ export function McpAdminPage(){
                 <td>{endpointCell(row,'retrieval')}</td>
                 <td>{endpointCell(row,'upload')}</td>
                 <td>{endpointCell(row,'enhance')}</td>
-                <td>{formatDate(row.last_day,language)}</td>
+                <td>{formatDay(row.last_day,language)}</td>
               </tr>)}</tbody>
             </table>
           </div>

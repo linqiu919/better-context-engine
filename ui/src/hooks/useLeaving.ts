@@ -13,7 +13,8 @@ export function useLeaving<T extends HTMLElement>(){
   const [leaving,setLeaving]=useState<string|null>(null)
   const before=useRef<Map<string,number>|null>(null)
   const timer=useRef<number>()
-  useEffect(()=>()=>window.clearTimeout(timer.current),[])
+  const pendingDrop=useRef<(() => void)|null>(null)
+  useEffect(()=>()=>{window.clearTimeout(timer.current);pendingDrop.current=null},[])
   const rows=()=>[...ref.current?.querySelectorAll<HTMLElement>('[data-key]')??[]]
   useLayoutEffect(()=>{
     const prev=before.current
@@ -27,14 +28,24 @@ export function useLeaving<T extends HTMLElement>(){
     }
   })
   // A row already fading out ignores a second leave (callers also disable its
-  // delete action via `leaving`); the fade timer is cleared on unmount.
+  // delete action via `leaving`); if a different row leaves while a previous
+  // fade is still pending, flush the earlier drop first so no deletion is lost.
   const leave=(key:string,drop:()=>void)=>{
     if(leaving===key)return
+    if(pendingDrop.current){
+      window.clearTimeout(timer.current)
+      const prevDrop=pendingDrop.current
+      pendingDrop.current=null
+      prevDrop()
+    }
     if(prefersReducedMotion()){drop();return}
     setLeaving(key)
+    pendingDrop.current=drop
     timer.current=window.setTimeout(()=>{
       before.current=new Map(rows().map(el=>[el.dataset.key!,el.getBoundingClientRect().top]))
-      drop();setLeaving(null)
+      const run=pendingDrop.current
+      pendingDrop.current=null
+      run?.();setLeaving(null)
     },FADE)
   }
   return {ref,leaving,leave}

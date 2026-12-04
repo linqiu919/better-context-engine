@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // EmbeddingConfig is resolved per call from admin retrieval settings, falling
@@ -63,7 +64,7 @@ func splitAPIKeys(raw string) []string {
 }
 
 func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
-	values, _ := s.store.GetSettings(ctx)
+	values := s.cachedSettings(ctx)
 	get := func(key, fallback string) string {
 		if v := values[key]; v != "" {
 			return v
@@ -97,6 +98,9 @@ const (
 	// chunks, with this many groups embedding in parallel.
 	embedCommitSize        = 64
 	embedCommitConcurrency = 3
+	// Cap model API response bodies so a misbehaving or hostile upstream
+	// cannot exhaust process memory while decoding JSON.
+	maxModelResponseBytes = 32 << 20
 )
 
 // Shared client for all three model paths (embed / rerank / chat). Broad mode
@@ -141,9 +145,7 @@ func embedTextsKind(ctx context.Context, cfg EmbeddingConfig, inputs []string, k
 		end := min(start+embedBatchSize, len(inputs))
 		batch := make([]string, 0, end-start)
 		for _, text := range inputs[start:end] {
-			if len(text) > embedMaxChars {
-				text = text[:embedMaxChars]
-			}
+			text = truncateUTF8(text, embedMaxChars)
 			if strings.TrimSpace(text) == "" {
 				text = " "
 			}
@@ -161,6 +163,14 @@ func embedTextsKind(ctx context.Context, cfg EmbeddingConfig, inputs []string, k
 			vectors, err := embedBatch(cctx, cfg, batch, kind)
 			if err == nil && len(vectors) != len(batch) {
 				err = fmt.Errorf("embedding server returned %d vectors for %d inputs", len(vectors), len(batch))
+			}
+			if err == nil {
+				for _, v := range vectors {
+					if len(v) == 0 || (cfg.Dimensions > 0 && len(v) != cfg.Dimensions) {
+						err = fmt.Errorf("embedding server returned vector with %d dimensions (expected %d)", len(v), cfg.Dimensions)
+						break
+					}
+				}
 			}
 			if err != nil {
 				fail(err)
@@ -225,6 +235,7 @@ func embedOllama(ctx context.Context, cfg EmbeddingConfig, inputs []string) ([][
 func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, error) {
 	var response struct {
 		Data []struct {
+			Index     *int      `json:"index"`
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
 	}
@@ -242,9 +253,21 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 	if err := postJSON(ctx, url+"/embeddings", cfg.apiKey(), body, &response); err != nil {
 		return nil, err
 	}
-	out := make([][]float32, 0, len(response.Data))
-	for _, d := range response.Data {
-		out = append(out, d.Embedding)
+	if len(response.Data) != len(inputs) {
+		return nil, fmt.Errorf("embedding server returned %d vectors for %d inputs", len(response.Data), len(inputs))
+	}
+	out := make([][]float32, len(inputs))
+	seen := make([]bool, len(inputs))
+	for i, d := range response.Data {
+		idx := i
+		if d.Index != nil {
+			idx = *d.Index
+		}
+		if idx < 0 || idx >= len(inputs) || seen[idx] {
+			return nil, fmt.Errorf("embedding server returned invalid or duplicate index %d", idx)
+		}
+		seen[idx] = true
+		out[idx] = d.Embedding
 	}
 	return out, nil
 }
@@ -307,7 +330,7 @@ var ReasoningEfforts = []string{"", "minimal", "low", "medium", "high"}
 // learned at runtime so no model list is hard-coded.
 var mandatoryReasoning sync.Map
 
-func isOpenRouter(url string) bool { return strings.Contains(url, "openrouter") }
+func isOpenRouter(url string) bool { return strings.Contains(strings.ToLower(url), "openrouter") }
 
 // applyChatOptions is the single hook every enhancer-side chat call passes
 // its body through: the thinking policy, plus OpenRouter provider routing.
@@ -335,9 +358,26 @@ func (c EnhanceConfig) postChat(ctx context.Context, url string, body map[string
 	return c.postChatReasoning(ctx, url, body, output, reasoningOff)
 }
 
+type httpClientKey struct{}
+
+func withHTTPClient(ctx context.Context, client *http.Client) context.Context {
+	return context.WithValue(ctx, httpClientKey{}, client)
+}
+
+func httpClientFrom(ctx context.Context) *http.Client {
+	if c, ok := ctx.Value(httpClientKey{}).(*http.Client); ok && c != nil {
+		return c
+	}
+	return embedHTTP
+}
+
 // postChatReasoning is postChat under an explicit thinking policy, with one
 // retry at minimal effort when the model turns out to require reasoning.
 func (c EnhanceConfig) postChatReasoning(ctx context.Context, url string, body map[string]any, output any, r Reasoning) error {
+	return c.postChatWithPolicy(ctx, url, body, output, r, true)
+}
+
+func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body map[string]any, output any, r Reasoning, persistMandatory bool) error {
 	c.applyChatOptions(body, url, r)
 	err := postJSON(ctx, url+"/chat/completions", c.apiKey(), body, output)
 	if err == nil || r.Effort != "" || !isOpenRouter(url) || !strings.Contains(strings.ToLower(err.Error()), "reasoning is mandatory") {
@@ -347,8 +387,16 @@ func (c EnhanceConfig) postChatReasoning(ctx context.Context, url string, body m
 	// effort) runs at most once per call, also for requests already in flight
 	// when another one learned the model.
 	model, _ := body["model"].(string)
-	mandatoryReasoning.Store(model, true)
-	c.applyChatOptions(body, url, r)
+	if persistMandatory {
+		mandatoryReasoning.Store(model, true)
+		c.applyChatOptions(body, url, r)
+	} else {
+		// Probe paths must not mutate process-wide runtime state: retry
+		// locally with minimal effort without recording into mandatoryReasoning.
+		retry := r
+		retry.Effort = "minimal"
+		c.applyChatOptions(body, url, retry)
+	}
 	return postJSON(ctx, url+"/chat/completions", c.apiKey(), body, output)
 }
 
@@ -371,6 +419,10 @@ func ParseProviderList(raw string) []string {
 // reranker, enhancer). A non-empty apiKey is sent as a Bearer token so cloud
 // platforms (SiliconFlow, OpenAI, ...) work; local servers ignore the header.
 func postJSON(ctx context.Context, url, apiKey string, input, output any) error {
+	return postJSONWithClient(ctx, httpClientFrom(ctx), url, apiKey, input, output)
+}
+
+func postJSONWithClient(ctx context.Context, client *http.Client, url, apiKey string, input, output any) error {
 	raw, err := json.Marshal(input)
 	if err != nil {
 		return err
@@ -383,7 +435,7 @@ func postJSON(ctx context.Context, url, apiKey string, input, output any) error 
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	res, err := embedHTTP.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -392,7 +444,30 @@ func postJSON(ctx context.Context, url, apiKey string, input, output any) error 
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
 		return fmt.Errorf("model server %s: %s", res.Status, strings.TrimSpace(string(body)))
 	}
-	return json.NewDecoder(res.Body).Decode(output)
+	return json.NewDecoder(io.LimitReader(res.Body, maxModelResponseBytes)).Decode(output)
+}
+
+// truncateUTF8 clips s to at most maxBytes bytes without splitting a
+// multi-byte UTF-8 sequence (PostgreSQL rejects invalid UTF-8 with 22021).
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	for i > 0 {
+		r, size := utf8.DecodeLastRuneInString(s[:i])
+		if r != utf8.RuneError || size != 1 {
+			break
+		}
+		i--
+	}
+	return s[:i]
 }
 
 func normalize(v []float32) {
@@ -410,9 +485,11 @@ func normalize(v []float32) {
 }
 
 func dot(a, b []float32) float64 {
-	n := min(len(a), len(b))
+	if len(a) == 0 || len(a) != len(b) {
+		return 0
+	}
 	var sum float64
-	for i := range n {
+	for i := range a {
 		sum += float64(a[i]) * float64(b[i])
 	}
 	return sum

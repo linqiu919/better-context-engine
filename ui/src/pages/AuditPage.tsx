@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { Loading } from '@geist-ui/core'
+import { Loading } from '../components/ui'
 import { api } from '../api'
 import type { AuditEvent } from '../types'
 import { useI18n } from '../i18n'

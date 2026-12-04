@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Button } from '@geist-ui/core'
+import { Button } from './ui'
 import { useI18n } from '../i18n'
 
 // ConfirmModal is the styled replacement for window.confirm (which is banned

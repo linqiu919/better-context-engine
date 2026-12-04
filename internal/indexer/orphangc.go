@@ -34,20 +34,37 @@ func (s *Service) StartOrphanGC() {
 	if !ok {
 		return
 	}
-	go func() {
-		for {
-			time.Sleep(time.Until(nextOrphanGC(time.Now())))
-			s.collectOrphans(collector)
-		}
-	}()
+	s.orphanOnce.Do(func() {
+		s.bgWG.Add(1)
+		go func() {
+			defer s.bgWG.Done()
+			for {
+				timer := time.NewTimer(time.Until(nextOrphanGC(time.Now())))
+				select {
+				case <-timer.C:
+				case <-s.stopCtx.Done():
+					timer.Stop()
+					return
+				}
+				s.collectOrphans(collector)
+			}
+		}()
+	})
 }
 
 func (s *Service) collectOrphans(collector store.OrphanCollector) {
-	ctx, cancel := context.WithTimeout(context.Background(), orphanGCTimeout)
+	// Share purgeMu with PurgeACESnapshot so nightly orphan sweeps never stack
+	// cascade deletes with user-triggered project deletions on a 2-core host.
+	s.purgeMu.Lock()
+	defer s.purgeMu.Unlock()
+	if s.stopCtx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(s.stopCtx, orphanGCTimeout)
 	defer cancel()
 	started := time.Now()
 	n, err := collector.CollectOrphans(ctx, orphanGrace)
-	attrs := []any{"snapshots", n.Snapshots, "blobs", n.Blobs, "vectors", n.Vectors, "ms", time.Since(started).Milliseconds()}
+	attrs := []any{"snapshots", n.Snapshots, "blobs", n.Blobs, "vectors", n.Vectors, "metrics", n.Metrics, "audits", n.Audits, "ms", time.Since(started).Milliseconds()}
 	if err != nil {
 		slog.Warn("orphan gc: sweep stopped early", append(attrs, "error", err)...)
 		return

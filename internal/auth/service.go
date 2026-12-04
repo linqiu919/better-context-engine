@@ -26,9 +26,18 @@ type Service struct {
 
 func New(st store.Store, ttl time.Duration) *Service { return &Service{store: st, ttl: ttl} }
 
-func HashPassword(password string) (string, error) {
+// ValidatePassword enforces the minimum password policy before any
+// expensive hashing or external checks run.
+func ValidatePassword(password string) error {
 	if len(password) < 10 {
-		return "", errors.New("password must contain at least 10 characters")
+		return errors.New("password must contain at least 10 characters")
+	}
+	return nil
+}
+
+func HashPassword(password string) (string, error) {
+	if err := ValidatePassword(password); err != nil {
+		return "", err
 	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
@@ -45,7 +54,7 @@ func VerifyPassword(encoded, password string) bool {
 	}
 	salt, err1 := base64.RawStdEncoding.DecodeString(parts[3])
 	want, err2 := base64.RawStdEncoding.DecodeString(parts[4])
-	if err1 != nil || err2 != nil {
+	if err1 != nil || err2 != nil || len(salt) == 0 || len(want) == 0 {
 		return false
 	}
 	got := argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, uint32(len(want)))

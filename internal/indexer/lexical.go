@@ -191,9 +191,10 @@ func (s *Service) chunkStatsFor(c *candidate) *chunkStats {
 // which leave a chunk untouched reuse its embedding vector instead of paying
 // the embedding API again for every chunk of the file.
 func indexPostings(path, content string, chunks []domain.Chunk) ([]domain.Chunk, []domain.ChunkPosting) {
+	lines := strings.Split(content, "\n")
 	postings := []domain.ChunkPosting{}
 	for i := range chunks {
-		text := chunkText(content, chunks[i])
+		text := chunkTextLines(lines, chunks[i])
 		chunks[i].ContentHash = chunkContentHash(path, text)
 		stats := newChunkStats(text)
 		chunks[i].TokenCount = stats.length

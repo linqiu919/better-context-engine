@@ -109,11 +109,17 @@ export default function ProjectGraphModal({project, branch, onClose}: {project: 
   const showBack = Boolean(focusFile) && !singleFile
 
   useEffect(() => {
-    let alive = true
-    api<ProjectGraph>(`/api/v1/me/ace-projects/${encodeURIComponent(project)}/graph${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`)
-      .then(g => {if (alive) setGraph(g)})
-      .catch(e => {if (alive) setError((e as Error).message)})
-    return () => {alive = false}
+    const ac = new AbortController()
+    setGraph(null)
+    setError('')
+    setFocusFile(null)
+    api<ProjectGraph>(`/api/v1/me/ace-projects/${encodeURIComponent(project)}/graph${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`, { signal: ac.signal })
+      .then(g => {if (!ac.signal.aborted) setGraph(g)})
+      .catch(e => {
+        if (ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return
+        setError((e as Error).message)
+      })
+    return () => {ac.abort()}
   }, [project, branch])
 
   useEffect(() => {
@@ -129,16 +135,19 @@ export default function ProjectGraphModal({project, branch, onClose}: {project: 
   useEffect(() => {
     const el = canvasRef.current
     if (!canvas || canvas.nodes.length === 0 || !el) return
-    const css = getComputedStyle(document.documentElement)
-    const cvar = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback
-    const colors = {
-      behavior: cvar('--blue', '#2f6fed'),
-      type: cvar('--warn', '#b45309'),
-      other: cvar('--muted', '#737373'),
-      text: cvar('--text', '#171717'),
-      line: cvar('--line-strong', '#d4d4d4'),
+    const readTheme = () => {
+      const css = getComputedStyle(document.documentElement)
+      const cvar = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback
+      return {
+        behavior: cvar('--blue', '#2f6fed'),
+        type: cvar('--warn', '#b45309'),
+        other: cvar('--muted', '#737373'),
+        text: cvar('--text', '#171717'),
+        line: cvar('--line-strong', '#d4d4d4'),
+        mono: cvar('--font-mono', 'ui-monospace, monospace'),
+      }
     }
-    const mono = cvar('--font-mono', 'ui-monospace, monospace')
+    const colors = readTheme()
     const fg = new ForceGraph(el)
     fgRef.current = fg
     let fitted = false
@@ -159,7 +168,7 @@ export default function ProjectGraphModal({project, branch, onClose}: {project: 
         ctx.fill()
         ctx.globalAlpha = 1
         if (scale >= 0.7) {
-          ctx.font = `${11 / scale}px ${mono}`
+          ctx.font = `${11 / scale}px ${colors.mono}`
           ctx.textAlign = 'center'
           ctx.textBaseline = 'top'
           ctx.fillStyle = colors.text
@@ -185,9 +194,14 @@ export default function ProjectGraphModal({project, branch, onClose}: {project: 
       .onEngineStop(() => {if (!fitted) {fitted = true; fg.zoomToFit(400, 60)}})
       .onNodeClick((n: any) => {if (n.file) setFocusFile(n.id)})
       .onNodeHover((n: any) => {el.style.cursor = n && n.file ? 'pointer' : 'grab'})
+    const mo = new MutationObserver(() => {
+      Object.assign(colors, readTheme())
+      fg.linkColor(() => colors.line)
+    })
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     const ro = new ResizeObserver(() => fg.width(el.clientWidth).height(el.clientHeight))
     ro.observe(el)
-    return () => {ro.disconnect(); fg._destructor(); fgRef.current = null}
+    return () => {mo.disconnect(); ro.disconnect(); fg._destructor(); fgRef.current = null}
   }, [canvas, t])
 
   const zoomBy = (k: number) => {const fg = fgRef.current; if (fg) fg.zoom(fg.zoom() * k, 250)}

@@ -48,7 +48,7 @@ Better Context Engine（BCE）以 Go 编写，实时索引代码库，在 5 秒�
 **接入与安全**
 
 - **检索端点** – `/blobs/missing`（探测缺失内容，只传差异）、`/batch-upload`、`/agents/codebase-retrieval`（未知 checkpoint 返回 `410`）、`/prompt-enhancer`，兼容 ace-tool-rs 类客户端。
-- **令牌与配额** – 全局令牌 + 个人令牌（SHA-256 存储），按用户限 RPM、每日次数与存储上限。
+- **令牌与配额** – 仅个人令牌（SHA-256 存储），按用户限 RPM、每日次数与存储上限。
 - **注册与登录** – 邮箱验证码自助注册（Turnstile 人机校验、邮箱域名白名单）与 LinuxDo OAuth 登录；未配置对应变量时入口自动隐藏。
 - **安全加固** – Argon2id 密码、CSRF 防护、RBAC、审计日志。
 
@@ -182,7 +182,6 @@ go run ./cmd/server
 
 | 令牌 | 格式 | 归属 |
 | :--- | :--- | :--- |
-| 全局令牌 | `ACE_TOKEN` | 共享，不受按用户配额限制 |
 | 个人令牌 | `bce_...`（账户设置页生成） | 用量、配额与增强上下文归属调用用户 |
 
 ## 配置项
@@ -191,7 +190,6 @@ go run ./cmd/server
 | :--- | :--- | :--- |
 | `BCE_ADDR` | `:18181` | HTTP 监听地址 |
 | `BCE_DATABASE_URL` | 空 | PostgreSQL 连接 URL；留空使用内存存储 |
-| `ACE_TOKEN` | `development-token` | ACE 端点的全局 Bearer Token |
 | `BCE_ENCRYPTION_KEY` | 空 | AES-256-GCM 源码加密密钥；使用 PostgreSQL 时必填 |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | 首个管理员用户名 |
 | `BOOTSTRAP_ADMIN_PASSWORD` | 自动生成 | 首个管理员密码；省略时生成值打印到日志 |

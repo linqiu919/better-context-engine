@@ -289,9 +289,14 @@ func mergeTinySegments(segments []segment) []segment {
 
 // chunkText slices chunk content out of full blob content.
 func chunkText(content string, c domain.Chunk) string {
-	lines := strings.Split(content, "\n")
+	return chunkTextLines(strings.Split(content, "\n"), c)
+}
+
+// chunkTextLines slices chunk content from pre-split blob lines, avoiding
+// O(chunks * lines) repeated allocations when indexing or embedding a file.
+func chunkTextLines(lines []string, c domain.Chunk) string {
 	start, end := c.StartLine-1, c.EndLine
-	if start < 0 || start >= len(lines) {
+	if start < 0 || start >= len(lines) || end <= start {
 		return ""
 	}
 	if end > len(lines) {

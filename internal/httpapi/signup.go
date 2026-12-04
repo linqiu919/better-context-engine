@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -70,12 +71,18 @@ type regCodeEntry struct {
 	cooldownUntil time.Time
 }
 
+var externalHTTP = &http.Client{Timeout: 15 * time.Second}
+
 // registrationEnabled resolves the self-service signup switch from the admin
 // console's system settings; deployments that never touched the settings page
-// default to open. It also gates first-time LinuxDo account creation (see
-// oauth.go).
+// default to open, while transient DB errors fail closed so an outage cannot
+// reopen a disabled signup flow.
 func (s *Server) registrationEnabled(ctx context.Context) bool {
-	values, _ := s.store.GetSettings(ctx)
+	values, err := s.store.GetSettings(ctx)
+	if err != nil {
+		s.logger.Warn("registration switch lookup failed, failing closed", "error", err)
+		return false
+	}
 	if raw := values["registration_enabled"]; raw != "" {
 		v, err := strconv.ParseBool(raw)
 		return err == nil && v
@@ -129,7 +136,7 @@ func (s *Server) verifyTurnstile(ctx context.Context, token, ip string) bool {
 		return false
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := externalHTTP.Do(req)
 	if err != nil {
 		s.logger.Warn("turnstile verification request failed", "error", err)
 		return false
@@ -138,7 +145,7 @@ func (s *Server) verifyTurnstile(ctx context.Context, token, ip string) bool {
 	var out struct {
 		Success bool `json:"success"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
 		return false
 	}
 	return out.Success
@@ -162,8 +169,30 @@ func normalizeEmail(raw string) (string, bool) {
 	if err != nil || parsed.Address != email {
 		return "", false
 	}
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" || domain == "" {
+		return "", false
+	}
 	return email, true
 }
+
+// checkRegCodeScript atomically checks a verification code, deletes both keys
+// on match, or increments the failure counter and deletes the code once
+// regCodeMaxTries is reached — closing the concurrent brute-force TOCTOU race.
+var checkRegCodeScript = redis.NewScript(`
+local want = redis.call('GET', KEYS[1])
+if not want then return 0 end
+if want == ARGV[1] then
+	redis.call('DEL', KEYS[1], KEYS[2])
+	return 1
+end
+local tries = redis.call('INCR', KEYS[2])
+redis.call('PEXPIRE', KEYS[2], tonumber(ARGV[3]))
+if tries >= tonumber(ARGV[2]) then
+	redis.call('DEL', KEYS[1], KEYS[2])
+end
+return 0
+`)
 
 // regCooldownArm reserves the per-email send slot; false means a code went
 // out less than regCodeCooldown ago.
@@ -175,7 +204,7 @@ func (s *Server) regCooldownArm(ctx context.Context, email string) bool {
 		if err == nil {
 			return ok
 		}
-		s.noteRedisError("register-code", err)
+		s.noteRedisError(ctx, "register-code", err)
 	}
 	now := time.Now()
 	s.quotaMu.Lock()
@@ -196,13 +225,18 @@ func (s *Server) regCooldownClear(ctx context.Context, email string) {
 		rctx, cancel := redisCtx(ctx)
 		defer cancel()
 		if err := s.redis.Del(rctx, redisKeyPrefix+"regcd:"+email).Err(); err != nil {
-			s.noteRedisError("register-code", err)
+			s.noteRedisError(ctx, "register-code", err)
 		}
 	}
 	s.quotaMu.Lock()
-	entry := s.regCodes[email]
-	entry.cooldownUntil = time.Time{}
-	s.regCodes[email] = entry
+	if entry, ok := s.regCodes[email]; ok {
+		entry.cooldownUntil = time.Time{}
+		if entry.code == "" {
+			delete(s.regCodes, email)
+		} else {
+			s.regCodes[email] = entry
+		}
+	}
 	s.quotaMu.Unlock()
 }
 
@@ -217,12 +251,13 @@ func (s *Server) storeRegCode(ctx context.Context, email, code string) {
 		if err == nil {
 			return
 		}
-		s.noteRedisError("register-code", err)
+		s.noteRedisError(ctx, "register-code", err)
 	}
+	now := time.Now()
 	s.quotaMu.Lock()
 	entry := s.regCodes[email]
 	entry.code = code
-	entry.expires = time.Now().Add(regCodeTTL)
+	entry.expires = now.Add(regCodeTTL)
 	entry.tries = 0
 	s.regCodes[email] = entry
 	s.quotaMu.Unlock()
@@ -238,26 +273,15 @@ func (s *Server) checkRegCode(ctx context.Context, email, code string) bool {
 	if s.redisUsable() {
 		rctx, cancel := redisCtx(ctx)
 		defer cancel()
-		want, err := s.redis.Get(rctx, redisKeyPrefix+"regcode:"+email).Result()
+		res, err := checkRegCodeScript.Run(rctx, s.redis, []string{
+			redisKeyPrefix + "regcode:" + email,
+			redisKeyPrefix + "regtry:" + email,
+		}, code, regCodeMaxTries, regCodeTTL.Milliseconds()).Int()
 		if err != nil {
-			if !errors.Is(err, redis.Nil) {
-				s.noteRedisError("register-code", err)
-				return s.checkRegCodeLocal(email, code)
-			}
-			return false
+			s.noteRedisError(ctx, "register-code", err)
+			return s.checkRegCodeLocal(email, code)
 		}
-		if subtle.ConstantTimeCompare([]byte(want), []byte(code)) == 1 {
-			s.redis.Del(rctx, redisKeyPrefix+"regcode:"+email, redisKeyPrefix+"regtry:"+email)
-			return true
-		}
-		tries, err := s.redis.Incr(rctx, redisKeyPrefix+"regtry:"+email).Result()
-		if err == nil {
-			s.redis.Expire(rctx, redisKeyPrefix+"regtry:"+email, regCodeTTL)
-			if tries >= regCodeMaxTries {
-				s.redis.Del(rctx, redisKeyPrefix+"regcode:"+email, redisKeyPrefix+"regtry:"+email)
-			}
-		}
-		return false
+		return res == 1
 	}
 	return s.checkRegCodeLocal(email, code)
 }
@@ -427,7 +451,7 @@ func (s *Server) sendRegisterCode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "email domain not supported")
 		return
 	}
-	if !s.verifyTurnstile(r.Context(), req.TurnstileToken, clientIP(r)) {
+	if !s.verifyTurnstile(r.Context(), req.TurnstileToken, s.clientIP(r)) {
 		writeError(w, http.StatusBadRequest, "human verification failed")
 		return
 	}
@@ -498,12 +522,12 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "passwords do not match")
 		return
 	}
-	hash, err := auth.HashPassword(req.Password)
-	if err != nil {
+	if err := auth.ValidatePassword(req.Password); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !s.verifyTurnstile(r.Context(), req.TurnstileToken, clientIP(r)) {
+	ip := s.clientIP(r)
+	if !s.verifyTurnstile(r.Context(), req.TurnstileToken, ip) {
 		writeError(w, http.StatusBadRequest, "human verification failed")
 		return
 	}
@@ -519,6 +543,11 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid or expired verification code")
 		return
 	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	now := time.Now()
 	user := domain.User{ID: identity.NewID("user"), Username: username, Role: domain.RoleUser, PasswordHash: hash, Email: email, AutoPurgeDays: domain.DefaultAutoPurgeDays, CreatedAt: now, LastActiveAt: now}
 	if err := s.store.CreateUser(r.Context(), user); err != nil {
@@ -531,6 +560,6 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
-	s.audit(r.Context(), user, "auth.register", "user", user.ID, "success", map[string]any{"ip": clientIP(r)})
+	s.audit(r.Context(), user, "auth.register", "user", user.ID, "success", map[string]any{"ip": ip})
 	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf_token": session.CSRFToken})
 }

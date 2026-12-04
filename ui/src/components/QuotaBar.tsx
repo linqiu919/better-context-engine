@@ -6,7 +6,7 @@ import { compact } from '../lib/format'
 export function QuotaBar({label,used,limit,tone,format}:{label:string;used:number;limit:number;tone:'blue'|'warn'|'ok'|'neutral';format?:(v:number)=>string}){
   const fmt=format||((v:number)=>compact(v))
   const pct=limit>0?Math.min(100,used/limit*100):0
-  return <div className={`quota-bar${used>=limit?' over':''}`}>
+  return <div className={`quota-bar${limit>0&&used>=limit?' over':''}`}>
     <div className="quota-bar-head"><span>{label}</span><strong>{fmt(used)} / {fmt(limit)}</strong></div>
     <div className="quota-track"><i className={`quota-fill ${tone}`} style={{width:`${pct}%`}}/></div>
   </div>

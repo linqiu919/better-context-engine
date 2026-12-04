@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
+import { Button, Loading } from '../components/ui'
 import { Check, Copy } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { AceProject, QuotaStatus, User } from '../types'
@@ -24,10 +24,8 @@ export function AccountPage({user}:{user:User}){
   const [genError,setGenError]=useState('')
   const [confirmRegen,setConfirmRegen]=useState(false)
   const [copied,copy]=useCopy()
-  const [quota,setQuota]=useState<QuotaStatus|null>(null)
-  useEffect(()=>{
-    api<QuotaStatus>('/api/v1/me/quota').then(setQuota).catch(()=>{})
-  },[])
+  const quotaRes=useResource(()=>api<QuotaStatus>('/api/v1/me/quota'),[])
+  const quota=quotaRes.data
   const generate=async()=>{
     if(busy)return
     setBusy(true);setGenError('')
@@ -71,7 +69,7 @@ export function AccountPage({user}:{user:User}){
           onCancel={()=>{setConfirmRegen(false);setGenError('')}} onConfirm={()=>void generate()}/>}
       </Panel>
       <Panel title={t('Usage & limits')}>
-        {!quota?<Loading/>
+        {!quota?quotaRes.error?<LoadError error={quotaRes.error} onRetry={quotaRes.reload}/>:<Loading/>
         :quota.unlimited?<p className="settings-intro">{t('Administrator accounts are not subject to quotas.')}</p>
         :<>
           <div className="quota-list">
@@ -102,7 +100,9 @@ function RetrievalPrefPanel({user}:{user:User}){
   // back, see the old number again. Refetch the authoritative value on
   // mount; the prop only seeds the input until this lands.
   useEffect(()=>{
-    api<{user:User}>('/api/v1/me').then(v=>{if(v.user.max_output_tokens)setValue(v.user.max_output_tokens)}).catch(()=>{})
+    let alive=true
+    api<{user:User}>('/api/v1/me').then(v=>{if(alive&&v.user.max_output_tokens)setValue(v.user.max_output_tokens)}).catch(()=>{})
+    return()=>{alive=false}
   },[])
   const save=async()=>{
     setBusy(true);setSaved(false);setError('')
@@ -147,7 +147,9 @@ function AutoPurgeSection({user}:{user:User}){
   const [error,setError]=useState('')
   // Same stale-prop problem as RetrievalPrefPanel: refetch the saved value.
   useEffect(()=>{
-    api<{user:User}>('/api/v1/me').then(v=>setDays(v.user.auto_purge_days||0)).catch(()=>{})
+    let alive=true
+    api<{user:User}>('/api/v1/me').then(v=>{if(alive)setDays(v.user.auto_purge_days||0)}).catch(()=>{})
+    return()=>{alive=false}
   },[])
   const persist=async(next:number)=>{
     setBusy(true);setError('')
@@ -178,7 +180,7 @@ function AutoPurgeSection({user}:{user:User}){
         <div className={`purge-days${days?'':' off'}`} role="radiogroup" aria-label={t('Idle for')}>
           {PURGE_DAYS.map(d=><button key={d} type="button" role="radio" aria-checked={days===d} className={days===d?'active':''} disabled={busy} onClick={()=>void choose(d)}>{t('{n} days',{n:d})}</button>)}
         </div>
-        <label className="toggle"><input type="checkbox" checked={days>0} disabled={busy} aria-label={t('Auto-clean idle projects')} onChange={e=>void choose(e.target.checked?30:0)}/><span/></label>
+        <label className="toggle"><input type="checkbox" checked={days>0} disabled={busy} aria-label={t('Auto-clean idle projects')} onChange={e=>void choose(e.target.checked?60:0)}/><span/></label>
       </div>
     </div>
     <p className="quota-note">{t('Idle = no retrieval in the window (searching alone counts as active); a cleaned project re-indexes on its next search.')}</p>

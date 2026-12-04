@@ -121,10 +121,79 @@ type Service struct {
 	tfCache map[string]*chunkStats
 
 	purgeMu sync.Mutex
+
+	// Short-TTL in-process cache for system_settings so one search does not
+	// hit the database 4-5 times for identical model configuration.
+	settingsMu    sync.Mutex
+	settingsCache map[string]string
+	settingsExp   time.Time
+
+	orphanOnce sync.Once
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+	bgWG       sync.WaitGroup
 }
 
+const settingsCacheTTL = 5 * time.Second
+
 func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service {
-	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, tfCache: map[string]*chunkStats{}}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, tfCache: map[string]*chunkStats{}, stopCtx: stopCtx, stopCancel: stopCancel}
+}
+
+// Close stops the orphan GC loop and waits for an in-flight sweep until ctx
+// expires.
+func (s *Service) Close(ctx context.Context) {
+	s.stopCancel()
+	done := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (s *Service) cachedSettings(ctx context.Context) map[string]string {
+	s.settingsMu.Lock()
+	if s.settingsCache != nil && time.Now().Before(s.settingsExp) {
+		out := s.settingsCache
+		s.settingsMu.Unlock()
+		return out
+	}
+	fallback := s.settingsCache
+	s.settingsMu.Unlock()
+	values, err := s.store.GetSettings(ctx)
+	if err != nil {
+		if fallback != nil {
+			return fallback
+		}
+		return map[string]string{}
+	}
+	s.settingsMu.Lock()
+	s.settingsCache = values
+	s.settingsExp = time.Now().Add(settingsCacheTTL)
+	s.settingsMu.Unlock()
+	return values
+}
+
+// InvalidateSettingsCache drops the cached model settings immediately after an
+// admin updates system_settings.
+func (s *Service) InvalidateSettingsCache() {
+	s.settingsMu.Lock()
+	s.settingsCache = nil
+	s.settingsExp = time.Time{}
+	s.settingsMu.Unlock()
+}
+
+// RetrievalConfigFingerprint summarizes active retrieval model settings so the
+// Redis search cache isolates results across model/reranker changes.
+func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
+	ecfg := s.embeddingConfig(ctx)
+	rcfg := s.rerankConfig(ctx)
+	return fmt.Sprintf("%s|%s|%d|%t|%s|%d", ecfg.Provider, ecfg.Model, ecfg.Dimensions, rcfg.Enabled, rcfg.Model, rcfg.TopK)
 }
 
 func BlobName(path, content string) string {
@@ -194,16 +263,13 @@ func (s *Service) UploadBlobs(ctx context.Context, inputs []FileInput) ([]string
 		err := func() error {
 			defer func() { <-ingestSem }()
 			name := names[i]
-			if err := s.store.PutBlob(ctx, domain.Blob{Name: name, Path: input.Path, Content: input.Content, CreatedAt: now}); err != nil {
-				return err
-			}
+			var chunks []domain.Chunk
+			var postings []domain.ChunkPosting
 			if !toolPathExcluded(input.Path) {
-				chunks, postings := indexPostings(input.Path, input.Content, ChunkBlob(name, input.Path, input.Content))
-				if err := s.store.PutChunks(ctx, name, chunks, postings); err != nil {
-					return err
-				}
+				chunks, postings = indexPostings(input.Path, input.Content, ChunkBlob(name, input.Path, input.Content))
 			}
-			return nil
+			// One transaction: a mid-upload failure cannot leave a chunk-less blob.
+			return s.store.PutBlobWithChunks(ctx, domain.Blob{Name: name, Path: input.Path, Content: input.Content, CreatedAt: now}, chunks, postings)
 		}()
 		if err != nil {
 			return nil, err
@@ -336,14 +402,12 @@ func (s *Service) finishEmbedding(repoID string, job domain.IndexJob, blobNames 
 	_, err := s.embedMissing(ctx, cfg, blobNames)
 	job.EmbeddingMS = time.Since(embedStart).Milliseconds()
 	s.completeJob(ctx, repoID, job, start, err)
-	if repo, rerr := s.store.RepositoryByID(ctx, repoID); rerr == nil {
-		if err != nil {
-			repo.Settle(domain.RepositoryLagging)
-		} else {
-			repo.Settle(domain.RepositoryHealthy)
-		}
-		repo.UpdatedAt = time.Now()
-		_ = s.store.UpdateRepository(ctx, repo)
+	status := domain.RepositoryHealthy
+	if err != nil {
+		status = domain.RepositoryLagging
+	}
+	// Conditional settle: a concurrent Pause is never overwritten.
+	if repo, rerr := s.store.SettleRepository(ctx, repoID, status, time.Now()); rerr == nil {
 		s.events.Publish("repository.updated", repo)
 	}
 }
@@ -469,17 +533,27 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	}
 	blobContent := make(map[string]string, len(blobs))
 	blobPath := make(map[string]string, len(blobs))
+	blobLines := make(map[string][]string, len(blobs))
 	for _, b := range blobs {
 		blobContent[b.Name] = b.Content
 		blobPath[b.Name] = b.Path
+		blobLines[b.Name] = strings.Split(b.Content, "\n")
 	}
+	// Skip chunks whose blob was concurrently deleted instead of failing the
+	// whole backfill batch for one missing blob.
+	live := pending[:0]
 	texts := make([]string, 0, len(pending))
 	for _, c := range pending {
-		content, ok := blobContent[c.BlobName]
+		lines, ok := blobLines[c.BlobName]
 		if !ok {
-			return 0, fmt.Errorf("blob %s: %w", c.BlobName, store.ErrNotFound)
+			continue
 		}
-		texts = append(texts, chunkText(content, c))
+		live = append(live, c)
+		texts = append(texts, chunkTextLines(lines, c))
+	}
+	pending = live
+	if len(pending) == 0 {
+		return 0, nil
 	}
 	// Summary enrichment rides the background path only: summaries are
 	// generated before embedding so the vector includes them, then persisted
@@ -827,11 +901,7 @@ func (s *Service) SearchRepository(ctx context.Context, repoID, query string, ma
 	start := time.Now()
 	result := s.search(ctx, query, files, maxOutput)
 	_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "repository", RepositoryID: repoID, UserID: metricUser(ctx), Name: "search_latency_ms", Value: max(0, result.DurationMS-result.InlineEmbedMS), Timestamp: time.Now()})
-	if repo, err := s.store.RepositoryByID(ctx, repoID); err == nil {
-		repo.SearchP95MS = result.DurationMS
-		repo.UpdatedAt = time.Now()
-		_ = s.store.UpdateRepository(ctx, repo)
-	}
+	_ = s.store.UpdateRepositoryLatency(ctx, repoID, result.DurationMS, time.Now())
 	s.events.Publish("latency.updated", map[string]any{"repository_id": repoID, "duration_ms": time.Since(start).Seconds() * 1000})
 	return result, nil
 }
@@ -1253,9 +1323,12 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 		defer cancel()
 		vec, err := embedQuery(qctx, cfg, query)
 		if err != nil {
-			s.embedMu.Lock()
-			s.embedDownUntil = time.Now().Add(30 * time.Second)
-			s.embedMu.Unlock()
+			// A caller cancellation says nothing about embedding backend health.
+			if ctx.Err() == nil {
+				s.embedMu.Lock()
+				s.embedDownUntil = time.Now().Add(30 * time.Second)
+				s.embedMu.Unlock()
+			}
 			ch <- queryEmbedResult{}
 			return
 		}

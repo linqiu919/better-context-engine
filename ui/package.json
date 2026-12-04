@@ -9,16 +9,15 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@geist-ui/core": "^2.3.8",
     "@geist-ui/icons": "^1.0.2",
     "force-graph": "^1.51.4",
-    "react": "^17.0.2",
-    "react-dom": "^17.0.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
     "recharts": "^2.15.4"
   },
   "devDependencies": {
-    "@types/react": "^17.0.87",
-    "@types/react-dom": "^17.0.26",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.4.1",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"

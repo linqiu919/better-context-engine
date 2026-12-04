@@ -1,4 +1,4 @@
-import { Button, Loading } from '@geist-ui/core'
+import { Button, Loading } from '../components/ui'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../api'
 import type { Analytics, AnalyticsHour } from '../types'

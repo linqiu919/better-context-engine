@@ -212,6 +212,7 @@ func (s *Service) startDecompose(ctx context.Context, query string) <-chan []str
 }
 
 func parseSubQueries(content, original string) []string {
+	content = stripThinkBlocks(content)
 	subs := []string{}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(content, "\n") {

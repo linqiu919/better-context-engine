@@ -51,20 +51,35 @@ func main() {
 	idx.ReconcileInterruptedJobs(ctx)
 	idx.StartEmbeddingBackfill()
 	idx.StartOrphanGC()
+	appCtx, appCancel := context.WithCancel(context.Background())
+	defer appCancel()
 	// Expired session rows are already invisible to reads; this loop keeps
 	// them from accumulating in the table forever.
+	sessionDone := make(chan struct{})
 	go func() {
+		defer close(sessionDone)
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()
-		for range ticker.C {
-			if err := st.DeleteExpiredSessions(ctx); err != nil {
-				logger.Warn("expired session cleanup", "error", err)
+		for {
+			select {
+			case <-ticker.C:
+				if err := st.DeleteExpiredSessions(appCtx); err != nil && appCtx.Err() == nil {
+					logger.Warn("expired session cleanup", "error", err)
+				}
+			case <-appCtx.Done():
+				return
 			}
 		}
 	}()
 	authService := auth.New(st, cfg.SessionTTL)
-	handler := httpapi.New(cfg, st, authService, idx, broker, logger)
-	server := &http.Server{Addr: cfg.Addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second}
+	srv := httpapi.New(cfg, st, authService, idx, broker, logger)
+	server := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           srv,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
 	go func() {
 		logger.Info("better context engine listening", "address", cfg.Addr)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -75,9 +90,16 @@ func main() {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM)
 	<-signals
-	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	shutdown, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	// Close long-lived SSE streams first so server.Shutdown drains promptly
+	// instead of blocking for the full timeout on open browser tabs.
+	srv.CloseStreams()
+	appCancel()
 	_ = server.Shutdown(shutdown)
+	srv.Close(shutdown)
+	idx.Close(shutdown)
+	<-sessionDone
 }
 
 func ensureUser(ctx context.Context, st store.Store, username, password string, role domain.Role) domain.User {

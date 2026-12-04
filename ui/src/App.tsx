@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { Bell, BookOpen, LogOut, Menu, Terminal } from '@geist-ui/icons'
-import { api, jsonBody, setCSRF } from './api'
+import { Button, Loading } from './components/ui'
+import { api, jsonBody, setCSRF, setUnauthorizedHandler } from './api'
 import type { Announcement, AuthConfig } from './types'
 import { BrandLogo } from './BrandLogo'
 import { Markdown } from './Markdown'
@@ -9,17 +9,19 @@ import { useI18n } from './i18n'
 import { adminNav, allNav, DOCS_URL, userNav } from './nav'
 import type { AuthState, Page } from './nav'
 import { formatDate } from './lib/format'
+import { ErrorBoundary } from './components/ErrorBoundary'
 import { NavItem } from './components/NavItem'
 import { ToolGroup } from './components/ToolGroup'
 import { useGlide } from './hooks/useGlide'
 import { LangThemeSwitch } from './components/LangThemeSwitch'
 import { DeepSeekLink, McpMark } from './components/ToolMarks'
 import { Landing } from './site/Landing'
-import { McpPage } from './site/McpPage'
-import { SkillPage } from './site/SkillPage'
-import { Login } from './auth/Login'
-import { Register } from './auth/Register'
-import { PageContent } from './pages/PageContent'
+
+const McpPage = lazy(() => import('./site/McpPage').then(m => ({ default: m.McpPage })))
+const SkillPage = lazy(() => import('./site/SkillPage').then(m => ({ default: m.SkillPage })))
+const Login = lazy(() => import('./auth/Login').then(m => ({ default: m.Login })))
+const Register = lazy(() => import('./auth/Register').then(m => ({ default: m.Register })))
+const PageContent = lazy(() => import('./pages/PageContent').then(m => ({ default: m.PageContent })))
 
 type Entry='landing'|'login'|'mcp'|'skill'|'register'
 
@@ -53,6 +55,21 @@ export default function App(){
   // dismissing it is recorded server-side until a newer one is published.
   const [announcement,setAnnouncement]=useState<Announcement|null>(null)
   useEffect(()=>{api<AuthState>('/api/v1/me').then(v=>{setCSRF(v.csrf_token);setAuth(v)}).catch(()=>setAuth(null)).finally(()=>setLoading(false))},[])
+  // Any authenticated request returning 401 drops local session state and sends
+  // the user back to #login so expired sessions never leave broken console screens.
+  useEffect(()=>{
+    setUnauthorizedHandler(()=>{
+      setCSRF('')
+      setAuth(prev=>{
+        if(!prev)return null
+        history.replaceState(null,'',location.pathname+location.search+'#login')
+        setEntry('login')
+        setPage('overview')
+        return null
+      })
+    })
+    return()=>setUnauthorizedHandler(null)
+  },[])
   useEffect(()=>{if(!auth){setAnnouncement(null);return};let alive=true;api<{announcement:Announcement|null}>('/api/v1/me/announcement').then(v=>{if(alive)setAnnouncement(v.announcement)}).catch(()=>{});return()=>{alive=false}},[auth])
   const dismissAnnouncement=()=>{if(!announcement)return;const id=announcement.id;setAnnouncement(null);api('/api/v1/me/announcement/dismiss',{method:'POST',...jsonBody({id})}).catch(()=>{})}
   // Topbar bell: reopen the latest announcement on demand — ?latest=1 skips
@@ -78,7 +95,30 @@ export default function App(){
       s.onerror=()=>{
         if(disposed)return
         setLive('reconnecting')
-        if(s.readyState===EventSource.CLOSED){s.close();retry=window.setTimeout(connect,backoff);backoff=Math.min(backoff*2,30000)}
+        if(s.readyState===EventSource.CLOSED){
+          s.close()
+          // EventSource does not expose HTTP status codes: check /api/v1/me
+          // before scheduling a retry so an expired session (401) stops
+          // reconnecting immediately instead of looping forever.
+          fetch('/api/v1/me',{credentials:'same-origin'})
+            .then(res=>{
+              if(disposed)return
+              if(res.status===401){
+                disposed=true
+                setCSRF('')
+                history.replaceState(null,'',location.pathname+location.search+'#login')
+                setEntry('login')
+                setPage('overview')
+                setAuth(null)
+                return
+              }
+              retry=window.setTimeout(connect,backoff);backoff=Math.min(backoff*2,30000)
+            })
+            .catch(()=>{
+              if(disposed)return
+              retry=window.setTimeout(connect,backoff);backoff=Math.min(backoff*2,30000)
+            })
+        }
       }
       for(const e of ['repository.updated','index.completed','index.failed','project.pending'])s.addEventListener(e,update)
       s.addEventListener('latency.updated',throttled)
@@ -97,19 +137,20 @@ export default function App(){
   const navigate=(next:Page)=>{location.hash=next;setPage(next);setMobileNav(false)}
   const logout=async()=>{await api('/api/v1/auth/logout',{method:'POST'}).catch(()=>{});setCSRF('');location.hash='';setEntry('landing');setPage('overview');setAuth(null)}
   if(loading)return <div className="center"><Loading>{t('Live index telemetry')}</Loading></div>
+  const suspenseFallback=<div className="center"><Loading/></div>
   if(!auth)return entry==='login'
-    ?<Login onLogin={signIn} onBack={()=>{location.hash='';setEntry('landing')}} onRegister={()=>{location.hash='register';setEntry('register')}} cfg={authCfg} dark={dark} toggleTheme={toggleTheme}/>
+    ?<Suspense fallback={suspenseFallback}><Login onLogin={signIn} onBack={()=>{location.hash='';setEntry('landing')}} onRegister={()=>{location.hash='register';setEntry('register')}} cfg={authCfg} dark={dark} toggleTheme={toggleTheme}/></Suspense>
     :entry==='register'
-    ?<Register onLogin={signIn} onBack={()=>{location.hash='login';setEntry('login')}} cfg={authCfg} dark={dark} toggleTheme={toggleTheme}/>
+    ?<Suspense fallback={suspenseFallback}><Register onLogin={signIn} onBack={()=>{location.hash='login';setEntry('login')}} cfg={authCfg} dark={dark} toggleTheme={toggleTheme}/></Suspense>
     :entry==='mcp'
-    ?<McpPage dark={dark} toggleTheme={toggleTheme}/>
+    ?<Suspense fallback={suspenseFallback}><McpPage dark={dark} toggleTheme={toggleTheme}/></Suspense>
     :entry==='skill'
-    ?<SkillPage dark={dark} toggleTheme={toggleTheme}/>
+    ?<Suspense fallback={suspenseFallback}><SkillPage dark={dark} toggleTheme={toggleTheme}/></Suspense>
     :<Landing onSignIn={()=>{location.hash='login';setEntry('login')}} dark={dark} toggleTheme={toggleTheme}/>
   // Signed-in users can still open '#mcp' / '#skill' (e.g. from the console
   // topbar buttons, which open a new tab): show the public page, not the console.
-  if(entry==='mcp')return <McpPage dark={dark} toggleTheme={toggleTheme}/>
-  if(entry==='skill')return <SkillPage dark={dark} toggleTheme={toggleTheme}/>
+  if(entry==='mcp')return <Suspense fallback={suspenseFallback}><McpPage dark={dark} toggleTheme={toggleTheme}/></Suspense>
+  if(entry==='skill')return <Suspense fallback={suspenseFallback}><SkillPage dark={dark} toggleTheme={toggleTheme}/></Suspense>
   // Admin pages are only reachable for admins: a non-admin arriving on one
   // (typed or restored hash) sees the overview instead.
   const shown:Page=auth.user.role!=='admin'&&adminNav.some(i=>i.page===page)?'overview':page
@@ -122,7 +163,7 @@ export default function App(){
       <div className="sidebar-nav glide" ref={navGlide.ref} {...navGlide.handlers}>
         {navGlide.layer}
         <div className="nav-section"><span>{t('Workspace')}</span>{userNav.map(item=><NavItem key={item.page} {...item} active={shown===item.page} onClick={()=>navigate(item.page)}/>)}</div>
-        {auth.user.role==='admin'&&<div className="nav-section"><span>{t('Administration')}</span>{adminNav.map(item=><NavItem key={item.page} {...item} active={page===item.page} onClick={()=>navigate(item.page)}/>)}</div>}
+        {auth.user.role==='admin'&&<div className="nav-section"><span>{t('Administration')}</span>{adminNav.map(item=><NavItem key={item.page} {...item} active={shown===item.page} onClick={()=>navigate(item.page)}/>)}</div>}
       </div>
       {/* LinuxDo 用户显示论坛原名 + 真实头像 + 等级徽章（本地用户名可能带重名后缀，如 bifang-2） */}
       <div className="sidebar-footer">
@@ -154,7 +195,7 @@ export default function App(){
           </ToolGroup>
         </div>
       </header>
-      <div className={`page-container page-${shown}`}><PageContent page={shown} auth={auth} refresh={refresh}/></div>
+      <div className={`page-container page-${shown}`}><ErrorBoundary resetKey={shown}><Suspense fallback={suspenseFallback}><PageContent page={shown} auth={auth} refresh={refresh}/></Suspense></ErrorBoundary></div>
     </main>
     {announcement&&<div className="modal-backdrop"><div className="modal-card announcement-card" role="dialog" aria-modal="true" aria-label={t('Announcement')}>
       <span className="announcement-kicker"><Bell size={13}/>{t('Announcement')}</span>

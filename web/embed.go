@@ -67,21 +67,66 @@ func loadAssets() map[string]*asset {
 	return out
 }
 
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		enc, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(enc), "gzip") {
+			continue
+		}
+		if params == "" {
+			return true
+		}
+		qZero := false
+		for _, p := range strings.Split(params, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
+			if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+				if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f <= 0 {
+					qZero = true
+				}
+			}
+		}
+		if !qZero {
+			return true
+		}
+	}
+	return false
+}
+
 func Handler() http.Handler {
 	files := loadAssets()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/batch-upload") || strings.HasPrefix(r.URL.Path, "/agents/") {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		clean := path.Clean("/" + r.URL.Path)
+		if strings.HasPrefix(clean, "/api/") || clean == "/api" ||
+			strings.HasPrefix(clean, "/batch-upload") ||
+			strings.HasPrefix(clean, "/blobs/") ||
+			strings.HasPrefix(clean, "/agents/") ||
+			strings.HasPrefix(clean, "/prompt-enhancer") ||
+			clean == "/health" {
 			http.NotFound(w, r)
 			return
 		}
-		p := strings.TrimPrefix(r.URL.Path, "/")
+		p := strings.TrimPrefix(clean, "/")
 		if p == "" {
 			p = "index.html"
 		}
 		a, ok := files[p]
-		if !ok { // SPA fallback: unknown paths render the app shell
+		if !ok {
+			// Never serve index.html for missing hashed assets — a 200 HTML
+			// response breaks script/CSS loaders and poisons caches.
+			if strings.HasPrefix(p, "assets/") {
+				http.NotFound(w, r)
+				return
+			}
 			p = "index.html"
 			a = files[p]
+		}
+		if a == nil {
+			http.NotFound(w, r)
+			return
 		}
 		h := w.Header()
 		h.Set("Content-Type", a.contentType)
@@ -94,7 +139,7 @@ func Handler() http.Handler {
 		body := a.raw
 		if a.gz != nil {
 			h.Set("Vary", "Accept-Encoding")
-			if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			if acceptsGzip(r.Header.Get("Accept-Encoding")) {
 				h.Set("Content-Encoding", "gzip")
 				body = a.gz
 			}
@@ -103,6 +148,6 @@ func Handler() http.Handler {
 		if r.Method == http.MethodHead {
 			return
 		}
-		w.Write(body)
+		_, _ = w.Write(body)
 	})
 }
