@@ -14,6 +14,7 @@
 # internal notes (kept local, not published)
 .aidoc/
 docs/
+/AGENTS.md
 
 # build outputs
 bin/
