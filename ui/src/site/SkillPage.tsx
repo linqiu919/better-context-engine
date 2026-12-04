@@ -10,6 +10,7 @@ import { DeepSeekLink } from '../components/ToolMarks'
 import { TextSwap } from '../components/TextSwap'
 import { useGlide } from '../hooks/useGlide'
 import { PublicNav, SiteFooter } from './PublicChrome'
+import { siteBaseUrl } from './mcpConfig'
 import skillMd from '../../../skills/bce/SKILL.md?raw'
 
 // Public Skill page ('#skill'): the Agent Skills (SKILL.md) way of using BCE
@@ -17,7 +18,7 @@ import skillMd from '../../../skills/bce/SKILL.md?raw'
 // `bce-tool --search`. Sibling of McpPage: same glass nav, paper tokens and
 // section rhythm. The SKILL.md shown here is the repo's skills/bce/SKILL.md
 // imported verbatim, so the page can never drift from the file users install.
-const envSnippet=`export BCE_BASE_URL="https://bce.wxnext.top"
+const envSnippet=()=>`export BCE_BASE_URL="${siteBaseUrl()}"
 export BCE_TOKEN="bce_..."`
 const searchSnippet=`npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TOKEN" --search "where is login rate limiting handled"`
 const skillPaths:[string,string,string][]=[
@@ -38,7 +39,7 @@ mkdir -p ${path.slice(0,path.lastIndexOf('/'))} && cat > ${path} <<'BCE_SKILL_EO
 ${skillMd.trimEnd()}
 BCE_SKILL_EOF
 
-2. Make sure BCE_BASE_URL and BCE_TOKEN are exported in my shell profile (~/.zshrc, ~/.bashrc or the PowerShell profile). BCE_BASE_URL is https://bce.wxnext.top. If BCE_TOKEN is not set, ask me for it — never guess or invent a token.
+2. Make sure BCE_BASE_URL and BCE_TOKEN are exported in my shell profile (~/.zshrc, ~/.bashrc or the PowerShell profile). BCE_BASE_URL is ${siteBaseUrl()}. If BCE_TOKEN is not set, ask me for it — never guess or invent a token.
 
 3. Verify the skill works:
 
@@ -124,7 +125,7 @@ export function SkillPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}
         </div>
         <div className="term-panel">
           <div className="win-chrome"><i/><i/><i/><span>~/.zshrc</span></div>
-          <pre><code><span className="term-prompt">{envSnippet}</span></code></pre>
+          <pre><code><span className="term-prompt">{envSnippet()}</span></code></pre>
         </div>
         <div className="term-panel">
           <div className="win-chrome"><i/><i/><i/><span>terminal</span></div>

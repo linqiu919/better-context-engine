@@ -165,7 +165,7 @@ type ChunkEmbedding struct {
 // keeps workspace correctness decoupled from index freshness.
 type Snapshot struct {
 	ID           string    `json:"id"`
-	RepositoryID string `json:"repository_id,omitempty"`
+	RepositoryID string    `json:"repository_id,omitempty"`
 	ParentID     string    `json:"parent_id,omitempty"`
 	BlobNames    []string  `json:"blob_names,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -441,7 +441,10 @@ type RetrievalSettings struct {
 	// the accounts' separate rate limits. The legacy shared model_api_key
 	// (env MODEL_API_KEY / stored setting) remains a code-level fallback but
 	// is no longer exposed or editable through the API.
-	EmbeddingAPIKey string    `json:"embedding_api_key"`
-	EnhancerAPIKey  string    `json:"enhancer_api_key"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	EmbeddingAPIKey       string    `json:"embedding_api_key"`
+	EnhancerAPIKey        string    `json:"enhancer_api_key"`
+	EmbeddingAPIKeyMasked string    `json:"embedding_api_key_masked,omitempty"`
+	RerankerAPIKeyMasked  string    `json:"reranker_api_key_masked,omitempty"`
+	EnhancerAPIKeyMasked  string    `json:"enhancer_api_key_masked,omitempty"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }

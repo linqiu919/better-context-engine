@@ -13,6 +13,7 @@ import { useLeaving } from '../hooks/useLeaving'
 import { useFitRows } from '../hooks/useFitRows'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
+import { ErrorBoundary } from '../components/ErrorBoundary'
 import { indexState } from '../lib/indexState'
 import { bytes, compact, formatDate, projectLabel } from '../lib/format'
 
@@ -117,7 +118,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
       {projects.length>0&&filtered.length===0&&<Empty title={t('No projects match.')} text={t('Try a different keyword.')}/>}
     </div>
     <Pagination total={total} page={page} onChange={setPage} size={size}/>
-    {graphProject&&<Suspense fallback={null}><ProjectGraphModal project={graphProject.name} branch={graphProject.branch} onClose={()=>setGraphProject(null)}/></Suspense>}
+    {graphProject&&<ErrorBoundary resetKey={rowKey(graphProject)} fallback={(err,reset)=><div className="modal-backdrop" onClick={()=>setGraphProject(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><h3>{t('Relation graph')}</h3><p className="form-error">{t('Failed to build the graph.')} {err.message}</p><div className="modal-actions"><Button auto scale={.8} onClick={()=>setGraphProject(null)}>{t('Close')}</Button><Button auto scale={.8} type="secondary" onClick={reset}>{t('Retry')}</Button></div></div></div>}><Suspense fallback={null}><ProjectGraphModal project={graphProject.name} branch={graphProject.branch} onClose={()=>setGraphProject(null)}/></Suspense></ErrorBoundary>}
     {pendingDelete&&<ConfirmModal
       title={t('Delete project')} target={projectLabel(pendingDelete.name,pendingDelete.branch)}
       text={t('All of its index data (snapshots, fragments, vectors) will be permanently erased and cannot be recovered; retrieval stops working until your client re-uploads the workspace on its next search.')}

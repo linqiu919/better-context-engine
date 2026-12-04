@@ -43,25 +43,30 @@ func TestRetrievalSettingsRerankerPatch(t *testing.T) {
 		return out
 	}
 	out := patch(`{"reranker_url":"https://rank.example/v1","reranker_api_key":"rank-key"}`, 200)
-	if out["reranker_url"] != "https://rank.example/v1" || out["reranker_api_key"] != "rank-key" || out["reranker_enabled"] != true {
+	if out["reranker_url"] != "https://rank.example/v1" || out["reranker_api_key"] != "" || out["reranker_api_key_masked"] == "" || out["reranker_enabled"] != true {
 		t.Fatalf("independent connection or enabled flag was lost")
 	}
 	out = patch(`{"embedding_model":"another-model"}`, 200)
-	if out["reranker_url"] != "https://rank.example/v1" || out["reranker_api_key"] != "rank-key" || out["reranker_enabled"] != true {
+	if out["reranker_url"] != "https://rank.example/v1" || out["reranker_api_key"] != "" || out["reranker_api_key_masked"] == "" || out["reranker_enabled"] != true {
 		t.Fatal("omitted reranker values must be preserved")
+	}
+	values, err := s.store.GetSettings(context.Background())
+	if err != nil || values["reranker_api_key"] != "rank-key" {
+		t.Fatal("omitted reranker values must remain stored")
 	}
 	patch(`{"reranker_enabled":false}`, 200)
 	out = patch(`{"reranker_top_k":12}`, 200)
-	if out["reranker_enabled"] != false || out["reranker_api_key"] != "rank-key" {
+	if out["reranker_enabled"] != false || out["reranker_api_key_masked"] == "" {
 		t.Fatal("disabling reranking must retain its connection")
 	}
 	out = patch(`{"reranker_url":"","reranker_api_key":""}`, 200)
-	if out["reranker_url"] != "" || out["reranker_api_key"] != "" {
+	masked, _ := out["reranker_api_key_masked"].(string)
+	if out["reranker_url"] != "" || out["reranker_api_key"] != "" || masked != "" {
 		t.Fatal("explicit empty values must clear the independent connection")
 	}
 	patch(`{"reranker_api_key":"orphan-key"}`, 400)
 	patch(`{"reranker_url":"not-a-url"}`, 400)
-	values, err := s.store.GetSettings(context.Background())
+	values, err = s.store.GetSettings(context.Background())
 	if err != nil || values["reranker_api_key"] != "" || values["reranker_url"] != "" {
 		t.Fatal("invalid settings must not be persisted")
 	}
@@ -142,6 +147,7 @@ func TestSearchCacheSeparatesRerankerConfigurations(t *testing.T) {
 		if err := s.store.SetSettings(ctx, setting); err != nil {
 			t.Fatal(err)
 		}
+		s.indexer.InvalidateSettingsCache()
 		current := key()
 		if current == previous || strings.Contains(current, "rank-key") {
 			t.Fatal("changed reranker configuration must isolate cached and in-flight searches without exposing keys")
@@ -166,12 +172,12 @@ func TestSearchCacheKeyCompatibility(t *testing.T) {
 		{
 			name: "fingerprint caller",
 			key:  searchCacheKey("checkpoint", "handler", 1000, "fingerprint"),
-			want: "better-context-engine:scache:64a9c627a63739d451f7b0020293a74cbd7a84a78683f3ecc8f07cb829476ab4",
+			want: "better-context-engine:scache:63f4b178d32781355d8d576904d5aaa0ddf54a2d57dc8cf1f6d27704fc824296",
 		},
 		{
 			name: "explicit empty fingerprint",
 			key:  searchCacheKey("checkpoint", "handler", 1000, ""),
-			want: "better-context-engine:scache:9351100663388b34953e8ddd80599a0179cf0396f450165fbd0f60f18c309503",
+			want: "better-context-engine:scache:f92202b15bad2a35e4bac9bdeff753f2087de76e1661554ba7b2140c3b095abc",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

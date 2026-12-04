@@ -10,9 +10,9 @@ services:
       BCE_DATABASE_URL: postgres://bce:bce@postgres:5432/bce?sslmode=disable
       BOOTSTRAP_ADMIN_USERNAME: ${BOOTSTRAP_ADMIN_USERNAME:-admin}
       BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?set BOOTSTRAP_ADMIN_PASSWORD in .env}
-      ACE_TOKEN: ${ACE_TOKEN:?set ACE_TOKEN in .env}
       BCE_ENCRYPTION_KEY: ${BCE_ENCRYPTION_KEY:?set BCE_ENCRYPTION_KEY in .env}
-      COOKIE_SECURE: "false"
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      BCE_TRUSTED_PROXIES: ${BCE_TRUSTED_PROXIES:-127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,cloudflare}
       DEMO_DATA: ${DEMO_DATA:-false}
       # 模型默认指向硅基流动（Qwen3-Embedding-8B / Qwen3-Reranker-8B /
       # Qwen3.5-9B），仅需共享 Key；留空则退化为纯词法检索。

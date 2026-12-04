@@ -85,6 +85,7 @@ type SearchStages struct {
 	Reranked       bool // the first round produced scores
 	Broad          bool
 	BroadMS        int // whole broad stage: decompose wait plus the second rerank
+	LoadMS         int // blob loading plus candidate collection (chunk reads, line splitting)
 }
 
 // ModelDefaults carries environment-level model configuration; admin settings
@@ -119,10 +120,88 @@ type Service struct {
 
 	tfMu    sync.Mutex
 	tfCache map[string]*chunkStats
+
+	purgeMu sync.Mutex
+
+	// Short-TTL in-process cache for system_settings so one search does not
+	// hit the database 4-5 times for identical model configuration.
+	settingsMu      sync.Mutex
+	settingsCache   map[string]string
+	settingsExp     time.Time
+	settingsVersion uint64
+
+	orphanOnce sync.Once
+	stopCtx    context.Context
+	stopCancel context.CancelFunc
+	bgWG       sync.WaitGroup
 }
 
+const settingsCacheTTL = 5 * time.Second
+
 func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service {
-	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, tfCache: map[string]*chunkStats{}}
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, tfCache: map[string]*chunkStats{}, stopCtx: stopCtx, stopCancel: stopCancel}
+}
+
+// Close stops the orphan GC loop and waits for an in-flight sweep until ctx
+// expires.
+func (s *Service) Close(ctx context.Context) {
+	s.stopCancel()
+	done := make(chan struct{})
+	go func() {
+		s.bgWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (s *Service) cachedSettings(ctx context.Context) map[string]string {
+	s.settingsMu.Lock()
+	if s.settingsCache != nil && time.Now().Before(s.settingsExp) {
+		out := s.settingsCache
+		s.settingsMu.Unlock()
+		return out
+	}
+	fallback := s.settingsCache
+	version := s.settingsVersion
+	s.settingsMu.Unlock()
+	values, err := s.store.GetSettings(ctx)
+	if err != nil {
+		if fallback != nil {
+			return fallback
+		}
+		return map[string]string{}
+	}
+	s.settingsMu.Lock()
+	// A read that started before an administrative update must not repopulate
+	// the cache with its stale snapshot after InvalidateSettingsCache ran.
+	if s.settingsVersion == version {
+		s.settingsCache = values
+		s.settingsExp = time.Now().Add(settingsCacheTTL)
+	}
+	s.settingsMu.Unlock()
+	return values
+}
+
+// InvalidateSettingsCache drops the cached model settings immediately after an
+// admin updates system_settings.
+func (s *Service) InvalidateSettingsCache() {
+	s.settingsMu.Lock()
+	s.settingsVersion++
+	s.settingsCache = nil
+	s.settingsExp = time.Time{}
+	s.settingsMu.Unlock()
+}
+
+// RetrievalConfigFingerprint summarizes active retrieval model settings so the
+// Redis search cache isolates results across model/reranker changes.
+func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
+	ecfg := s.embeddingConfig(ctx)
+	rcfg := s.rerankConfig(ctx)
+	return fmt.Sprintf("%s|%s|%d|%s", ecfg.Provider, ecfg.Model, ecfg.Dimensions, rcfg.fingerprint())
 }
 
 func BlobName(path, content string) string {
@@ -192,16 +271,13 @@ func (s *Service) UploadBlobs(ctx context.Context, inputs []FileInput) ([]string
 		err := func() error {
 			defer func() { <-ingestSem }()
 			name := names[i]
-			if err := s.store.PutBlob(ctx, domain.Blob{Name: name, Path: input.Path, Content: input.Content, CreatedAt: now}); err != nil {
-				return err
-			}
+			var chunks []domain.Chunk
+			var postings []domain.ChunkPosting
 			if !toolPathExcluded(input.Path) {
-				chunks, postings := indexPostings(input.Path, input.Content, ChunkBlob(name, input.Path, input.Content))
-				if err := s.store.PutChunks(ctx, name, chunks, postings); err != nil {
-					return err
-				}
+				chunks, postings = indexPostings(input.Path, input.Content, ChunkBlob(name, input.Path, input.Content))
 			}
-			return nil
+			// One transaction: a mid-upload failure cannot leave a chunk-less blob.
+			return s.store.PutBlobWithChunks(ctx, domain.Blob{Name: name, Path: input.Path, Content: input.Content, CreatedAt: now}, chunks, postings)
 		}()
 		if err != nil {
 			return nil, err
@@ -334,14 +410,12 @@ func (s *Service) finishEmbedding(repoID string, job domain.IndexJob, blobNames 
 	_, err := s.embedMissing(ctx, cfg, blobNames)
 	job.EmbeddingMS = time.Since(embedStart).Milliseconds()
 	s.completeJob(ctx, repoID, job, start, err)
-	if repo, rerr := s.store.RepositoryByID(ctx, repoID); rerr == nil {
-		if err != nil {
-			repo.Settle(domain.RepositoryLagging)
-		} else {
-			repo.Settle(domain.RepositoryHealthy)
-		}
-		repo.UpdatedAt = time.Now()
-		_ = s.store.UpdateRepository(ctx, repo)
+	status := domain.RepositoryHealthy
+	if err != nil {
+		status = domain.RepositoryLagging
+	}
+	// Conditional settle: a concurrent Pause is never overwritten.
+	if repo, rerr := s.store.SettleRepository(ctx, repoID, status, time.Now()); rerr == nil {
 		s.events.Publish("repository.updated", repo)
 	}
 }
@@ -468,17 +542,27 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	}
 	blobContent := make(map[string]string, len(blobs))
 	blobPath := make(map[string]string, len(blobs))
+	blobLines := make(map[string][]string, len(blobs))
 	for _, b := range blobs {
 		blobContent[b.Name] = b.Content
 		blobPath[b.Name] = b.Path
+		blobLines[b.Name] = strings.Split(b.Content, "\n")
 	}
+	// Skip chunks whose blob was concurrently deleted instead of failing the
+	// whole backfill batch for one missing blob.
+	live := pending[:0]
 	texts := make([]string, 0, len(pending))
 	for _, c := range pending {
-		content, ok := blobContent[c.BlobName]
+		lines, ok := blobLines[c.BlobName]
 		if !ok {
-			return 0, fmt.Errorf("blob %s: %w", c.BlobName, store.ErrNotFound)
+			continue
 		}
-		texts = append(texts, chunkText(content, c))
+		live = append(live, c)
+		texts = append(texts, chunkTextLines(lines, c))
+	}
+	pending = live
+	if len(pending) == 0 {
+		return 0, nil
 	}
 	// Summary enrichment rides the background path only: summaries are
 	// generated before embedding so the vector includes them, then persisted
@@ -712,17 +796,19 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	begin := time.Now()
 	requested := len(names)
 	missing := -1
-	var embedCh <-chan queryEmbedResult
+	// The query embedding (a network round trip) and the term expansion (an
+	// LLM round trip, ~2s) need only the query, so both start before the
+	// prefilter probe and blob loading on every workspace and overlap them
+	// instead of queueing behind them.
+	embedCh := s.startQueryEmbed(ctx, query)
 	var expandCh <-chan queryExpansion
+	if needsTermExpansion(query) {
+		expandCh = s.startTermExpand(ctx, query)
+	}
 	if counts, heavy := s.shouldPrefilter(ctx, names); heavy {
-		// Term expansion is an LLM round trip (~2s) that needs only the
-		// query, so on a heavy workspace it starts before the prefilter and
-		// overlaps it instead of queueing behind it.
-		if needsTermExpansion(query) {
-			expandCh = s.startTermExpand(ctx, query)
-		}
-		if subset, found, ch := s.prefilterBlobNames(ctx, query, names, counts); ch != nil {
-			embedCh = ch
+		subset, found, ch := s.prefilterBlobNames(ctx, query, names, counts, embedCh)
+		embedCh = ch // nil on the prefilter's error path: the pipeline re-embeds
+		if ch != nil {
 			missing = requested - found
 			if len(subset) > 0 {
 				names = subset
@@ -737,6 +823,7 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	if err != nil {
 		return SearchResponse{}, err
 	}
+	blobLoadMS := int(time.Since(prefiltered).Milliseconds())
 	byName := make(map[string]domain.Blob, len(blobs))
 	for _, b := range blobs {
 		byName[b.Name] = b
@@ -750,6 +837,7 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 		files = append(files, domain.RepositoryFile{BlobName: blob.Name, Path: blob.Path, Content: blob.Content})
 	}
 	result := s.searchWith(ctx, query, files, maxOutput, embedCh, expandCh)
+	result.Stages.LoadMS += blobLoadMS
 	// DurationMS covers this whole call, not just the pipeline: on a heavy
 	// workspace the prefilter and blob loading ran before it and used to be
 	// invisible to the latency metric — a 30k-file project answering in 10s
@@ -772,18 +860,28 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	// The sample is retrieval time minus one thing: inline embedding of vectors a
 	// fresh upload hasn't backfilled yet is one-off indexing debt, and
 	// counting it made every "first search after upload" a fake P99 outlier.
-	_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "ace", UserID: metricUser(ctx), Name: "search_latency_ms", Value: max(0, result.DurationMS-result.InlineEmbedMS), Timestamp: time.Now()})
 	// Companion samples for the admin analytics page: a 0/1 per search feeds
 	// the hourly degraded-rate curve, and the inline-embedding debt (recorded
-	// only when paid) feeds the first-query cost curve.
+	// only when paid) feeds the first-query cost curve. The inserts are
+	// bookkeeping, so they run off the response path.
 	degradedVal := 0.0
 	if result.Degraded {
 		degradedVal = 1
 	}
-	_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "ace", Name: "search_degraded", Value: degradedVal, Timestamp: time.Now()})
-	if result.InlineEmbedMS > 0 {
-		_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "ace", Name: "inline_embed_ms", Value: result.InlineEmbedMS, Timestamp: time.Now()})
+	now := time.Now()
+	points := []domain.MetricPoint{
+		{Scope: "ace", UserID: metricUser(ctx), Name: "search_latency_ms", Value: max(0, result.DurationMS-result.InlineEmbedMS), Timestamp: now},
+		{Scope: "ace", Name: "search_degraded", Value: degradedVal, Timestamp: now},
 	}
+	if result.InlineEmbedMS > 0 {
+		points = append(points, domain.MetricPoint{Scope: "ace", Name: "inline_embed_ms", Value: result.InlineEmbedMS, Timestamp: now})
+	}
+	mctx := context.WithoutCancel(ctx)
+	go func() {
+		for _, pt := range points {
+			_ = s.store.RecordMetric(mctx, pt)
+		}
+	}()
 	s.events.Publish("latency.updated", map[string]any{"duration_ms": result.DurationMS})
 	return result, nil
 }
@@ -812,11 +910,7 @@ func (s *Service) SearchRepository(ctx context.Context, repoID, query string, ma
 	start := time.Now()
 	result := s.search(ctx, query, files, maxOutput)
 	_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "repository", RepositoryID: repoID, UserID: metricUser(ctx), Name: "search_latency_ms", Value: max(0, result.DurationMS-result.InlineEmbedMS), Timestamp: time.Now()})
-	if repo, err := s.store.RepositoryByID(ctx, repoID); err == nil {
-		repo.SearchP95MS = result.DurationMS
-		repo.UpdatedAt = time.Now()
-		_ = s.store.UpdateRepository(ctx, repo)
-	}
+	_ = s.store.UpdateRepositoryLatency(ctx, repoID, result.DurationMS, time.Now())
 	s.events.Publish("latency.updated", map[string]any{"repository_id": repoID, "duration_ms": time.Since(start).Seconds() * 1000})
 	return result, nil
 }
@@ -902,7 +996,9 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	if expandCh == nil && needsTermExpansion(query) {
 		expandCh = s.startTermExpand(ctx, query)
 	}
+	collectStart := time.Now()
 	candidates := s.collectCandidates(ctx, files)
+	collectMS := int(time.Since(collectStart).Milliseconds())
 	// Three retrieval paths fused with reciprocal rank fusion: BM25 over
 	// code-aware tokens, path/symbol structure, and dense vectors. BM25 and
 	// the vector scoring are each a database round trip over the whole
@@ -923,7 +1019,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// queryEmbedWait the pipeline continues without the semantic path (the
 	// in-flight embed still lands in the buffered channel and is discarded;
 	// its own TTL and cooldown are untouched).
-	var stages SearchStages
+	stages := SearchStages{LoadMS: collectMS}
 	var embedRes queryEmbedResult
 	waitStart := time.Now()
 	select {
@@ -1236,9 +1332,12 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 		defer cancel()
 		vec, err := embedQuery(qctx, cfg, query)
 		if err != nil {
-			s.embedMu.Lock()
-			s.embedDownUntil = time.Now().Add(30 * time.Second)
-			s.embedMu.Unlock()
+			// A caller cancellation says nothing about embedding backend health.
+			if ctx.Err() == nil {
+				s.embedMu.Lock()
+				s.embedDownUntil = time.Now().Add(30 * time.Second)
+				s.embedMu.Unlock()
+			}
 			ch <- queryEmbedResult{}
 			return
 		}

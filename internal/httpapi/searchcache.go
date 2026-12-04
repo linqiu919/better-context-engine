@@ -16,9 +16,8 @@ import (
 // entire workspace content: the same (checkpoint, query, output cap) triple
 // deterministically describes the same retrieval. Any file change produces a
 // different checkpoint ID, so stale entries become unreachable instead of
-// needing invalidation. The resolved reranker fingerprint also isolates
-// connection/model changes, including single-flight requests already running.
-// The TTL bounds staleness against other retrieval-settings changes.
+// needing invalidation. The TTL only bounds staleness against things outside
+// the key — model or retrieval-settings changes in the admin console.
 //
 // Redis-only by design: a cache is an optional accelerator, so there is no
 // in-process fallback; without Redis every search just runs the pipeline.
@@ -35,11 +34,10 @@ type searchCacheEntry struct {
 // The same key also isolates the single-flight group used by aceSearch.
 const searchCacheRevision = "broad-shape-v2"
 
-// Omitting the fingerprint preserves the key format used by legacy callers.
-func searchCacheKey(checkpointID, query string, maxOutput int, rerankerFingerprint ...string) string {
+func searchCacheKey(checkpointID, query string, maxOutput int, configFP ...string) string {
 	raw := fmt.Sprintf("%s|%s|%d|%s", searchCacheRevision, checkpointID, maxOutput, query)
-	if len(rerankerFingerprint) > 0 {
-		raw += "|" + rerankerFingerprint[0]
+	if len(configFP) > 0 {
+		raw = fmt.Sprintf("%s|%s|%s|%d|%s", searchCacheRevision, configFP[0], checkpointID, maxOutput, query)
 	}
 	h := sha256.Sum256([]byte(raw))
 	return redisKeyPrefix + "scache:" + hex.EncodeToString(h[:])
@@ -54,7 +52,7 @@ func (s *Server) searchCacheGet(ctx context.Context, key string) (searchCacheEnt
 	raw, err := s.redis.Get(rctx, key).Result()
 	if err != nil {
 		if err != redis.Nil {
-			s.noteRedisError("search-cache", err)
+			s.noteRedisError(ctx, "search-cache", err)
 		}
 		return searchCacheEntry{}, false
 	}
@@ -76,6 +74,6 @@ func (s *Server) searchCachePut(ctx context.Context, key string, entry searchCac
 	rctx, cancel := redisCtx(ctx)
 	defer cancel()
 	if err := s.redis.Set(rctx, key, raw, searchCacheTTL).Err(); err != nil {
-		s.noteRedisError("search-cache", err)
+		s.noteRedisError(ctx, "search-cache", err)
 	}
 }

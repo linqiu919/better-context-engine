@@ -41,8 +41,20 @@ func clipName(v string) string {
 }
 
 // isAutoName reports whether a project name was minted server-side from a
-// checkpoint ID (client reported nothing).
-func isAutoName(name string) bool { return strings.HasPrefix(name, "project-") }
+// checkpoint ID ("project-" + 8 lowercase hex chars) so real repositories
+// named e.g. "project-api" or "project-web" are never mistaken for auto names.
+func isAutoName(name string) bool {
+	if len(name) != len("project-")+8 || !strings.HasPrefix(name, "project-") {
+		return false
+	}
+	for i := len("project-"); i < len(name); i++ {
+		c := name[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
 
 // ArchiveACEProject records (user, name, branch) -> checkpoint so the console
 // can list every project an ACE client has indexed. The reported name and
@@ -73,6 +85,15 @@ func (s *Service) ArchiveACEProject(ctx context.Context, userID, snapshotID stri
 	name, branch, worktree := clipName(ws.Name), "", ws.Git && ws.Worktree
 	if ws.Git {
 		branch = clipName(ws.Branch)
+	}
+	// Fast path: when a named client searches the exact snapshot already
+	// archived under (name, branch, worktree) with no blob changes, skip the
+	// N+1 snapshot overlap scan and just refresh updated_at.
+	if name != "" && added+deleted == 0 {
+		if ref, err := s.ACEProjectRef(ctx, userID, name, branch); err == nil && ref.SnapshotID == snapshotID && ref.Worktree == worktree {
+			_ = s.store.SaveACEProject(ctx, userID, ref)
+			return
+		}
 	}
 	// Checkpoint IDs change with every edit, so a missing reported name must
 	// not mint a fresh "project-<hash>" row per upload: adopt the row of the
@@ -226,14 +247,39 @@ func (s *Service) ACEProjectRef(ctx context.Context, userID, name, branch string
 	return domain.ACEProjectRef{}, store.ErrNotFound
 }
 
-// PurgeACEProject physically deletes a user's archived project row (name,
-// branch) and every piece of index data nothing else references (snapshots,
-// blobs, chunks, postings, embeddings — see store.PurgeACEProject for the
-// exact scope). Console-initiated; the client's cached checkpoint then
-// resolves to 410 on the next search, which makes it re-upload the workspace
-// in full.
-func (s *Service) PurgeACEProject(ctx context.Context, userID, name, branch string) error {
-	return s.store.PurgeACEProject(ctx, userID, name, branch)
+// DetachACEProject and PurgeACESnapshot together physically delete a user's
+// archived project row (name, branch) and every piece of index data nothing
+// else references (snapshots, blobs, chunks, postings, embeddings — see the
+// store methods of the same names for the exact scope). The client's cached
+// checkpoint then resolves to 410 on the next search, which makes it
+// re-upload the workspace in full.
+//
+// DetachACEProject removes only the project row (milliseconds): the project
+// leaves the console list and the user's storage total at once. Pass the
+// returned snapshot ID to PurgeACESnapshot to free the index data.
+func (s *Service) DetachACEProject(ctx context.Context, userID, name, branch string) (string, error) {
+	return s.store.DetachACEProject(ctx, userID, name, branch)
+}
+
+const purgeSnapshotTimeout = 10 * time.Minute
+
+// PurgeACESnapshot deletes a detached project's snapshots and unreferenced
+// blobs — the cascade that takes seconds on large workspaces. Purges run one
+// at a time so a burst of deletions never stacks cascade deletes on the
+// host's IO while searches are running; a default timeout keeps a stalled DB
+// statement from holding purgeMu indefinitely.
+func (s *Service) PurgeACESnapshot(ctx context.Context, userID, snapID string) error {
+	if snapID == "" {
+		return nil
+	}
+	s.purgeMu.Lock()
+	defer s.purgeMu.Unlock()
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, purgeSnapshotTimeout)
+		defer cancel()
+	}
+	return s.store.PurgeACESnapshot(ctx, userID, snapID)
 }
 
 // ListACEProjects returns the caller's archived ACE projects with embedding

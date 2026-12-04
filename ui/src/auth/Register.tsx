@@ -31,7 +31,7 @@ export function Register({onLogin,onBack,cfg,dark,toggleTheme}:{onLogin:(a:AuthS
   // form consume one, so request a fresh token after each server call.
   const consumeToken=()=>{setTsToken('');setTsReset(v=>v+1)}
   const sendCode=async()=>{
-    if(sending||busy)return
+    if(sending||busy||countdown>0||!email||(!!cfg?.turnstile_site_key&&!tsToken))return
     setSending(true);setError('');setNotice('')
     try{await api('/api/v1/auth/register/send-code',{method:'POST',...jsonBody({email,turnstile_token:tsToken})});setNotice('Code sent');setCountdown(60)}
     catch(e){setError((e as Error).message)}
@@ -39,7 +39,7 @@ export function Register({onLogin,onBack,cfg,dark,toggleTheme}:{onLogin:(a:AuthS
   }
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(busy||sending)return
+    if(busy||sending||(!!cfg?.turnstile_site_key&&!tsToken))return
     if(password!==confirm){setError('Passwords do not match');return}
     // Success unmounts this screen, so busy is only cleared on failure.
     setBusy(true);setError('');setNotice('')
@@ -63,7 +63,7 @@ export function Register({onLogin,onBack,cfg,dark,toggleTheme}:{onLogin:(a:AuthS
     </div>
     <Input.Password crossOrigin="" width="100%" autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)}>{t('Password')}</Input.Password>
     <Input.Password crossOrigin="" width="100%" autoComplete="new-password" value={confirm} onChange={e=>setConfirm(e.target.value)}>{t('Confirm password')}</Input.Password>
-    {cfg?.turnstile_site_key&&<Turnstile siteKey={cfg.turnstile_site_key} dark={dark} onToken={setTsToken} resetSignal={tsReset}/>}
+    {cfg?.turnstile_site_key&&<Turnstile siteKey={cfg.turnstile_site_key} dark={dark} onToken={tok=>{setTsToken(tok);if(tok&&error==='Human verification failed to load, please refresh and retry')setError('')}} onLoadError={()=>setError('Human verification failed to load, please refresh and retry')} resetSignal={tsReset}/>}
     {error&&<p className="form-error" role="alert">{t(error)}</p>}
     {notice&&!error&&<p className="form-notice" role="status">{t(notice)}</p>}
     <Button htmlType="submit" type="secondary" className="brand-btn" width="100%" loading={busy} disabled={!!cfg?.turnstile_site_key&&!tsToken}>{t('Create account')}</Button>

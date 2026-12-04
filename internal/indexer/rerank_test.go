@@ -126,6 +126,7 @@ func TestRerankConnectionChangeBypassesCooldown(t *testing.T) {
 	if err := st.SetSettings(ctx, map[string]string{"reranker_api_key": "working-key"}); err != nil {
 		t.Fatal(err)
 	}
+	s.InvalidateSettingsCache()
 	if !run() || calls.Load() != 2 {
 		t.Fatal("a new credential must be tried immediately instead of inheriting cooldown")
 	}
@@ -204,6 +205,7 @@ func TestOldRerankFailureDoesNotCoolNewConnection(t *testing.T) {
 		close(release)
 		t.Fatal(err)
 	}
+	s.InvalidateSettingsCache()
 	ok := run()
 	close(release)
 	if oldOK := <-done; oldOK || !ok || !run() || healthyCalls.Load() != 2 {
@@ -257,10 +259,12 @@ func TestOldRerankRequestDoesNotClearNewConnectionCooldown(t *testing.T) {
 		close(st.release)
 		t.Fatal(err)
 	}
+	s.InvalidateSettingsCache()
 	newOK := run()
 	close(st.release)
 	oldOK := <-done
-	if newOK || !oldOK || run() || failingCalls.Load() != 1 {
-		t.Fatal("an old request cleared the new configuration's cooldown")
+	laterOK := run()
+	if newOK || !oldOK || laterOK || failingCalls.Load() != 1 {
+		t.Fatalf("newOK=%v oldOK=%v laterOK=%v failingCalls=%d: an old request cleared the new configuration's cooldown", newOK, oldOK, laterOK, failingCalls.Load())
 	}
 }

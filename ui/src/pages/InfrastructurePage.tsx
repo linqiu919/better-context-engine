@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
-import { CheckInCircle, Eye, EyeOff, X, XCircle } from '@geist-ui/icons'
+import { CheckInCircle, X, XCircle } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { ModelTestResult, RetrievalSettings, SystemSettings } from '../types'
 import { useI18n } from '../i18n'
@@ -17,13 +17,30 @@ export function InfrastructurePage(){
   const [busy,setBusy]=useState(false)
   const [saved,setSaved]=useState(false)
   const [error,setError]=useState('')
+  // Track explicit API-key edits separately: the server never sends plaintext
+  // keys back, so untouched key fields are omitted from PATCH to preserve the
+  // stored credentials while an explicit edit or clear sends the new value.
+  const [embedKeyDirty,setEmbedKeyDirty]=useState(false)
+  const [rerankerKeyDirty,setRerankerKeyDirty]=useState(false)
+  const [enhancerKeyDirty,setEnhancerKeyDirty]=useState(false)
   // An edit makes the last save outcome stale: drop the "saved" / error line.
   const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);setSaved(false);setError('')}
   const save=async()=>{
     if(!settings)return
     setBusy(true);setSaved(false);setError('')
     try{
-      setSettings(await api<RetrievalSettings>('/api/v1/admin/settings/retrieval',{method:'PATCH',...jsonBody(settings)}))
+      const payload:Record<string,unknown>={...settings}
+      delete payload.embedding_api_key
+      delete payload.reranker_api_key
+      delete payload.enhancer_api_key
+      delete payload.embedding_api_key_masked
+      delete payload.reranker_api_key_masked
+      delete payload.enhancer_api_key_masked
+      if(embedKeyDirty)payload.embedding_api_key=settings.embedding_api_key
+      if(rerankerKeyDirty)payload.reranker_api_key=settings.reranker_api_key
+      if(enhancerKeyDirty)payload.enhancer_api_key=settings.enhancer_api_key
+      setSettings(await api<RetrievalSettings>('/api/v1/admin/settings/retrieval',{method:'PATCH',...jsonBody(payload)}))
+      setEmbedKeyDirty(false);setRerankerKeyDirty(false);setEnhancerKeyDirty(false)
       setSaved(true)
     }catch(e){setError((e as Error).message)}
     finally{setBusy(false)}
@@ -34,6 +51,11 @@ export function InfrastructurePage(){
     <RegistrationPanel/>
     <Panel title={t('Retrieval configuration')} meta="ADMIN ONLY">
       <p className="settings-intro">{t('Only administrators can change these values. Changes are persisted and audited.')}</p>
+      {/* Two symmetric provider blocks, same field order: provider → URL →
+          keys → models. Each block owns its credentials; the old shared-key
+          section is gone (the env-level fallback still exists server-side). */}
+      {/* Each model role owns its connection, credentials and test button.
+          An empty reranker URL keeps the legacy embedding-connection reuse. */}
       <div className="model-cards">
         <section className="model-card model-card-semantic">
           <header className="model-card-head">
@@ -47,7 +69,7 @@ export function InfrastructurePage(){
               <Setting label={t('Provider')}><select value={settings.embedding_provider} onChange={e=>update('embedding_provider',e.target.value)}><option value="openai-compatible">OpenAI-compatible</option><option value="ollama">Ollama</option></select></Setting>
               <Setting label={t('Service URL')}><input value={settings.embedding_url} onChange={e=>update('embedding_url',e.target.value)} placeholder="https://api.voyageai.com/v1"/></Setting>
             </div>
-            <ApiKeysField value={settings.embedding_api_key} onChange={v=>update('embedding_api_key',v)}/>
+            <ApiKeysField masked={settings.embedding_api_key_masked||''} value={settings.embedding_api_key} dirty={embedKeyDirty} onChange={(v,dirty)=>{setEmbedKeyDirty(dirty);update('embedding_api_key',v)}}/>
           </div>
           <div className="mc-cluster">
             <span className="mc-cluster-label">{t('Models')}</span>
@@ -70,9 +92,9 @@ export function InfrastructurePage(){
           <fieldset className="mc-fields" disabled={!settings.reranker_enabled}>
             <div className="mc-cluster">
               <span className="mc-cluster-label">{t('Connection')}</span>
-              <Setting label={t('Service URL')}><input value={settings.reranker_url} onChange={e=>{update('reranker_url',e.target.value);if(!e.target.value.trim())update('reranker_api_key','')}} placeholder={t('Leave empty to reuse embedding connection')}/></Setting>
+              <Setting label={t('Service URL')}><input value={settings.reranker_url} onChange={e=>{update('reranker_url',e.target.value);if(!e.target.value.trim()){update('reranker_api_key','');setRerankerKeyDirty(true)}}} placeholder={t('Leave empty to reuse embedding connection')}/></Setting>
               <small className="setting-hint">{settings.reranker_url.trim()?t('Uses only reranker API keys. Leave keys empty for an anonymous service.'):t('Reuse embedding connection')}{' '}{t('Clearing values restores deployment defaults, when configured.')}</small>
-              <ApiKeysField value={settings.reranker_api_key} onChange={v=>update('reranker_api_key',v)} disabled={!settings.reranker_url.trim()}/>
+              <ApiKeysField masked={settings.reranker_api_key_masked||''} value={settings.reranker_api_key} dirty={rerankerKeyDirty} disabled={!settings.reranker_url.trim()} onChange={(v,dirty)=>{setRerankerKeyDirty(dirty);update('reranker_api_key',v)}}/>
             </div>
             <div className="mc-cluster">
               <span className="mc-cluster-label">{t('Models')}</span>
@@ -96,7 +118,7 @@ export function InfrastructurePage(){
               <Setting label={t('Provider')}><select value={settings.enhancer_provider} onChange={e=>update('enhancer_provider',e.target.value)}><option value="openai-compatible">OpenAI-compatible</option><option value="ollama">Ollama</option></select></Setting>
               <Setting label={t('Service URL')}><input value={settings.enhancer_url} onChange={e=>update('enhancer_url',e.target.value)} placeholder="https://api.siliconflow.cn/v1"/></Setting>
             </div>
-            <ApiKeysField value={settings.enhancer_api_key} onChange={v=>update('enhancer_api_key',v)}/>
+            <ApiKeysField masked={settings.enhancer_api_key_masked||''} value={settings.enhancer_api_key} dirty={enhancerKeyDirty} onChange={(v,dirty)=>{setEnhancerKeyDirty(dirty);update('enhancer_api_key',v)}}/>
             {/* OpenRouter fronts many upstream providers for one model; the
                 listed slugs are tried first, in order, before its own routing. */}
             {settings.enhancer_url.includes('openrouter')&&<ProviderTagsField value={settings.enhancer_providers??[]} onChange={v=>update('enhancer_providers',v)}/>}
@@ -118,7 +140,7 @@ export function InfrastructurePage(){
           <ModelTest target="language" settings={settings}/>
         </section>
       </div>
-      {error&&<p className="form-error">{t(error)}</p>}
+      {error&&<p className="form-error">{error}</p>}
       <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto type="secondary" loading={busy} onClick={save}>{t('Save configuration')}</Button></div>
     </Panel>
   </>
@@ -132,7 +154,7 @@ function RegistrationPanel(){
   const [busy,setBusy]=useState(false)
   const [saved,setSaved]=useState(false)
   const [error,setError]=useState('')
-  useEffect(()=>{api<SystemSettings>('/api/v1/admin/settings/system').then(setSettings).catch(e=>setError((e as Error).message))},[])
+  useEffect(()=>{let alive=true;api<SystemSettings>('/api/v1/admin/settings/system').then(v=>{if(alive)setSettings(v)}).catch(e=>{if(alive)setError((e as Error).message)});return()=>{alive=false}},[])
   const toggle=async(next:boolean)=>{
     if(!settings||busy)return
     const previous=settings
@@ -154,25 +176,24 @@ function RegistrationPanel(){
   </Panel>
 }
 
-// maskKey keeps the first and last 4 characters of each key so admins can
-// tell keys apart without exposing them; short values are fully hidden.
-const maskKey=(k:string)=>k.length<=12?'•'.repeat(k.length):`${k.slice(0,4)}${'•'.repeat(8)}${k.slice(-4)}`
-
-// ApiKeysField shows stored keys masked (one per line) until the eye toggle
-// reveals the editable plaintext. Not built on <Setting>: its <label> would
-// retarget label clicks onto the toggle button.
-function ApiKeysField({value,onChange,disabled=false}:{value:string;onChange:(v:string)=>void;disabled?:boolean}){
+// ApiKeysField shows server-masked key previews when credentials are stored
+// and never fetches or reveals stored plaintext keys in the DOM. Admins click
+// Replace or Clear to modify credentials, or Cancel to keep the stored values.
+function ApiKeysField({masked,value,dirty,disabled=false,onChange}:{masked:string;value:string;dirty:boolean;disabled?:boolean;onChange:(v:string,dirty:boolean)=>void}){
   const {t}=useI18n()
-  const [shown,setShown]=useState(false)
-  const masked=!shown&&value.trim()!==''
-  const display=masked?value.split(/\r?\n/).map(line=>line.trim()&&maskKey(line.trim())).join('\n'):value
+  const inputRef=useRef<HTMLTextAreaElement>(null)
+  const hasStored=masked.trim()!==''
+  const locked=hasStored&&!dirty
+  const unlock=()=>{onChange('',true);window.requestAnimationFrame(()=>inputRef.current?.focus())}
   return <div className="setting-field">
     <span className="setting-field-head">{t('API keys')}
-      {value.trim()!==''&&<button type="button" className="icon-toggle" disabled={disabled} onClick={()=>setShown(v=>!v)} title={shown?t('Hide keys'):t('Show keys')} aria-label={shown?t('Hide keys'):t('Show keys')}>{shown?<EyeOff size={13}/>:<Eye size={13}/>}</button>}
+      {locked&&<button type="button" className="icon-toggle" disabled={disabled} onClick={unlock}>{t('Replace')}</button>}
+      {hasStored&&dirty&&<button type="button" className="icon-toggle" disabled={disabled} onClick={()=>onChange('',false)}>{t('Keep existing')}</button>}
     </span>
-    <textarea className="api-keys-input" rows={2} autoComplete="off" spellCheck={false} value={display} readOnly={masked} disabled={disabled}
-      onChange={e=>onChange(e.target.value)} onFocus={()=>{if(masked)setShown(true)}}
-      placeholder={t('One per line; multiple keys are load-balanced')}/>
+    <textarea ref={inputRef} className="api-keys-input" rows={2} autoComplete="off" spellCheck={false}
+      value={locked?masked:value} readOnly={locked} disabled={disabled}
+      onChange={e=>onChange(e.target.value,true)}
+      placeholder={dirty&&hasStored?t('Leave empty and save to clear stored keys, or enter new keys (one per line)'):t('One per line; multiple keys are load-balanced')}/>
   </div>
 }
 
@@ -205,7 +226,7 @@ function ProviderTagsField({value,onChange}:{value:string[];onChange:(v:string[]
 // the live provider. Results are dropped whenever the form changes so a stale
 // pass never vouches for edited values; the sequence number also drops a test
 // still in flight when the form changed, instead of letting it land late.
-function ModelTest({target,settings,disabled=false}:{target:'embedding'|'reranker'|'language';settings:RetrievalSettings;disabled?:boolean}){
+function ModelTest({target,settings,disabled=false}:{target:'embedding'|'reranker'|'semantic'|'language';settings:RetrievalSettings;disabled?:boolean}){
   const {t}=useI18n()
   const [busy,setBusy]=useState(false)
   const [result,setResult]=useState<ModelTestResult|null>(null)
@@ -232,7 +253,7 @@ function ModelTest({target,settings,disabled=false}:{target:'embedding'|'reranke
         {c.ok?<CheckInCircle size={14}/>:<XCircle size={14}/>}
         <div>
           <strong>{label[c.name]??c.name}</strong><code>{c.model||'—'}</code>{c.ms>0&&<span className="mc-test-ms">{c.ms} ms</span>}
-          <p>{t(c.detail)}</p>
+          <p>{c.detail}</p>
         </div>
       </li>)}
     </ul>}

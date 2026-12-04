@@ -9,7 +9,7 @@ const zh:Record<string,string> = {
   'Repositories':'仓库','User':'用户','Users':'用户',
   'Workspace':'工作区','Administration':'管理后台','Live index telemetry':'实时索引遥测','Live':'实时','Connecting':'连接中','Reconnecting':'重连中','Failed to load':'加载失败','Retry':'重试','Current page':'当前页面','Sign out':'退出登录','Toggle theme':'切换主题',
   'context retrieval engine':'上下文检索引擎',
-  'BCE Console':'BCE 控制台','Sign in':'登录','Sign in with your console account.':'使用控制台账户登录。','Username':'用户名','Password':'密码','Get started':'即刻检索',
+  'Sign in':'登录','Sign in with your console account.':'使用控制台账户登录。','Username':'用户名','Password':'密码','Get started':'即刻检索',
   'Create account':'注册账号','Create your BCE account with a verified email.':'使用邮箱验证注册 BCE 账号。','No account yet?':'还没有账号？','Already have an account?':'已有账号？','or':'或',
   'Sign in with LinuxDo':'使用 LinuxDo 登录','Email':'邮箱','Verification code':'验证码','Send code':'发送验证码','Code sent':'验证码已发送','Confirm password':'确认密码','Passwords do not match':'两次输入的密码不一致',
   // 后端认证错误消息（登录/注册/OAuth 接口返回的英文原文作 key，登录注册页经 t() 渲染）
@@ -54,7 +54,7 @@ const zh:Record<string,string> = {
   'Today usage':'今日用量','Unlimited':'不受限','Reset':'重置',"Reset today's counters for this user?":'重置该用户今日的检索 / 增强 / 上传计数？重置后其今日额度立即恢复。',
   'Cells show calls · units. Units: retrieval = context tokens served, upload = blobs, enhance = output tokens.':'单元格为 调用次数 · 规模。规模含义：检索 = 返回上下文 Token 数，上传 = Blob 数，增强 = 输出 Token 数。','Filter by username':'搜索用户名','No matching users.':'没有匹配的用户。','No MCP calls recorded yet.':'暂无 MCP 调用记录。','Endpoint':'端点','Calls':'调用次数','Units':'规模','Last day':'最近活跃日','shared-token':'共享令牌','retrieval':'检索','upload':'上传','enhance':'增强',
   'MCP usage':'MCP 用量','MCP management':'MCP 管理','Your MCP / BCE client traffic for this account.':'当前账号的 MCP / BCE 客户端调用统计。','MCP traffic and trends across all accounts.':'全部账号的 MCP 调用统计与趋势。',
-  'Total calls':'总调用','Active days':'活跃天数','Active accounts':'活跃账号','Daily activity':'每日调用','Per-user usage':'按用户明细','Calls per day, stacked by endpoint.':'每日调用次数，按端点堆叠。',
+  'Total calls':'总调用','Active days':'活跃天数','Active accounts':'活跃账号','Daily activity':'每日调用','Per-user usage':'按用户明细',
   'Retrieval tokens':'检索 Token','Upload blobs':'上传 Blob','Enhance tokens':'增强 Token','Context tokens served':'返回上下文 Token','Blobs uploaded':'上传 Blob 数','Output tokens generated':'生成输出 Token',
   'of all calls':'调用占比','No MCP traffic yet.':'暂无 MCP 调用。','Connect your MCP client and run a search to see usage here.':'连接 MCP 客户端并执行一次检索后，这里会展示用量。',
   '7d':'7 天','30d':'30 天','90d':'90 天','LAST 7 DAYS':'近 7 天','LAST 30 DAYS':'近 30 天','LAST 90 DAYS':'近 90 天','Usage window':'统计窗口',
@@ -73,15 +73,8 @@ const zh:Record<string,string> = {
   'Show keys':'显示明文','Hide keys':'隐藏','OpenRouter providers':'OpenRouter 服务商','Remove':'移除',
   'Provider slugs tried first, in order; OpenRouter falls back to its own routing if all are unavailable. Leave empty for default routing.':'按顺序优先调用的服务商标识（如 deepinfra），回车或逗号添加；都不可用时由 OpenRouter 自动兜底。留空则使用默认路由。',
   'Tests the values in this card before saving.':'使用本卡片当前填写的值测试，无需先保存。','Test connection':'测试连接',
-  'Creates vectors for indexing and semantic retrieval.':'为源码索引和语义检索生成向量。','Enable reranker':'启用重排',
-  'Leave empty to reuse embedding connection':'留空复用向量化连接','Reuse embedding connection':'复用向量化连接',
-  'Uses only reranker API keys. Leave keys empty for an anonymous service.':'仅使用重排专用 API Key；匿名服务可留空。',
-  'Clearing values restores deployment defaults, when configured.':'已配置部署默认值时，清空将恢复默认值。',
-  'reranker service URL is required when API keys are configured':'填写重排 API Key 时，需要同时填写重排服务地址。',
-  'reranker service URL must be an HTTP or HTTPS URL':'重排服务地址必须是有效的 HTTP 或 HTTPS 地址。',
-  'service URL is not configured':'尚未配置服务地址。','model is not configured':'尚未配置模型。',
-  'Provider':'提供方','Service URL':'服务地址','API keys':'API Key（可多个）','One per line; multiple keys are load-balanced':'每行一个，多个 Key 自动负载均衡','Embedding model':'Embedding 模型','Dimensions':'向量维度','Reranker':'重排','Cross-encoder pass over the top candidates.':'对头部候选做一轮交叉编码器精排。','Reranker model':'重排模型','Reranker Top-K':'重排 Top-K','Enhancer model':'提示增强模型','Summary model':'摘要模型','Summary budget':'摘要预算','Enhancer reasoning effort':'提示增强思考等级','Auto (off when allowed)':'自动（能关则关）','Reasoning tokens':'思考预留 Token','Enhancer & summaries':'提示增强与摘要','Connection':'连接','Models':'模型','Chat models from one provider: prompt enhancement, broad-query decomposition and chunk summaries.':'提示增强、宽泛查询分解与代码块摘要共用同一提供商的对话模型；摘要预算为每轮嵌入的 LLM 调用上限，0 表示仅用规则描述。',
-  'Immutable record of authentication and privileged actions.':'记录认证和高权限操作的不可变审计日志。','Time':'时间','Actor':'操作者','Action':'操作','Target':'目标','Result':'结果','No audit events':'暂无审计事件','Privileged actions will be recorded here.':'高权限操作会记录在这里。',
+  'Provider':'提供方','Service URL':'服务地址','API keys':'API Key（可多个）','One per line; multiple keys are load-balanced':'每行一个，多个 Key 自动负载均衡','Embedding model':'Embedding 模型','Dimensions':'向量维度','Reranker':'重排','Cross-encoder pass over the top candidates.':'对头部候选做一轮交叉编码器精排。','Reranker model':'重排模型','Reranker Top-K':'重排 Top-K','Enhancer model':'提示增强模型','Summary model':'摘要模型','Summary budget':'摘要预算','Enhancer reasoning effort':'提示增强思考等级','Auto (off when allowed)':'自动（能关则关）','Reasoning tokens':'思考预留 Token','Enhancer & summaries':'提示增强与摘要','Connection':'连接','Models':'模型','Creates vectors for indexing and semantic retrieval.':'为源码索引和语义检索生成向量。','Enable reranker':'启用重排','Leave empty to reuse embedding connection':'留空复用向量化连接','Reuse embedding connection':'复用向量化连接','Uses only reranker API keys. Leave keys empty for an anonymous service.':'仅使用重排专用 API Key；匿名服务可留空。','Clearing values restores deployment defaults, when configured.':'已配置部署默认值时，清空将恢复默认值。','Chat models from one provider: prompt enhancement, broad-query decomposition and chunk summaries.':'提示增强、宽泛查询分解与代码块摘要共用同一提供商的对话模型；摘要预算为每轮嵌入的 LLM 调用上限，0 表示仅用规则描述。',
+  'Not signed in':'未登录','Immutable record of authentication and privileged actions.':'记录认证和高权限操作的不可变审计日志。','Time':'时间','Actor':'操作者','Action':'操作','Target':'目标','Result':'结果','No audit events':'暂无审计事件','Privileged actions will be recorded here.':'高权限操作会记录在这里。',
   'Local identity and session details.':'本地身份与会话信息。','Profile':'个人资料','Created':'创建于','Last active prefix':'最后活跃',
   'Retrieval preferences':'检索设置','Cap on how many tokens a single retrieval may return to your MCP client.':'单次检索最多返回给 MCP 客户端的 token 数。','Max output per retrieval (tokens)':'单次输出上限（tokens）','Allowed range: 1600 – 24000. Default: 6400.':'允许范围：1600 ~ 24000，默认 6400。','Lower: saves agent context; complex questions may return fewer fragments.':'调低：更省智能体上下文，复杂问题可能返回的片段更少。','Higher: more complete retrievals; fills the context window faster.':'调高：检索结果更完整，但更快占满上下文窗口。','Save':'保存',
   'Auto-clean idle projects':'自动清理闲置项目','{n} days':'{n} 天','Enable auto-clean':'开启自动清理','{list} and {n} more':'{list}，另有 {n} 个','Idle for':'闲置天数','Idle = no retrieval in the window (searching alone counts as active); a cleaned project re-indexes on its next search.':'闲置 = 期间内没有任何检索（只检索不改代码也算活跃）；被清理的项目下次检索时自动重新索引。','These projects (up to {size}) have had no retrieval for {n} days and will be permanently cleaned within the hour; each is re-indexed on its next search.':'以上项目（最多约 {size}）已超过 {n} 天未检索，将在一小时内被永久清理；之后再次检索时会自动重新索引。',
@@ -122,7 +115,7 @@ const zh:Record<string,string> = {
   'Windows, macOS and Linux, x64 and ARM64. Also works with Codex CLI, Claude Desktop, Claude Code and OpenCode.':'支持 Windows、macOS 与 Linux（x64 / ARM64），并兼容 Codex CLI、Claude Desktop、Claude Code 与 OpenCode。',
   'Let your tools read the codebase.':'让你的工具读懂代码库。',
   'No MCP? Install BCE as an':'不用 MCP？也可以把 BCE 装成','Agent Skill':'Agent Skill','instead.':'来使用。',
-  'Agent Skill page':'Agent Skill 页','Docs':'文档','Agent Skill · Open standard':'Agent Skill · 开放标准',
+  'Agent Skill page':'Agent Skill 页','Agent Skill · Open standard':'Agent Skill · 开放标准',
   'Use BCE without an MCP server: a SKILL.md your coding agent reads, then runs bce-tool from the shell.':'不启动 MCP 服务也能用 BCE：编码智能体读取一份 SKILL.md，然后在终端里直接运行 bce-tool。',
   'View installation':'查看安装方式','From SKILL.md to search result':'从 SKILL.md 到检索结果',
   'For your agent':'交给智能体','Or paste one message and let the agent install it':'或者，粘贴一段话，让智能体自己装好',
@@ -185,7 +178,10 @@ const zh:Record<string,string> = {
   'Connection method':'接入方式','Copy':'复制',
   'Full client list and options on the':'完整的客户端列表与参数见','bce-tool page':'bce-tool 页面',
   'SKILL.md download and one-message install on the':'SKILL.md 下载与一键安装消息见',
-  'Recall, rerank, curate, relate':'召回、重排、整理、关联','Architecture-level answers':'架构级回答','Dedup, diff upload, clear quotas':'去重、差异上传、配额透明','MCP or Agent Skill':'MCP 或 Agent Skill'
+  'Recall, rerank, curate, relate':'召回、重排、整理、关联','Architecture-level answers':'架构级回答','Dedup, diff upload, clear quotas':'去重、差异上传、配额透明','MCP or Agent Skill':'MCP 或 Agent Skill',
+  'Human verification failed to load, please refresh and retry':'人机验证加载失败，请刷新页面后重试',
+  'Replace':'更换','Keep existing':'保留原密钥',
+  'Leave empty and save to clear stored keys, or enter new keys (one per line)':'留空并保存将清除已存密钥，或输入新密钥（每行一个）'
 }
 
 const I18nContext=createContext<I18nContextValue|null>(null)

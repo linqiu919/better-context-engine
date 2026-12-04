@@ -36,7 +36,7 @@ func (c RerankConfig) enabled() bool { return c.Enabled && c.URL != "" && c.Mode
 
 // rerankConfig resolves persisted settings over deployment defaults.
 func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
-	values, _ := s.store.GetSettings(ctx)
+	values := s.cachedSettings(ctx)
 	get := func(key, fallback string) string {
 		if v := values[key]; v != "" {
 			return v
@@ -215,10 +215,7 @@ func (s *Service) applyRerank(ctx context.Context, query string, subQueries []st
 	docs := make([]string, topK)
 	for i := range topK {
 		c := candidates[order[i]]
-		doc := c.content
-		if len(doc) > rerankDocMaxChars {
-			doc = doc[:rerankDocMaxChars]
-		}
+		doc := truncateUTF8(c.content, rerankDocMaxChars)
 		// The cross-encoder sees the same enrichment the embedding did: path
 		// plus the persisted chunk summary, so a stylesheet can score against
 		// "overall frontend style" through its description, not its CSS.
@@ -259,9 +256,10 @@ func (s *Service) applyRerank(ctx context.Context, query string, subQueries []st
 	if !anyOK {
 		// Only a failure the reranker's own full TTL would also have seen arms
 		// the cooldown: a genuine API error (context still live) or a timeout
-		// with the full TTL granted. A budget-clipped timeout says nothing
-		// about server health and must not bench a healthy reranker for 30s.
-		if rctx.Err() == nil || budget >= rerankTTL {
+		// with the full TTL granted. A budget-clipped timeout or a caller
+		// cancellation says nothing about server health and must not bench a
+		// healthy reranker for 30s.
+		if ctx.Err() == nil && (rctx.Err() == nil || budget >= rerankTTL) {
 			s.embedMu.Lock()
 			// Independent cooldowns prevent old requests from changing a new
 			// connection's health. Prune expired configurations on each failure.
