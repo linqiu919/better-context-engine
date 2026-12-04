@@ -34,8 +34,8 @@ type searchCacheEntry struct {
 // The same key also isolates the single-flight group used by aceSearch.
 const searchCacheRevision = "broad-shape-v2"
 
-func searchCacheKey(checkpointID, query string, maxOutput int) string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s", searchCacheRevision, checkpointID, maxOutput, query)))
+func searchCacheKey(checkpointID, query string, maxOutput int, configFP string) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s", searchCacheRevision, configFP, checkpointID, maxOutput, query)))
 	return redisKeyPrefix + "scache:" + hex.EncodeToString(h[:])
 }
 
@@ -48,7 +48,7 @@ func (s *Server) searchCacheGet(ctx context.Context, key string) (searchCacheEnt
 	raw, err := s.redis.Get(rctx, key).Result()
 	if err != nil {
 		if err != redis.Nil {
-			s.noteRedisError("search-cache", err)
+			s.noteRedisError(ctx, "search-cache", err)
 		}
 		return searchCacheEntry{}, false
 	}
@@ -70,6 +70,6 @@ func (s *Server) searchCachePut(ctx context.Context, key string, entry searchCac
 	rctx, cancel := redisCtx(ctx)
 	defer cancel()
 	if err := s.redis.Set(rctx, key, raw, searchCacheTTL).Err(); err != nil {
-		s.noteRedisError("search-cache", err)
+		s.noteRedisError(ctx, "search-cache", err)
 	}
 }

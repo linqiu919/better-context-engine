@@ -43,6 +43,7 @@ export function useGlide<T extends HTMLElement>(item:string,deps:DependencyList,
       })
     }
     sync()
+    if(typeof ResizeObserver==='undefined')return
     const ro=new ResizeObserver(sync)
     ro.observe(host);host.querySelectorAll(item).forEach(el=>ro.observe(el))
     return()=>ro.disconnect()
@@ -51,8 +52,14 @@ export function useGlide<T extends HTMLElement>(item:string,deps:DependencyList,
   useLayoutEffect(()=>()=>window.clearTimeout(timer.current),[])
   const onPointerOver=(e:PointerEvent)=>{
     if(e.pointerType==='touch')return
-    const el=(e.target as Element).closest(item)
-    if(!el||!ref.current?.contains(el)||(el as HTMLButtonElement).disabled)return
+    const host=ref.current
+    if(!host)return
+    const target=e.target instanceof Element?e.target:(e.target as Node|null)?.parentElement
+    const el=target?.closest(item)
+    if(!el||!host.contains(el)||(el as HTMLButtonElement).disabled){
+      if(hover)setOver(p=>p.on?{...p,on:false}:p)
+      return
+    }
     const box=measure(el)
     if(hover)setOver(p=>({box,on:true,snap:!p.on}))
     if(!tip)return

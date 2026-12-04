@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
+import { Button, Loading } from '../components/ui'
 import { api, jsonBody } from '../api'
 import type { QuotaSettings } from '../types'
 import { useI18n } from '../i18n'

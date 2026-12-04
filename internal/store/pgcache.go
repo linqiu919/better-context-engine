@@ -2,6 +2,7 @@ package store
 
 import (
 	"container/list"
+	"slices"
 	"strings"
 	"sync"
 
@@ -9,27 +10,32 @@ import (
 )
 
 // blobCache keeps the content-addressed, effectively immutable search inputs
-// in process: decrypted blobs and their chunk lists (heavy, byte-bounded
-// LRU), plus the prefilter's per-blob manifest facts — path, chunk count,
-// symbols (light, entry-bounded). Blob names are sha256(path+content), so a
-// cached entry can only go stale through the few writes that touch an
-// existing blob's rows: PutChunks inserting its chunks, UpdateChunkSummaries
-// rewriting chunk summaries, and purge/GC deleting blobs (a re-upload would
-// get new chunk rids). Those writes invalidate; nothing else needs a TTL.
+// in process: decrypted blobs and their chunk lists (heavy, 256MiB LRU), plus
+// the prefilter's per-blob manifest facts — path, chunk count, symbols
+// (light, 64MiB LRU). Blob names are sha256(path+content), so a cached entry
+// can only go stale through writes that touch an existing blob's rows:
+// PutChunks/PutBlobWithChunks, UpdateChunkSummaries, and purge/GC deletions
+// (a re-upload gets new chunk rids).
 //
-// Production searches re-read the same 2-3k-file workspace on every query
-// (one decrypt per blob, one chunk row per chunk); serving repeats from here
-// removes the bulk of the pre-rerank wall clock without touching ranking.
-//
-// gen guards the fill race: a reader that fetched from the database before an
-// invalidation must not write its (possibly pre-insert) answer back after it.
+// Fill races are guarded by flushGen (whole-cache flush) plus 64-way sharded
+// shardGen (per-blob invalidation): an upload invalidating one blob only
+// blocks stale fills in 1/64 of the keyspace instead of discarding every
+// concurrent search's cache fill across unrelated projects.
 type blobCache struct {
 	mu        sync.Mutex
-	gen       uint64
+	flushGen  uint64
+	shardGen  [blobCacheShards]uint64
 	heavy     map[string]*list.Element
 	lru       *list.List
 	heavySize int
-	light     map[string]*lightEntry
+	light     map[string]*list.Element
+	lightLRU  *list.List
+	lightSize int
+}
+
+type cacheSnap struct {
+	flush uint64
+	shard [blobCacheShards]uint64
 }
 
 type heavyEntry struct {
@@ -40,35 +46,53 @@ type heavyEntry struct {
 }
 
 type lightEntry struct {
+	name       string
 	path       string
 	hasPath    bool
 	count      int
 	hasCount   bool
 	symbols    []string
 	hasSymbols bool
+	size       int
 }
 
 const (
-	blobCacheMaxBytes  = 256 << 20
-	blobCacheMaxLight  = 500_000
-	chunkOverheadBytes = 160
-	blobOverheadBytes  = 96
+	blobCacheShards        = 64
+	blobCacheMaxBytes      = 256 << 20
+	blobCacheMaxLightBytes = 64 << 20
+	chunkOverheadBytes     = 192
+	blobOverheadBytes      = 128
+	lightOverheadBytes     = 128
 )
 
 func newBlobCache() *blobCache {
-	return &blobCache{heavy: map[string]*list.Element{}, lru: list.New(), light: map[string]*lightEntry{}}
+	return &blobCache{
+		heavy:    map[string]*list.Element{},
+		lru:      list.New(),
+		light:    map[string]*list.Element{},
+		lightLRU: list.New(),
+	}
 }
 
-func (c *blobCache) generation() uint64 {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.gen
+func blobShard(name string) int {
+	var h uint32 = 2166136261
+	for i := 0; i < len(name); i++ {
+		h ^= uint32(name[i])
+		h *= 16777619
+	}
+	return int(h & (blobCacheShards - 1))
 }
 
-// blobs returns the cached blobs among names and the names still to fetch.
-func (c *blobCache) blobs(names []string) (hit []domain.Blob, miss []string) {
+func (c *blobCache) snapLocked() cacheSnap {
+	return cacheSnap{flush: c.flushGen, shard: c.shardGen}
+}
+
+// blobs returns the cached blobs among names, the deduplicated misses, and the
+// generation snapshot captured under the same lock acquisition.
+func (c *blobCache) blobs(names []string) (hit []domain.Blob, miss []string, snap cacheSnap) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	snap = c.snapLocked()
 	seen := make(map[string]bool, len(names))
 	for _, name := range names {
 		if seen[name] {
@@ -84,111 +108,159 @@ func (c *blobCache) blobs(names []string) (hit []domain.Blob, miss []string) {
 		}
 		miss = append(miss, name)
 	}
-	return hit, miss
+	return hit, miss, snap
 }
 
-// chunks returns the cached chunk lists among names and the names to fetch.
-func (c *blobCache) chunks(names []string) (hit map[string][]domain.Chunk, miss []string) {
+// chunks returns cloned cached chunk lists among names, deduplicated misses,
+// and the generation snapshot captured under the same lock acquisition.
+func (c *blobCache) chunks(names []string) (hit map[string][]domain.Chunk, miss []string, snap cacheSnap) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	snap = c.snapLocked()
 	hit = map[string][]domain.Chunk{}
+	seen := make(map[string]bool, len(names))
 	for _, name := range names {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		if el, ok := c.heavy[name]; ok {
 			if e := el.Value.(*heavyEntry); e.chunks != nil {
 				c.lru.MoveToFront(el)
-				hit[name] = e.chunks
+				hit[name] = e.chunks // callers copy values into a fresh slice (ChunksByBlobNames)
 				continue
 			}
 		}
 		miss = append(miss, name)
 	}
-	return hit, miss
+	return hit, miss, snap
 }
 
-func (c *blobCache) putBlobs(gen uint64, blobs []domain.Blob) {
+func (c *blobCache) putBlobs(snap cacheSnap, blobs []domain.Blob) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if gen != c.gen {
+	if snap.flush != c.flushGen {
 		return
 	}
 	for i := range blobs {
 		b := blobs[i]
+		sh := blobShard(b.Name)
+		if snap.shard[sh] != c.shardGen[sh] {
+			continue
+		}
 		e := c.heavyEntryLocked(b.Name)
 		if e.blob == nil {
-			e.blob = &b
-			c.growLocked(e, blobOverheadBytes+len(b.Name)+len(b.Path)+len(b.Content))
+			copied := b
+			e.blob = &copied
+			c.growHeavyLocked(e, blobOverheadBytes+len(b.Name)+len(b.Path)+len(b.Content))
+			c.evictHeavyLocked()
 		}
-		l := c.lightLocked(b.Name)
+		l := c.lightEntryLocked(b.Name)
 		l.path, l.hasPath = b.Path, true
+		c.recalcLightSizeLocked(l)
+		c.evictLightLocked()
 	}
-	c.evictLocked()
 }
 
 // putChunks caches non-empty per-blob chunk lists (an empty list may just be
 // a blob whose chunks are not written yet; the pipeline chunks those on the
 // fly) and derives the chunk count from them.
-func (c *blobCache) putChunks(gen uint64, byBlob map[string][]domain.Chunk) {
+func (c *blobCache) putChunks(snap cacheSnap, byBlob map[string][]domain.Chunk) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if gen != c.gen {
+	if snap.flush != c.flushGen {
 		return
 	}
 	for name, chunks := range byBlob {
 		if len(chunks) == 0 {
 			continue
 		}
+		sh := blobShard(name)
+		if snap.shard[sh] != c.shardGen[sh] {
+			continue
+		}
 		e := c.heavyEntryLocked(name)
 		if e.chunks == nil {
-			e.chunks = chunks
+			cloned := slices.Clone(chunks)
+			e.chunks = cloned
 			size := 0
-			for _, ch := range chunks {
-				size += chunkOverheadBytes + len(ch.ID) + len(ch.Symbol) + len(ch.Summary) + len(ch.ContentHash)
+			for _, ch := range cloned {
+				size += chunkOverheadBytes + len(ch.ID) + len(ch.BlobName) + len(ch.Symbol) + len(ch.SymbolKind) + len(ch.Language) + len(ch.Summary) + len(ch.ContentHash)
 			}
-			c.growLocked(e, size)
+			c.growHeavyLocked(e, size)
+			c.evictHeavyLocked()
 		}
-		l := c.lightLocked(name)
+		l := c.lightEntryLocked(name)
 		l.count, l.hasCount = len(chunks), true
+		c.recalcLightSizeLocked(l)
+		c.evictLightLocked()
 	}
-	c.evictLocked()
 }
 
-// light returns the light entries for names (copied) and the names whose
-// requested fact is missing.
-func (c *blobCache) lightFacts(names []string, want func(*lightEntry) bool) (hit map[string]lightEntry, miss []string) {
+// lightFacts returns copied light entries (with cloned symbol slices),
+// deduplicated misses, and the generation snapshot captured under one lock.
+func (c *blobCache) lightFacts(names []string, want func(*lightEntry) bool) (hit map[string]lightEntry, miss []string, snap cacheSnap) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	snap = c.snapLocked()
 	hit = map[string]lightEntry{}
+	seen := make(map[string]bool, len(names))
 	for _, name := range names {
-		if l, ok := c.light[name]; ok && want(l) {
-			hit[name] = *l
+		if seen[name] {
 			continue
+		}
+		seen[name] = true
+		if el, ok := c.light[name]; ok {
+			l := el.Value.(*lightEntry)
+			if want(l) {
+				c.lightLRU.MoveToFront(el)
+				cp := *l
+				if len(l.symbols) > 0 {
+					cp.symbols = slices.Clone(l.symbols)
+				}
+				hit[name] = cp
+				continue
+			}
 		}
 		miss = append(miss, name)
 	}
-	return hit, miss
+	return hit, miss, snap
 }
 
-func (c *blobCache) putLight(gen uint64, names []string, set func(name string, l *lightEntry)) {
+func (c *blobCache) putLight(snap cacheSnap, names []string, set func(name string, l *lightEntry)) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if gen != c.gen {
+	if snap.flush != c.flushGen {
 		return
 	}
 	for _, name := range names {
-		set(name, c.lightLocked(name))
+		sh := blobShard(name)
+		if snap.shard[sh] != c.shardGen[sh] {
+			continue
+		}
+		l := c.lightEntryLocked(name)
+		set(name, l)
+		c.recalcLightSizeLocked(l)
+		c.evictLightLocked()
 	}
 }
 
-// invalidate drops everything cached about the given blobs.
+// invalidate drops everything cached about the given blobs and bumps only
+// their shards' generations.
 func (c *blobCache) invalidate(names ...string) {
+	if len(names) == 0 {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.gen++
 	for _, name := range names {
+		c.shardGen[blobShard(name)]++
 		if el, ok := c.heavy[name]; ok {
-			c.removeLocked(el)
+			c.removeHeavyLocked(el)
 		}
-		delete(c.light, name)
+		if el, ok := c.light[name]; ok {
+			c.removeLightLocked(el)
+		}
 	}
 }
 
@@ -206,11 +278,13 @@ func (c *blobCache) invalidateChunkIDs(ids []string) {
 func (c *blobCache) flush() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.gen++
+	c.flushGen++
 	c.heavy = map[string]*list.Element{}
 	c.lru.Init()
 	c.heavySize = 0
-	c.light = map[string]*lightEntry{}
+	c.light = map[string]*list.Element{}
+	c.lightLRU.Init()
+	c.lightSize = 0
 }
 
 func (c *blobCache) heavyEntryLocked(name string) *heavyEntry {
@@ -223,36 +297,61 @@ func (c *blobCache) heavyEntryLocked(name string) *heavyEntry {
 	return e
 }
 
-func (c *blobCache) lightLocked(name string) *lightEntry {
-	l, ok := c.light[name]
-	if !ok {
-		if len(c.light) >= blobCacheMaxLight {
-			c.light = map[string]*lightEntry{}
-		}
-		l = &lightEntry{}
-		c.light[name] = l
+func (c *blobCache) lightEntryLocked(name string) *lightEntry {
+	if el, ok := c.light[name]; ok {
+		c.lightLRU.MoveToFront(el)
+		return el.Value.(*lightEntry)
 	}
+	l := &lightEntry{name: name, size: lightOverheadBytes + len(name)}
+	c.light[name] = c.lightLRU.PushFront(l)
+	c.lightSize += l.size
 	return l
 }
 
-func (c *blobCache) growLocked(e *heavyEntry, n int) {
+func (c *blobCache) recalcLightSizeLocked(l *lightEntry) {
+	newSize := lightOverheadBytes + len(l.name) + len(l.path) + len(l.symbols)*16
+	for _, s := range l.symbols {
+		newSize += len(s)
+	}
+	c.lightSize += newSize - l.size
+	l.size = newSize
+}
+
+func (c *blobCache) growHeavyLocked(e *heavyEntry, n int) {
 	e.size += n
 	c.heavySize += n
 }
 
-func (c *blobCache) removeLocked(el *list.Element) {
+func (c *blobCache) removeHeavyLocked(el *list.Element) {
 	e := el.Value.(*heavyEntry)
 	c.lru.Remove(el)
 	delete(c.heavy, e.name)
 	c.heavySize -= e.size
 }
 
-func (c *blobCache) evictLocked() {
+func (c *blobCache) removeLightLocked(el *list.Element) {
+	l := el.Value.(*lightEntry)
+	c.lightLRU.Remove(el)
+	delete(c.light, l.name)
+	c.lightSize -= l.size
+}
+
+func (c *blobCache) evictHeavyLocked() {
 	for c.heavySize > blobCacheMaxBytes {
 		el := c.lru.Back()
 		if el == nil {
 			return
 		}
-		c.removeLocked(el)
+		c.removeHeavyLocked(el)
+	}
+}
+
+func (c *blobCache) evictLightLocked() {
+	for c.lightSize > blobCacheMaxLightBytes {
+		el := c.lightLRU.Back()
+		if el == nil {
+			return
+		}
+		c.removeLightLocked(el)
 	}
 }

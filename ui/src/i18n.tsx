@@ -178,7 +178,10 @@ const zh:Record<string,string> = {
   'Connection method':'接入方式','Copy':'复制',
   'Full client list and options on the':'完整的客户端列表与参数见','bce-tool page':'bce-tool 页面',
   'SKILL.md download and one-message install on the':'SKILL.md 下载与一键安装消息见',
-  'Recall, rerank, curate, relate':'召回、重排、整理、关联','Architecture-level answers':'架构级回答','Dedup, diff upload, clear quotas':'去重、差异上传、配额透明','MCP or Agent Skill':'MCP 或 Agent Skill'
+  'Recall, rerank, curate, relate':'召回、重排、整理、关联','Architecture-level answers':'架构级回答','Dedup, diff upload, clear quotas':'去重、差异上传、配额透明','MCP or Agent Skill':'MCP 或 Agent Skill',
+  'Human verification failed to load, please refresh and retry':'人机验证加载失败，请刷新页面后重试',
+  'Replace':'更换','Keep existing':'保留原密钥',
+  'Leave empty and save to clear stored keys, or enter new keys (one per line)':'留空并保存将清除已存密钥，或输入新密钥（每行一个）'
 }
 
 const I18nContext=createContext<I18nContextValue|null>(null)

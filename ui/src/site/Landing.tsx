@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button } from '@geist-ui/core'
+import { Button } from '../components/ui'
 import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Clock, Copy, GitBranch, Layers, Share2, Shield, Terminal, Trash2, UploadCloud } from '@geist-ui/icons'
 import { BrandLogo } from '../BrandLogo'
 import { useI18n } from '../i18n'
@@ -15,6 +15,7 @@ import { useGlide } from '../hooks/useGlide'
 import { useCopy } from '../hooks/useCopy'
 import { McpConfigPanel } from './McpConfigPanel'
 import { PublicNav, SiteFooter } from './PublicChrome'
+import { siteBaseUrl } from './mcpConfig'
 
 // The live-indexing screen rotates through three copy sets — one per ingest
 // property (save-time checkpoints / diff-only upload / branch & worktree).
@@ -38,7 +39,7 @@ const heroHits: [string, string, string][] = [
 ]
 
 const skillSnippet = `# 1 · environment
-export BCE_BASE_URL="https://bce.wxnext.top"
+export BCE_BASE_URL="${siteBaseUrl()}"
 export BCE_TOKEN="bce_..."
 
 # 2 · save skills/bce/SKILL.md into your agent's skills folder
@@ -71,15 +72,16 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
   const [skillCopied,copySkill]=useCopy()
   const pageRef=useRef<HTMLDivElement>(null)
   // Copy rotation is motion, so it is disabled under reduced-motion (the
-  // first set then stays static); the swap animation itself is CSS-gated.
-  useEffect(()=>{if(prefersReducedMotion())return;const id=window.setInterval(()=>setCopySet(i=>(i+1)%liveCopySets.length),5200);return()=>window.clearInterval(id)},[])
+  // first set then stays static); resetting on copySet change keeps manual dot
+  // clicks from jumping away immediately.
+  useEffect(()=>{if(prefersReducedMotion())return;const id=window.setInterval(()=>setCopySet(i=>(i+1)%liveCopySets.length),5200);return()=>window.clearInterval(id)},[copySet])
   // Choreographed swap: the outgoing set fades up first, then the incoming
   // one enters line by line. The dots move at once; the copy trails them.
   const [shownSet,setShownSet]=useState(0)
   const [copyLeaving,setCopyLeaving]=useState(false)
   useEffect(()=>{
-    if(copySet===shownSet)return
-    if(prefersReducedMotion()){setShownSet(copySet);return}
+    if(copySet===shownSet){setCopyLeaving(false);return}
+    if(prefersReducedMotion()){setShownSet(copySet);setCopyLeaving(false);return}
     setCopyLeaving(true)
     const id=window.setTimeout(()=>{setShownSet(copySet);setCopyLeaving(false)},200)
     return()=>window.clearTimeout(id)

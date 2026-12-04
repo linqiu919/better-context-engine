@@ -12,7 +12,6 @@ type Config struct {
 	Addr                   string
 	DatabaseURL            string
 	EncryptionKey          string
-	ACEToken               string
 	CookieSecure           bool
 	SessionTTL             time.Duration
 	BootstrapAdminUsername string
@@ -30,17 +29,22 @@ type Config struct {
 	ModelAPIKey            string
 	RedisAddr              string
 	RedisPassword          string
+	// TrustedProxies is a comma-separated list of proxy IPs/CIDRs whose
+	// X-Forwarded-For header is trusted when resolving client IPs; the
+	// keyword "cloudflare" expands to Cloudflare's edge ranges. Set to
+	// "none" to ignore forwarded headers completely.
+	TrustedProxies string
 	// PublicURL is the externally reachable base URL (scheme+host), used to
 	// build the OAuth redirect URI.
 	PublicURL string
 	// The self-service signup switch lives in the admin console's system
 	// settings (default: open); SMTP below must be configured for the
 	// verification mail to go out.
-	SMTPHost            string
-	SMTPPort            int
-	SMTPUsername        string
-	SMTPPassword        string
-	SMTPFrom            string
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUsername string
+	SMTPPassword string
+	SMTPFrom     string
 	// Turnstile protects login/registration; empty secret disables the check.
 	TurnstileSiteKey   string
 	TurnstileSecretKey string
@@ -112,12 +116,11 @@ func Load() Config {
 		Addr:                   env("BCE_ADDR", ":18181"),
 		DatabaseURL:            os.Getenv("BCE_DATABASE_URL"),
 		EncryptionKey:          os.Getenv("BCE_ENCRYPTION_KEY"),
-		ACEToken:               env("ACE_TOKEN", "development-token"),
 		CookieSecure:           envBool("COOKIE_SECURE", false),
 		SessionTTL:             envDuration("SESSION_TTL", 24*time.Hour),
 		BootstrapAdminUsername: env("BOOTSTRAP_ADMIN_USERNAME", "admin"),
 		BootstrapAdminPassword: os.Getenv("BOOTSTRAP_ADMIN_PASSWORD"),
-		DemoData:               envBool("DEMO_DATA", true),
+		DemoData:               envBool("DEMO_DATA", false),
 		// Defaults target SiliconFlow (OpenAI-compatible cloud platform);
 		// set MODEL_API_KEY or the three paths degrade to lexical-only.
 		// Override the URLs/models via env to run fully local (ollama/vLLM).
@@ -137,8 +140,9 @@ func Load() Config {
 		ModelAPIKey: os.Getenv("MODEL_API_KEY"),
 		// Optional Redis for cross-instance rate-limit counters and caches;
 		// empty keeps every counter in-process (single-binary default).
-		RedisAddr:     os.Getenv("BCE_REDIS_ADDR"),
-		RedisPassword: os.Getenv("BCE_REDIS_PASSWORD"),
+		RedisAddr:      os.Getenv("BCE_REDIS_ADDR"),
+		RedisPassword:  os.Getenv("BCE_REDIS_PASSWORD"),
+		TrustedProxies: env("BCE_TRUSTED_PROXIES", "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,cloudflare"),
 		// Self-registration (email verification codes) and third-party login;
 		// every entry point stays hidden until its variables are configured.
 		PublicURL:           strings.TrimRight(os.Getenv("BCE_PUBLIC_URL"), "/"),

@@ -140,7 +140,7 @@ func (s *Service) startTermExpand(ctx context.Context, query string) <-chan quer
 // parseQueryExpansion accepts only structured output; malformed or legacy
 // keyword-only responses cannot become an unconstrained rerank query.
 func parseQueryExpansion(content string) queryExpansion {
-	content = strings.TrimSpace(content)
+	content = strings.TrimSpace(stripThinkBlocks(content))
 	if strings.HasPrefix(content, "```") {
 		header, body, ok := strings.Cut(content, "\n")
 		tag := strings.TrimSpace(strings.TrimPrefix(header, "```"))

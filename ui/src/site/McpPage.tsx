@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button } from '@geist-ui/core'
+import { Button } from '../components/ui'
 import { ArrowDown } from '@geist-ui/icons'
 import { useI18n } from '../i18n'
 import { prefersReducedMotion } from '../lib/motion'
@@ -8,6 +8,7 @@ import { ToolGroup } from '../components/ToolGroup'
 import { DeepSeekLink } from '../components/ToolMarks'
 import { McpConfigPanel } from './McpConfigPanel'
 import { PublicNav, SiteFooter } from './PublicChrome'
+import { siteBaseUrl } from './mcpConfig'
 
 // Public bce-tool page ('#mcp'): the companion MCP server's story — its two
 // tools, the engineering traits, and install/config. Shares the landing's
@@ -92,7 +93,7 @@ export function McpPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}){
         <h2>{t('One command to run')}</h2>
         <div className="term-panel">
           <div className="win-chrome"><i/><i/><i/><span>terminal</span></div>
-          <pre><code><span className="term-prompt">$ npx bce-tool --base-url https://bce.wxnext.top --token bce_...</span>{'\n'}<span className="term-ok">✓</span> <span className="term-out">project indexed</span>{'\n'}<span className="term-ok">✓</span> <span className="term-out">watching for changes (mtime cache)</span>{'\n'}<span className="term-ok">✓</span> <span className="term-out">MCP server ready · stdio</span></code></pre>
+          <pre><code><span className="term-prompt">$ npx bce-tool --base-url {siteBaseUrl()} --token bce_...</span>{'\n'}<span className="term-ok">✓</span> <span className="term-out">project indexed</span>{'\n'}<span className="term-ok">✓</span> <span className="term-out">watching for changes (mtime cache)</span>{'\n'}<span className="term-ok">✓</span> <span className="term-out">MCP server ready · stdio</span></code></pre>
         </div>
         <McpConfigPanel/>
         <p className="install-note">{t('Windows, macOS and Linux, x64 and ARM64. Also works with Codex CLI, Claude Desktop, Claude Code and OpenCode.')}</p>

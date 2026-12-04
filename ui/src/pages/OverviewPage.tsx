@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Loading } from '@geist-ui/core'
+import { Loading } from '../components/ui'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../api'
 import type { MetricPoint, Overview } from '../types'
@@ -24,6 +24,7 @@ export function OverviewPage({refresh}:{refresh:number}){
   if(!data)return overview.error?<LoadError error={overview.error} onRetry={overview.reload}/>:<Loading/>
   return <div className="overview-page">
     <PageHeader title={t('Index overview')} description={t('Current retrieval health across your repositories.')}/>
+    {overview.error&&<LoadError error={overview.error} onRetry={overview.reload}/>}
     <MetricStrip values={[
       [t('Projects count'),data.repositories],
       [t('Indexed files'),compact(data.files)],

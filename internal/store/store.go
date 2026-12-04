@@ -28,7 +28,7 @@ type OrphanCollector interface {
 // OrphanCounts reports what one CollectOrphans sweep removed (partial counts
 // when it stops early).
 type OrphanCounts struct {
-	Snapshots, Blobs, Vectors int64
+	Snapshots, Blobs, Vectors, Metrics, Audits int64
 }
 
 type Store interface {
@@ -57,9 +57,18 @@ type Store interface {
 
 	CreateRepository(context.Context, domain.Repository) error
 	UpdateRepository(context.Context, domain.Repository) error
+	// SettleRepository updates a repository's status only when it is not paused,
+	// preventing background sync completion from clearing a concurrent Pause.
+	SettleRepository(context.Context, string, domain.RepositoryStatus, time.Time) (domain.Repository, error)
+	// UpdateRepositoryLatency updates only search_p95_ms and updated_at so
+	// searches never overwrite concurrent status/paused/snapshot updates.
+	UpdateRepositoryLatency(context.Context, string, float64, time.Time) error
 	RepositoryByID(context.Context, string) (domain.Repository, error)
 	ListRepositories(context.Context, string, bool) ([]domain.Repository, error)
 	PutBlob(context.Context, domain.Blob) error
+	// PutBlobWithChunks atomically persists a blob together with its chunks and
+	// postings so a mid-upload failure cannot leave a chunk-less zombie blob.
+	PutBlobWithChunks(context.Context, domain.Blob, []domain.Chunk, []domain.ChunkPosting) error
 	// BlobsByNames fetches a blob set in one round trip; the ACE search path
 	// resolves whole workspaces at once, where per-name queries dominate
 	// latency. Missing names are silently absent from the result.
@@ -128,7 +137,6 @@ type Store interface {
 	BlobsMissingEmbeddings(context.Context, string, int) ([]string, error)
 	CreateSnapshot(context.Context, domain.Snapshot) error
 	SnapshotByID(context.Context, string) (domain.Snapshot, error)
-	LatestSnapshot(context.Context) (domain.Snapshot, error)
 	// SetUserCheckpoint records the checkpoint a user's ACE client last
 	// resolved; UserCheckpoint reads it back. Content-addressed checkpoints
 	// are shared between users, so ownership lives in this pointer, not on
@@ -226,6 +234,10 @@ type Store interface {
 	// A negative n refunds (project deletion returns the bytes it actually
 	// freed); the counter never drops below zero.
 	AddQuotaUsage(context.Context, string, string, int64) error
+	// TryConsumeQuota atomically adds delta to today's (user, kind) counter
+	// only if the resulting total does not exceed limit, preventing concurrent
+	// TOCTOU quota bypasses.
+	TryConsumeQuota(ctx context.Context, userID, kind string, delta, limit int64) (allowed bool, used int64, err error)
 	// QuotaUsageToday returns kind -> used for the user's current day.
 	QuotaUsageToday(context.Context, string) (map[string]int64, error)
 	// QuotaUsageTodayAll returns userID -> kind -> used for the current day

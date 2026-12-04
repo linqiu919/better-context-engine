@@ -70,12 +70,22 @@ func (s *Server) autoPurgePreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) autoPurgeLoop() {
-	time.Sleep(autoPurgeWarmup)
+	timer := time.NewTimer(autoPurgeWarmup)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-s.stopCtx.Done():
+		return
+	}
 	ticker := time.NewTicker(autoPurgeInterval)
 	defer ticker.Stop()
 	for {
-		s.autoPurgeSweep(context.Background())
-		<-ticker.C
+		s.autoPurgeSweep(s.stopCtx)
+		select {
+		case <-ticker.C:
+		case <-s.stopCtx.Done():
+			return
+		}
 	}
 }
 
