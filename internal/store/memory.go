@@ -671,12 +671,12 @@ func (m *Memory) UserStorageBytes(_ context.Context, userID string) (int64, erro
 	}
 	return total, nil
 }
-func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string) error {
+func (m *Memory) DetachACEProject(_ context.Context, userID, name, branch string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	pr, ok := m.aceProjs[userID][aceKey(name, branch)]
 	if !ok {
-		return ErrNotFound
+		return "", ErrNotFound
 	}
 	delete(m.aceProjs[userID], aceKey(name, branch))
 	label := domain.ACEProjectLabel(name, branch)
@@ -685,12 +685,18 @@ func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string)
 			delete(m.jobs, id)
 		}
 	}
+	return pr.SnapshotID, nil
+}
+
+func (m *Memory) PurgeACESnapshot(_ context.Context, userID, snapID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	target := map[string]bool{}
-	for _, n := range m.snapshots[pr.SnapshotID].BlobNames {
+	for _, n := range m.snapshots[snapID].BlobNames {
 		target[n] = true
 	}
-	// Snapshots something else still needs: surviving project rows (ours is
-	// already gone) and other users' checkpoint pointers.
+	// Snapshots something else still needs: surviving project rows (the
+	// detached one is already gone) and other users' checkpoint pointers.
 	keep := map[string]bool{}
 	for _, projects := range m.aceProjs {
 		for _, p := range projects {
@@ -707,7 +713,7 @@ func (m *Memory) PurgeACEProject(_ context.Context, userID, name, branch string)
 		if s.RepositoryID != "" || keep[id] {
 			continue
 		}
-		if id == pr.SnapshotID {
+		if id == snapID {
 			doomed[id] = true
 			continue
 		}

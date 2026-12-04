@@ -152,16 +152,20 @@ type Store interface {
 	EnsureACEProject(context.Context, string, domain.ACEProjectRef) (bool, error)
 	ACEProjectRefs(context.Context, string) ([]domain.ACEProjectRef, error)
 	DeleteACEProject(context.Context, string, string, string) error
-	// PurgeACEProject physically deletes a user's archived project row
-	// (name, branch): the pointer row, its ACE index-activity jobs, every
-	// checkpoint snapshot of the same workspace (blob overlap >= 0.5 with the
-	// project's snapshot, mirroring archival dedupe) that no surviving
+	// DetachACEProject is the fast first half of deleting a user's archived
+	// project row (name, branch): it removes the pointer row and its ACE
+	// index-activity jobs and returns the snapshot ID the row pointed at
+	// (empty for a placeholder row). Returns ErrNotFound when the row does
+	// not exist. The project then no longer counts toward UserStorageBytes.
+	DetachACEProject(context.Context, string, string, string) (string, error)
+	// PurgeACESnapshot is the slow second half: it physically deletes every
+	// checkpoint snapshot of the detached project's workspace (blob overlap
+	// >= 0.5 with snapshot snapID, mirroring archival dedupe) that no
 	// project row or other user's checkpoint still references, and any blobs
 	// left unreferenced afterwards (chunks/postings/embeddings go with them).
 	// Sibling branch/worktree rows keep their snapshots and the blobs they
-	// share. Repository sync snapshots (repository_id set) are never
-	// touched. Returns ErrNotFound when the project row does not exist.
-	PurgeACEProject(context.Context, string, string, string) error
+	// share. Repository sync snapshots (repository_id set) are never touched.
+	PurgeACESnapshot(ctx context.Context, userID, snapID string) error
 	// UserHeldBlobNames reports which of the names are already referenced by
 	// one of the user's own project snapshots — the per-user view of
 	// ExistingBlobNames that upload accounting and the missing-blob probe

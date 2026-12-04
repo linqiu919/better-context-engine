@@ -226,14 +226,31 @@ func (s *Service) ACEProjectRef(ctx context.Context, userID, name, branch string
 	return domain.ACEProjectRef{}, store.ErrNotFound
 }
 
-// PurgeACEProject physically deletes a user's archived project row (name,
-// branch) and every piece of index data nothing else references (snapshots,
-// blobs, chunks, postings, embeddings — see store.PurgeACEProject for the
-// exact scope). Console-initiated; the client's cached checkpoint then
-// resolves to 410 on the next search, which makes it re-upload the workspace
-// in full.
-func (s *Service) PurgeACEProject(ctx context.Context, userID, name, branch string) error {
-	return s.store.PurgeACEProject(ctx, userID, name, branch)
+// DetachACEProject and PurgeACESnapshot together physically delete a user's
+// archived project row (name, branch) and every piece of index data nothing
+// else references (snapshots, blobs, chunks, postings, embeddings — see the
+// store methods of the same names for the exact scope). The client's cached
+// checkpoint then resolves to 410 on the next search, which makes it
+// re-upload the workspace in full.
+//
+// DetachACEProject removes only the project row (milliseconds): the project
+// leaves the console list and the user's storage total at once. Pass the
+// returned snapshot ID to PurgeACESnapshot to free the index data.
+func (s *Service) DetachACEProject(ctx context.Context, userID, name, branch string) (string, error) {
+	return s.store.DetachACEProject(ctx, userID, name, branch)
+}
+
+// PurgeACESnapshot deletes a detached project's snapshots and unreferenced
+// blobs — the cascade that takes seconds on large workspaces. Purges run one
+// at a time so a burst of deletions never stacks cascade deletes on the
+// host's IO while searches are running.
+func (s *Service) PurgeACESnapshot(ctx context.Context, userID, snapID string) error {
+	if snapID == "" {
+		return nil
+	}
+	s.purgeMu.Lock()
+	defer s.purgeMu.Unlock()
+	return s.store.PurgeACESnapshot(ctx, userID, snapID)
 }
 
 // ListACEProjects returns the caller's archived ACE projects with embedding

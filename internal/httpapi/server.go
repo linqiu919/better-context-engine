@@ -622,12 +622,15 @@ func (s *Server) myACEProjectGraph(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteMyACEProject purges one project row; ?branch= selects the row of a
-// git-aware client (empty for rows archived without branch tracking).
+// git-aware client (empty for rows archived without branch tracking). Only
+// the row removal runs in the request; the snapshot/blob cascade, which
+// takes seconds on large workspaces, finishes in the background.
 func (s *Server) deleteMyACEProject(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	name, branch := r.PathValue("name"), r.URL.Query().Get("branch")
 	before, beforeErr := s.store.UserStorageBytes(r.Context(), user.ID)
-	if err := s.indexer.PurgeACEProject(r.Context(), user.ID, name, branch); err != nil {
+	snapID, err := s.indexer.DetachACEProject(r.Context(), user.ID, name, branch)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, 404, "project not found")
 			return
@@ -635,7 +638,9 @@ func (s *Server) deleteMyACEProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	// The purge frees storage immediately; drop the cached total so the next
+	// Storage is counted through project rows, so the detach alone frees it
+	// (the background cascade only removes data no project row references);
+	// drop the cached total so the next
 	// upload quota check sees it, and refund exactly the bytes it freed to
 	// today's upload_bytes so the project can be re-uploaded without tripping
 	// the daily volume backstop. Refunding only the measured difference (not
@@ -647,7 +652,16 @@ func (s *Server) deleteMyACEProject(w http.ResponseWriter, r *http.Request) {
 	if after, err := s.store.UserStorageBytes(r.Context(), user.ID); beforeErr == nil && err == nil && before > after {
 		_ = s.store.AddQuotaUsage(r.Context(), user.ID, "upload_bytes", after-before)
 	}
-	s.audit(r.Context(), user, "ace_project.delete", "ace_project", domain.ACEProjectLabel(name, branch), "success", nil)
+	label := domain.ACEProjectLabel(name, branch)
+	s.audit(r.Context(), user, "ace_project.delete", "ace_project", label, "success", nil)
+	go func(ctx context.Context) {
+		start := time.Now()
+		if err := s.indexer.PurgeACESnapshot(ctx, user.ID, snapID); err != nil {
+			s.logger.Warn("ace project purge", "user", user.Username, "project", label, "error", err)
+			return
+		}
+		s.logger.Info("ace project purge", "user", user.Username, "project", label, "duration_ms", time.Since(start).Milliseconds())
+	}(context.WithoutCancel(r.Context()))
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
