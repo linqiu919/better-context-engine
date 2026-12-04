@@ -101,14 +101,21 @@ func (s *Server) autoPurgeSweep(ctx context.Context) {
 		for _, p := range idle {
 			// Another instance (or a console delete) may have removed the
 			// row since the listing; that is the outcome we wanted anyway.
-			if err := s.indexer.PurgeACEProject(ctx, user.ID, p.Name, p.Branch); err != nil {
+			label := domain.ACEProjectLabel(p.Name, p.Branch)
+			snapID, err := s.indexer.DetachACEProject(ctx, user.ID, p.Name, p.Branch)
+			if err != nil {
 				if !errors.Is(err, store.ErrNotFound) {
-					s.logger.Warn("auto purge: purge project", "user", user.Username, "project", domain.ACEProjectLabel(p.Name, p.Branch), "error", err)
+					s.logger.Warn("auto purge: purge project", "user", user.Username, "project", label, "error", err)
 				}
 				continue
 			}
+			// The row is gone (and its storage with it) even if the cascade
+			// below fails; leftovers are then reclaimed by the orphan GC.
 			purged++
-			s.audit(ctx, user, "ace_project.auto_purge", "ace_project", domain.ACEProjectLabel(p.Name, p.Branch), "success", map[string]any{"idle_days": user.AutoPurgeDays, "last_active_at": p.UpdatedAt})
+			s.audit(ctx, user, "ace_project.auto_purge", "ace_project", label, "success", map[string]any{"idle_days": user.AutoPurgeDays, "last_active_at": p.UpdatedAt})
+			if err := s.indexer.PurgeACESnapshot(ctx, user.ID, snapID); err != nil {
+				s.logger.Warn("auto purge: purge snapshots", "user", user.Username, "project", label, "error", err)
+			}
 		}
 		if purged > 0 {
 			s.dropStorageCache(ctx, user.ID)

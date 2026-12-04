@@ -1361,27 +1361,28 @@ func (p *Postgres) UserStorageBytes(ctx context.Context, userID string) (int64, 
 			WHERE up.user_id=$1 AND sb.blob_name=b.name)`, userID).Scan(&total)
 	return total, err
 }
-func (p *Postgres) PurgeACEProject(ctx context.Context, userID, name, branch string) error {
-	// Deleted blobs re-uploaded later get new chunk rids: drop cached state
-	// once the transaction is over (committed or not, flushing is harmless).
-	defer p.cache.flush()
+func (p *Postgres) DetachACEProject(ctx context.Context, userID, name, branch string) (string, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
 	var snapID string
-	if err := tx.QueryRowContext(ctx, `SELECT snapshot_id FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch).Scan(&snapID); err != nil {
-		return mapSQLError(err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch); err != nil {
-		return err
+	if err := tx.QueryRowContext(ctx, `DELETE FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3 RETURNING snapshot_id`, userID, name, branch).Scan(&snapID); err != nil {
+		return "", mapSQLError(err)
 	}
 	// ACE activity jobs carry no repository row; the empty repository_id
 	// guard keeps legacy repo jobs with a same-named repository alive.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM index_jobs WHERE owner_id=$1 AND repository_name=$2 AND repository_id=''`, userID, domain.ACEProjectLabel(name, branch)); err != nil {
-		return err
+		return "", err
 	}
+	return snapID, tx.Commit()
+}
+
+func (p *Postgres) PurgeACESnapshot(ctx context.Context, userID, snapID string) error {
+	// Deleted blobs re-uploaded later get new chunk rids: drop cached state
+	// once the statement is over (committed or not, flushing is harmless).
+	defer p.cache.flush()
 	// One statement resolves the deletable set and removes it. "doomed" =
 	// checkpoint snapshots of this workspace (>=50% blob overlap with the
 	// project's snapshot, same coefficient as archival dedupe) minus anything
@@ -1391,8 +1392,9 @@ func (p *Postgres) PurgeACEProject(ctx context.Context, userID, name, branch str
 	// only when no snapshot outside the doomed set and no repository file
 	// references them; chunks, postings and embeddings follow via FK cascade.
 	// History snapshots that drifted below 50% overlap survive as orphans
-	// until the nightly CollectOrphans sweep picks them up.
-	_, err = tx.ExecContext(ctx, `
+	// until the nightly CollectOrphans sweep picks them up. A project row
+	// re-archived onto snapID since the detach keeps it alive.
+	_, err := p.db.ExecContext(ctx, `
 WITH target AS (
 	SELECT blob_name FROM snapshot_blobs WHERE snapshot_id=$1
 ), tsize AS (
@@ -1422,10 +1424,7 @@ WITH target AS (
 	DELETE FROM snapshots WHERE id IN (SELECT id FROM doomed)
 )
 DELETE FROM blobs WHERE name IN (SELECT blob_name FROM dead_blobs)`, snapID, userID)
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return err
 }
 
 const (
@@ -1439,7 +1438,7 @@ const (
 	orphanBatchPause = 500 * time.Millisecond
 )
 
-// CollectOrphans is the periodic counterpart of PurgeACEProject's targeted
+// CollectOrphans is the periodic counterpart of PurgeACESnapshot's targeted
 // cleanup: checkpoint snapshots no project row or user checkpoint points at,
 // then blobs no snapshot or repository file references (chunks, postings and
 // chunk vectors follow via FK cascade), then hash_vectors no chunk uses any
@@ -1447,7 +1446,7 @@ const (
 // conditions, so concurrent uploads and a second instance running the same
 // sweep are both safe.
 func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (OrphanCounts, error) {
-	defer p.cache.flush() // see PurgeACEProject
+	defer p.cache.flush() // see PurgeACESnapshot
 	var out OrphanCounts
 	cutoff := time.Now().Add(-grace)
 	for {

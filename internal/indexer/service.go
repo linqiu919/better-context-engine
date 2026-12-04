@@ -119,6 +119,8 @@ type Service struct {
 
 	tfMu    sync.Mutex
 	tfCache map[string]*chunkStats
+
+	purgeMu sync.Mutex
 }
 
 func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service {
