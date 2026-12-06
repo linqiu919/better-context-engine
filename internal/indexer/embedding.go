@@ -164,10 +164,13 @@ func embedTextsKind(ctx context.Context, cfg EmbeddingConfig, inputs []string, k
 			if err == nil && len(vectors) != len(batch) {
 				err = fmt.Errorf("embedding server returned %d vectors for %d inputs", len(vectors), len(batch))
 			}
+			// Only reject empty vectors: cfg.Dimensions is the env fallback, not
+			// the admin-configured model's width, and vector reads already
+			// filter by dims=len(query).
 			if err == nil {
 				for _, v := range vectors {
-					if len(v) == 0 || (cfg.Dimensions > 0 && len(v) != cfg.Dimensions) {
-						err = fmt.Errorf("embedding server returned vector with %d dimensions (expected %d)", len(v), cfg.Dimensions)
+					if len(v) == 0 {
+						err = fmt.Errorf("embedding server returned an empty vector")
 						break
 					}
 				}
