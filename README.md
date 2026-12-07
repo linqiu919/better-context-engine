@@ -99,6 +99,8 @@ sequenceDiagram
 
 ## Screenshots
 
+**Workspace**
+
 | Index overview | My projects |
 | :---: | :---: |
 | ![Index overview](.github/assets/bce-overview.png) | ![My projects](.github/assets/bce-projects.png) |
@@ -110,6 +112,28 @@ sequenceDiagram
 <div align="center">
   <img src=".github/assets/bce-account.png" alt="Account settings" width="100%" />
 </div>
+
+| MCP client | Agent Skill |
+| :---: | :---: |
+| ![MCP client](.github/assets/bce-mcp.png) | ![Agent Skill](.github/assets/bce-skill.png) |
+
+**Admin console**
+
+| User management | Analytics |
+| :---: | :---: |
+| ![User management](.github/assets/bce-admin-users.png) | ![Analytics](.github/assets/bce-admin-analytics.png) |
+
+| All projects | MCP management |
+| :---: | :---: |
+| ![All projects](.github/assets/bce-admin-projects.png) | ![MCP management](.github/assets/bce-admin-mcp.png) |
+
+| System settings | Quota & rate limits |
+| :---: | :---: |
+| ![System settings](.github/assets/bce-admin-settings.png) | ![Quota & rate limits](.github/assets/bce-admin-quota.png) |
+
+| Announcements | Audit log |
+| :---: | :---: |
+| ![Announcements](.github/assets/bce-admin-announcements.png) | ![Audit log](.github/assets/bce-admin-audit.png) |
 
 ## Model configuration
 

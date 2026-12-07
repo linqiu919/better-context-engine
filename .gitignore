@@ -31,3 +31,6 @@ ui/vite.config.d.ts
 
 # logs
 *.log
+
+# screenshot script deps
+scripts/screenshots/node_modules/
