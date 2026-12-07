@@ -8,9 +8,11 @@
 
 A self-hostable code context engine — real-time indexing, three-way recall and reranking, relevant fragments to your coding agent within five seconds.
 
-[![Go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod) [![Docker](https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/bifang1199/better-context-engine) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](#quick-start) [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2)](#license)
+[![Go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod) [![Docker](https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/bifang1199/better-context-engine) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](#quick-start) [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2)](#license) [![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?logo=telegram&logoColor=white)](https://t.me/+b4fj3lJZBuEyZjQ9)
 
 English · [简体中文](README.zh-CN.md)
+
+<sub>Questions or suggestions? Click the <a href="https://t.me/+b4fj3lJZBuEyZjQ9">Telegram</a> icon to join our group and share your feedback.</sub>
 
 <sub>Friends · <a href="https://linux.do">🐧 LinuxDO</a></sub>
 
@@ -200,7 +202,7 @@ Full setup guide: [documentation](https://bce-doc.wxnext.top).
 | `EMBEDDING_PROVIDER` | `openai-compatible` | `ollama` / `openai-compatible` |
 | `EMBEDDING_URL` | `https://api.siliconflow.cn/v1` | Embedding service endpoint |
 | `EMBEDDING_MODEL` | `Qwen/Qwen3-Embedding-8B` | Code/query embedding model |
-| `EMBEDDING_DIMENSIONS` | `4096` | Vector dimensions |
+| `EMBEDDING_DIMENSIONS` | empty | Optional vector width requested from the model; empty uses the model default |
 | `RERANKER_MODEL` | `Qwen/Qwen3-Reranker-8B` | Cross-encoder rerank model (reuses the embedding provider's endpoint and key) |
 | `RERANKER_TOP_K` | `24` | Number of fused candidates sent to the reranker |
 | `ENHANCER_URL` | `https://api.siliconflow.cn/v1` | Prompt-enhancer LLM endpoint |

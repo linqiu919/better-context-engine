@@ -127,7 +127,7 @@ func Load() Config {
 		EmbeddingProvider:   env("EMBEDDING_PROVIDER", "openai-compatible"),
 		EmbeddingURL:        env("EMBEDDING_URL", "https://api.siliconflow.cn/v1"),
 		EmbeddingModel:      env("EMBEDDING_MODEL", "Qwen/Qwen3-Embedding-8B"),
-		EmbeddingDimensions: envInt("EMBEDDING_DIMENSIONS", 4096),
+		EmbeddingDimensions: envInt("EMBEDDING_DIMENSIONS", 0), // 0 = model default width
 		// The reranker shares the embedding provider/URL/key; only the model
 		// name (and top-K) is its own.
 		RerankerModel: env("RERANKER_MODEL", "Qwen/Qwen3-Reranker-8B"),

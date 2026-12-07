@@ -30,8 +30,9 @@ func (c RerankConfig) apiKey() string { return pickAPIKey(c.APIKeys) }
 
 func (c RerankConfig) enabled() bool { return c.Enabled && c.URL != "" && c.Model != "" }
 
-// rerankConfig shares the embedding provider's endpoint and credential — one
-// platform serves both models — so only the model name and top-K are its own.
+// rerankConfig shares the embedding provider's endpoint and credential by
+// default (one platform serves both models); reranker_separate switches it to
+// its own URL and key(s).
 func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
 	values := s.cachedSettings(ctx)
 	get := func(key, fallback string) string {
@@ -62,6 +63,14 @@ func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
 	// of the shared provider win, empty falls back to the global model key.
 	if keys := splitAPIKeys(values["embedding_api_key"]); len(keys) > 0 {
 		cfg.APIKeys = keys
+	}
+	// A separate reranker provider uses only its own URL and key(s): the
+	// embedding/shared credentials never leave for another vendor's endpoint.
+	if separate, _ := strconv.ParseBool(values["reranker_separate"]); separate {
+		if url := strings.TrimSpace(values["reranker_url"]); url != "" {
+			cfg.URL = url
+			cfg.APIKeys = splitAPIKeys(values["reranker_api_key"])
+		}
 	}
 	return cfg
 }

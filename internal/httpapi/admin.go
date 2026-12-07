@@ -298,10 +298,13 @@ func (s *Server) retrievalSettings(ctx context.Context) domain.RetrievalSettings
 		EmbeddingProvider:       get("embedding_provider", s.config.EmbeddingProvider),
 		EmbeddingURL:            get("embedding_url", s.config.EmbeddingURL),
 		EmbeddingModel:          get("embedding_model", s.config.EmbeddingModel),
-		EmbeddingDimensions:     getInt("embedding_dimensions", s.config.EmbeddingDimensions),
+		EmbeddingDimensions:     embeddingDimensionsValue(values["embedding_dimensions"], s.config.EmbeddingDimensions),
 		RerankerEnabled:         getBool("reranker_enabled", true),
 		RerankerModel:           get("reranker_model", s.config.RerankerModel),
 		RerankerTopK:            getInt("reranker_top_k", s.config.RerankerTopK),
+		RerankerSeparate:        getBool("reranker_separate", false),
+		RerankerURL:             strings.TrimSpace(values["reranker_url"]),
+		RerankerAPIKey:          values["reranker_api_key"],
 		EnhancerProvider:        get("enhancer_provider", "openai-compatible"),
 		EnhancerURL:             get("enhancer_url", s.config.EnhancerURL),
 		EnhancerModel:           get("enhancer_model", s.config.EnhancerModel),
@@ -314,6 +317,15 @@ func (s *Server) retrievalSettings(ctx context.Context) domain.RetrievalSettings
 		EnhancerAPIKey:          values["enhancer_api_key"],
 		UpdatedAt:               time.Now(),
 	}
+}
+
+// embeddingDimensionsValue resolves the stored optional width: an explicit
+// "0" (model default) is kept rather than replaced by the env fallback.
+func embeddingDimensionsValue(raw string, def int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && v >= 0 {
+		return v
+	}
+	return def
 }
 
 // summaryBudgetValue resolves the stored summary_budget: explicit "0" is a
@@ -352,6 +364,8 @@ func maskAPIKeys(raw string) string {
 // network payloads or the DOM.
 func redactRetrievalSettings(cfg domain.RetrievalSettings) domain.RetrievalSettings {
 	cfg.EmbeddingAPIKeyMasked = maskAPIKeys(cfg.EmbeddingAPIKey)
+	cfg.RerankerAPIKeyMasked = maskAPIKeys(cfg.RerankerAPIKey)
+	cfg.RerankerAPIKey = ""
 	cfg.EnhancerAPIKeyMasked = maskAPIKeys(cfg.EnhancerAPIKey)
 	cfg.EmbeddingAPIKey = ""
 	cfg.EnhancerAPIKey = ""
@@ -402,9 +416,14 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		domain.RetrievalSettings
 		SummaryBudget *int `json:"summary_budget"`
+		// Optional width: 0 clears it back to the model default.
+		EmbeddingDimensions *int `json:"embedding_dimensions"`
 		// The dedicated keys also need present/absent detection: submitting an
 		// explicit empty string clears the override back to the fallback key.
 		EmbeddingAPIKey *string `json:"embedding_api_key"`
+		RerankerAPIKey  *string `json:"reranker_api_key"`
+		// nil = omitted (keep); "" clears the separate reranker endpoint.
+		RerankerURL *string `json:"reranker_url"`
 		EnhancerAPIKey  *string `json:"enhancer_api_key"`
 		// nil = omitted (keep), [] = clear the OpenRouter provider list.
 		EnhancerProviders *[]string `json:"enhancer_providers"`
@@ -424,10 +443,17 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	if req.EmbeddingModel != "" {
 		current.EmbeddingModel = req.EmbeddingModel
 	}
-	if req.EmbeddingDimensions > 0 {
-		current.EmbeddingDimensions = req.EmbeddingDimensions
+	if req.EmbeddingDimensions != nil {
+		current.EmbeddingDimensions = *req.EmbeddingDimensions
 	}
 	current.RerankerEnabled = req.RerankerEnabled
+	current.RerankerSeparate = req.RerankerSeparate
+	if req.RerankerURL != nil {
+		current.RerankerURL = strings.TrimSpace(*req.RerankerURL)
+	}
+	if req.RerankerAPIKey != nil {
+		current.RerankerAPIKey = *req.RerankerAPIKey
+	}
 	if req.RerankerModel != "" {
 		current.RerankerModel = req.RerankerModel
 	}
@@ -464,8 +490,12 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	if req.EnhancerReasoningTokens != nil {
 		current.EnhancerReasoningTokens = *req.EnhancerReasoningTokens
 	}
-	if current.EmbeddingDimensions < 128 || current.EmbeddingDimensions > 8192 || current.RerankerTopK < 1 || current.RerankerTopK > 200 {
+	if (current.EmbeddingDimensions != 0 && (current.EmbeddingDimensions < 128 || current.EmbeddingDimensions > 8192)) || current.RerankerTopK < 1 || current.RerankerTopK > 200 {
 		writeError(w, 400, "invalid model dimensions or reranker top-k")
+		return
+	}
+	if current.RerankerEnabled && current.RerankerSeparate && current.RerankerURL == "" {
+		writeError(w, 400, "a separate reranker needs its own service URL")
 		return
 	}
 	if current.SummaryBudget < 0 || current.SummaryBudget > 500 {
@@ -480,7 +510,7 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "reasoning tokens must be between 0 and 8192")
 		return
 	}
-	values := map[string]string{"embedding_provider": current.EmbeddingProvider, "embedding_url": current.EmbeddingURL, "embedding_model": current.EmbeddingModel, "embedding_dimensions": strconv.Itoa(current.EmbeddingDimensions), "reranker_enabled": strconv.FormatBool(current.RerankerEnabled), "reranker_model": current.RerankerModel, "reranker_top_k": strconv.Itoa(current.RerankerTopK), "enhancer_provider": current.EnhancerProvider, "enhancer_url": current.EnhancerURL, "enhancer_model": current.EnhancerModel, "summary_model": current.SummaryModel, "summary_budget": strconv.Itoa(current.SummaryBudget), "embedding_api_key": current.EmbeddingAPIKey, "enhancer_api_key": current.EnhancerAPIKey, "enhancer_providers": strings.Join(current.EnhancerProviders, ","), "enhancer_reasoning_effort": current.EnhancerReasoningEffort, "enhancer_reasoning_tokens": strconv.Itoa(current.EnhancerReasoningTokens)}
+	values := map[string]string{"embedding_provider": current.EmbeddingProvider, "embedding_url": current.EmbeddingURL, "embedding_model": current.EmbeddingModel, "embedding_dimensions": strconv.Itoa(current.EmbeddingDimensions), "reranker_enabled": strconv.FormatBool(current.RerankerEnabled), "reranker_model": current.RerankerModel, "reranker_top_k": strconv.Itoa(current.RerankerTopK), "reranker_separate": strconv.FormatBool(current.RerankerSeparate), "reranker_url": current.RerankerURL, "reranker_api_key": current.RerankerAPIKey, "enhancer_provider": current.EnhancerProvider, "enhancer_url": current.EnhancerURL, "enhancer_model": current.EnhancerModel, "summary_model": current.SummaryModel, "summary_budget": strconv.Itoa(current.SummaryBudget), "embedding_api_key": current.EmbeddingAPIKey, "enhancer_api_key": current.EnhancerAPIKey, "enhancer_providers": strings.Join(current.EnhancerProviders, ","), "enhancer_reasoning_effort": current.EnhancerReasoningEffort, "enhancer_reasoning_tokens": strconv.Itoa(current.EnhancerReasoningTokens)}
 	if err := s.store.SetSettings(r.Context(), values); err != nil {
 		writeError(w, 500, err.Error())
 		return

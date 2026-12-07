@@ -197,7 +197,7 @@ func (s *Service) InvalidateSettingsCache() {
 func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 	ecfg := s.embeddingConfig(ctx)
 	rcfg := s.rerankConfig(ctx)
-	fp := fmt.Sprintf("%s|%s|%d|%t|%s|%d", ecfg.Provider, ecfg.Model, ecfg.Dimensions, rcfg.Enabled, rcfg.Model, rcfg.TopK)
+	fp := fmt.Sprintf("%s|%s|%d|%t|%s|%s|%d", ecfg.Provider, ecfg.Model, ecfg.Dimensions, rcfg.Enabled, rcfg.URL, rcfg.Model, rcfg.TopK)
 	// Coarse scoring can change results, so cached answers never cross the
 	// switch; off and shadow keep the exact path and the old fingerprint.
 	if mode, n := s.vectorCoarse(ctx); mode == "on" {
@@ -462,7 +462,7 @@ func (s *Service) drainMissingEmbeddings() {
 			cancel()
 			return
 		}
-		names, err := s.store.BlobsMissingEmbeddings(ctx, cfg.Model, 100)
+		names, err := s.store.BlobsMissingEmbeddings(ctx, cfg.Model, cfg.requestDimensions(), 100)
 		if err != nil {
 			slog.Warn("embedding backfill: listing missing blobs failed", "error", err)
 		}
@@ -514,8 +514,11 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	// a file are pending at once and most chunks are shared between them.
 	seenHash := map[string]bool{}
 	pending := make([]domain.Chunk, 0, len(chunks))
+	want := cfg.requestDimensions()
 	for _, c := range chunks {
-		if _, ok := existing[c.ID]; ok {
+		// A vector of another width than the configured one is stale (the
+		// width setting changed) and gets re-embedded; the upsert replaces it.
+		if v, ok := existing[c.ID]; ok && (want == 0 || len(v) == want) {
 			continue
 		}
 		if c.ContentHash != "" {
