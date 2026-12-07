@@ -99,6 +99,8 @@ sequenceDiagram
 
 ## 界面预览
 
+**工作区**
+
 | 索引概览 | 我的项目 |
 | :---: | :---: |
 | ![索引概览](.github/assets/bce-overview.png) | ![我的项目](.github/assets/bce-projects.png) |
@@ -110,6 +112,28 @@ sequenceDiagram
 <div align="center">
   <img src=".github/assets/bce-account.png" alt="账户设置" width="100%" />
 </div>
+
+| MCP 客户端 | Agent Skill |
+| :---: | :---: |
+| ![MCP 客户端](.github/assets/bce-mcp.png) | ![Agent Skill](.github/assets/bce-skill.png) |
+
+**管理后台**
+
+| 用户管理 | 数据分析 |
+| :---: | :---: |
+| ![用户管理](.github/assets/bce-admin-users.png) | ![数据分析](.github/assets/bce-admin-analytics.png) |
+
+| 全部项目 | MCP 管理 |
+| :---: | :---: |
+| ![全部项目](.github/assets/bce-admin-projects.png) | ![MCP 管理](.github/assets/bce-admin-mcp.png) |
+
+| 系统设置 | 配额与限流 |
+| :---: | :---: |
+| ![系统设置](.github/assets/bce-admin-settings.png) | ![配额与限流](.github/assets/bce-admin-quota.png) |
+
+| 公告管理 | 审计日志 |
+| :---: | :---: |
+| ![公告管理](.github/assets/bce-admin-announcements.png) | ![审计日志](.github/assets/bce-admin-audit.png) |
 
 ## 模型配置
 

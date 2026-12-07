@@ -1,0 +1,12 @@
+{
+  "name": "bce-screenshots",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "login": "node shoot.mjs login",
+    "shoot": "node shoot.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.2"
+  }
+}
