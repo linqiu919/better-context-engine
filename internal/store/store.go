@@ -144,8 +144,9 @@ type Store interface {
 	TopVectorBlobs(ctx context.Context, names []string, modelID string, query []float32, k int) ([]string, error)
 	// BlobsMissingEmbeddings lists up to limit blob names that still have
 	// chunks without a vector for the given model — the restart-recovery
-	// backfill's work queue.
-	BlobsMissingEmbeddings(context.Context, string, int) ([]string, error)
+	// backfill's work queue. dims > 0 also counts vectors of any other width
+	// as missing (a requested width changed); 0 ignores width.
+	BlobsMissingEmbeddings(ctx context.Context, modelID string, dims, limit int) ([]string, error)
 	CreateSnapshot(context.Context, domain.Snapshot) error
 	SnapshotByID(context.Context, string) (domain.Snapshot, error)
 	// SetUserCheckpoint records the checkpoint a user's ACE client last

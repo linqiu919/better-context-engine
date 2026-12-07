@@ -1441,22 +1441,22 @@ func (p *Postgres) TopVectorBlobs(ctx context.Context, names []string, modelID s
 	return out, nil
 }
 
-func (p *Postgres) BlobsMissingEmbeddings(ctx context.Context, modelID string, limit int) ([]string, error) {
+func (p *Postgres) BlobsMissingEmbeddings(ctx context.Context, modelID string, dims, limit int) ([]string, error) {
 	if limit <= 0 {
 		return []string{}, nil
 	}
-	chunkCond := `(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1)`
+	chunkCond := `(c.content_hash='' AND NOT EXISTS (SELECT 1 FROM chunk_vectors cv WHERE cv.chunk_id=c.id AND cv.model_id=$1 AND ($2=0 OR cv.dims=$2))`
 	if p.legacyChunkVec.Load() {
 		chunkCond += ` AND NOT EXISTS (SELECT 1 FROM chunk_embeddings ce WHERE ce.chunk_id=c.id AND ce.model_id=$1)`
 	}
 	chunkCond += `)`
-	hashCond := `(c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1)`
+	hashCond := `(c.content_hash<>'' AND NOT EXISTS (SELECT 1 FROM hash_vectors hv WHERE hv.content_hash=c.content_hash AND hv.model_id=$1 AND ($2=0 OR hv.dims=$2))`
 	if p.legacyHashVec.Load() {
 		hashCond += ` AND NOT EXISTS (SELECT 1 FROM hash_embeddings he WHERE he.content_hash=c.content_hash AND he.model_id=$1)`
 	}
 	hashCond += `)`
-	query := `SELECT DISTINCT c.blob_name FROM chunks c WHERE ` + chunkCond + ` OR ` + hashCond + ` LIMIT $2`
-	rows, err := p.bgDB.QueryContext(ctx, query, modelID, limit)
+	query := `SELECT DISTINCT c.blob_name FROM chunks c WHERE ` + chunkCond + ` OR ` + hashCond + ` LIMIT $3`
+	rows, err := p.bgDB.QueryContext(ctx, query, modelID, dims, limit)
 	if err != nil {
 		return nil, err
 	}

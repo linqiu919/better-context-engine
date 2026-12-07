@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +27,18 @@ type EmbeddingConfig struct {
 	// per HTTP request so heavy backfill embedding and search-time rerank
 	// spread across the accounts' separate TPM pools instead of exhausting one.
 	APIKeys    []string
+	// Dimensions is optional (0 = the model's default width). When set it is
+	// requested from OpenAI-compatible providers and enforced on the result.
 	Dimensions int
+}
+
+// requestDimensions is the width to ask for and enforce; 0 keeps the
+// model's default width. The ollama path has no such request field.
+func (c EmbeddingConfig) requestDimensions() int {
+	if c.Dimensions > 0 && !strings.EqualFold(c.Provider, "ollama") {
+		return c.Dimensions
+	}
+	return 0
 }
 
 func (c EmbeddingConfig) enabled() bool { return c.URL != "" && c.Model != "" }
@@ -83,6 +95,10 @@ func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
 		cfg.APIKeys = keys
 	}
 	cfg.Dimensions = s.defaults.EmbeddingDimensions
+	// A stored "0" means "model default" and must not fall back to the env.
+	if dims, err := strconv.Atoi(strings.TrimSpace(values["embedding_dimensions"])); err == nil && dims >= 0 {
+		cfg.Dimensions = dims
+	}
 	return cfg
 }
 
@@ -164,13 +180,18 @@ func embedTextsKind(ctx context.Context, cfg EmbeddingConfig, inputs []string, k
 			if err == nil && len(vectors) != len(batch) {
 				err = fmt.Errorf("embedding server returned %d vectors for %d inputs", len(vectors), len(batch))
 			}
-			// Only reject empty vectors: cfg.Dimensions is the env fallback, not
-			// the admin-configured model's width, and vector reads already
-			// filter by dims=len(query).
+			// The width is enforced only when one is configured (and thus
+			// requested): otherwise the model's default width stands (vector reads filter by
+			// dims=len(query)), and only empty vectors are rejected.
 			if err == nil {
+				want := cfg.requestDimensions()
 				for _, v := range vectors {
 					if len(v) == 0 {
 						err = fmt.Errorf("embedding server returned an empty vector")
+						break
+					}
+					if want > 0 && len(v) != want {
+						err = fmt.Errorf("embedding server returned %d dimensions, requested %d", len(v), want)
 						break
 					}
 				}
@@ -250,8 +271,18 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 	// Voyage carries the query/document retrieval asymmetry in input_type
 	// rather than a text prefix. Gated on the model family: other
 	// OpenAI-compatible servers may reject unknown fields.
-	if kind != "" && strings.HasPrefix(strings.ToLower(cfg.Model), "voyage") {
+	voyage := strings.HasPrefix(strings.ToLower(cfg.Model), "voyage")
+	if kind != "" && voyage {
 		body["input_type"] = kind
+	}
+	// Only when a width is configured: fixed-width models may reject the
+	// field. Voyage names it output_dimension; others use dimensions.
+	if d := cfg.requestDimensions(); d > 0 {
+		if voyage {
+			body["output_dimension"] = d
+		} else {
+			body["dimensions"] = d
+		}
 	}
 	if err := postJSON(ctx, url+"/embeddings", cfg.apiKey(), body, &response); err != nil {
 		return nil, err
@@ -293,10 +324,17 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 // and asks for that effort directly.
 func disableThinking(body map[string]any, url string, r Reasoning) {
 	body["enable_thinking"] = false
+	// Workers AI reasoning models (GLM, Kimi) read the toggle from their chat
+	// template kwargs and ignore the top-level flag; other servers may reject
+	// the unknown field, so it is sent to Cloudflare only (direct, or via AI
+	// Gateway's /compat endpoint, which names the model workers-ai/...).
+	model, _ := body["model"].(string)
+	if isCloudflareAI(url) || strings.HasPrefix(strings.ToLower(model), "workers-ai/") {
+		body["chat_template_kwargs"] = map[string]any{"enable_thinking": false}
+	}
 	if !isOpenRouter(url) {
 		return
 	}
-	model, _ := body["model"].(string)
 	effort := r.Effort
 	if effort == "" {
 		if _, ok := mandatoryReasoning.Load(model); !ok {
@@ -334,6 +372,14 @@ var ReasoningEfforts = []string{"", "minimal", "low", "medium", "high"}
 var mandatoryReasoning sync.Map
 
 func isOpenRouter(url string) bool { return strings.Contains(strings.ToLower(url), "openrouter") }
+
+// isCloudflareAI matches Workers AI's OpenAI-compatible endpoint, directly or
+// through AI Gateway.
+func isCloudflareAI(url string) bool {
+	u := strings.ToLower(url)
+	return (strings.Contains(u, "api.cloudflare.com") && strings.Contains(u, "/ai/")) ||
+		(strings.Contains(u, "gateway.ai.cloudflare.com") && strings.Contains(u, "workers-ai"))
+}
 
 // applyChatOptions is the single hook every enhancer-side chat call passes
 // its body through: the thinking policy, plus OpenRouter provider routing.

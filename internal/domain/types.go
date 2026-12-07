@@ -410,12 +410,20 @@ type RetrievalSettings struct {
 	EmbeddingProvider   string `json:"embedding_provider"`
 	EmbeddingURL        string `json:"embedding_url"`
 	EmbeddingModel      string `json:"embedding_model"`
-	EmbeddingDimensions int    `json:"embedding_dimensions"`
+	// EmbeddingDimensions is optional: 0 keeps the model's default width;
+	// a value is requested from the provider (output_dimension on Voyage,
+	// dimensions elsewhere) and enforced on the returned vectors.
+	EmbeddingDimensions int `json:"embedding_dimensions"`
 	// The reranker shares the embedding provider/URL/key; it only carries its
 	// own model name and top-K.
 	RerankerEnabled bool   `json:"reranker_enabled"`
 	RerankerModel   string `json:"reranker_model"`
 	RerankerTopK    int    `json:"reranker_top_k"`
+	// RerankerSeparate points the reranker at its own provider (RerankerURL +
+	// RerankerAPIKey) instead of the embedding endpoint and key. Off by
+	// default; the embedding credentials are never sent to a separate URL.
+	RerankerSeparate bool   `json:"reranker_separate"`
+	RerankerURL      string `json:"reranker_url"`
 	// The enhancer/summary path mirrors the embedding block: its own
 	// provider, endpoint and dedicated key(s). Provider is informational for
 	// now (every option speaks the OpenAI chat protocol, ollama included).
@@ -442,6 +450,8 @@ type RetrievalSettings struct {
 	EmbeddingAPIKey       string    `json:"embedding_api_key"`
 	EnhancerAPIKey        string    `json:"enhancer_api_key"`
 	EmbeddingAPIKeyMasked string    `json:"embedding_api_key_masked,omitempty"`
+	RerankerAPIKey        string    `json:"reranker_api_key"`
+	RerankerAPIKeyMasked  string    `json:"reranker_api_key_masked,omitempty"`
 	EnhancerAPIKeyMasked  string    `json:"enhancer_api_key_masked,omitempty"`
 	UpdatedAt             time.Time `json:"updated_at"`
 }

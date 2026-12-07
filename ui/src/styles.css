@@ -1671,6 +1671,15 @@ code::after {
 .mc-feature-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .mc-feature-head strong { display: block; font-size: 12px; }
 .mc-feature-head small { display: block; margin-top: 2px; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
+/* Second-level switch inside a feature block (separate reranker provider):
+   a dashed rule sets it apart from the model fields above. */
+.mc-subfeature {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
 .settings-section + .settings-section {
   margin-top: 22px;
   padding-top: 20px;

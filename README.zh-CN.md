@@ -8,9 +8,11 @@
 
 可自部署的代码上下文引擎：实时索引，三路召回加重排，5 秒内把相关代码片段交给 AI 编程助手。
 
-[![Go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod) [![Docker](https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/bifang1199/better-context-engine) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](#快速开始) [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2)](#许可证)
+[![Go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod) [![Docker](https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/bifang1199/better-context-engine) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](#快速开始) [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2)](#许可证) [![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?logo=telegram&logoColor=white)](https://t.me/+b4fj3lJZBuEyZjQ9)
 
 [English](README.md) · 简体中文
+
+<sub>遇到问题或有建议？点击 <a href="https://t.me/+b4fj3lJZBuEyZjQ9">Telegram</a> 图标加入群组反馈。</sub>
 
 <sub>友链 · <a href="https://linux.do">🐧 LinuxDO</a></sub>
 
@@ -200,7 +202,7 @@ go run ./cmd/server
 | `EMBEDDING_PROVIDER` | `openai-compatible` | 可选 `ollama` / `openai-compatible` |
 | `EMBEDDING_URL` | `https://api.siliconflow.cn/v1` | Embedding 服务端点 |
 | `EMBEDDING_MODEL` | `Qwen/Qwen3-Embedding-8B` | 代码/查询嵌入模型 |
-| `EMBEDDING_DIMENSIONS` | `4096` | 向量维度 |
+| `EMBEDDING_DIMENSIONS` | 空 | 选填，向模型请求的向量维度；留空用模型默认 |
 | `RERANKER_MODEL` | `Qwen/Qwen3-Reranker-8B` | 交叉编码器重排模型（复用嵌入提供商的端点与 Key） |
 | `RERANKER_TOP_K` | `24` | 送入重排的融合候选数量 |
 | `ENHANCER_URL` | `https://api.siliconflow.cn/v1` | 提示增强 LLM 端点 |

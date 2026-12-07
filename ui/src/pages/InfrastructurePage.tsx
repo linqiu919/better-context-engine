@@ -22,10 +22,12 @@ export function InfrastructurePage(){
   // stored credentials while an explicit edit or clear sends the new value.
   const [embedKeyDirty,setEmbedKeyDirty]=useState(false)
   const [enhancerKeyDirty,setEnhancerKeyDirty]=useState(false)
+  const [rerankKeyDirty,setRerankKeyDirty]=useState(false)
   // An edit makes the last save outcome stale: drop the "saved" / error line.
   const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);setSaved(false);setError('')}
   const save=async()=>{
     if(!settings)return
+    if(settings.reranker_enabled&&settings.reranker_separate&&!settings.reranker_url.trim()){setSaved(false);setError(t('A separate reranker needs its own service URL.'));return}
     setBusy(true);setSaved(false);setError('')
     try{
       const payload:Record<string,unknown>={...settings}
@@ -33,10 +35,13 @@ export function InfrastructurePage(){
       delete payload.enhancer_api_key
       delete payload.embedding_api_key_masked
       delete payload.enhancer_api_key_masked
+      delete payload.reranker_api_key
+      delete payload.reranker_api_key_masked
+      if(rerankKeyDirty)payload.reranker_api_key=settings.reranker_api_key
       if(embedKeyDirty)payload.embedding_api_key=settings.embedding_api_key
       if(enhancerKeyDirty)payload.enhancer_api_key=settings.enhancer_api_key
       setSettings(await api<RetrievalSettings>('/api/v1/admin/settings/retrieval',{method:'PATCH',...jsonBody(payload)}))
-      setEmbedKeyDirty(false);setEnhancerKeyDirty(false)
+      setEmbedKeyDirty(false);setEnhancerKeyDirty(false);setRerankKeyDirty(false)
       setSaved(true)
     }catch(e){setError((e as Error).message)}
     finally{setBusy(false)}
@@ -59,7 +64,7 @@ export function InfrastructurePage(){
           <header className="model-card-head">
             <span className="mc-eyebrow">SEMANTIC · EMBEDDING + RERANK</span>
             <h3>{t('Embedding & reranker')}</h3>
-            <p>{t('Both models come from the same provider: one endpoint and key, two model names.')}</p>
+            <p>{settings.reranker_enabled&&settings.reranker_separate?t('Embedding and reranker connect to their own providers.'):t('Both models come from the same provider: one endpoint and key, two model names.')}</p>
           </header>
           <div className="mc-cluster">
             <span className="mc-cluster-label">{t('Connection')}</span>
@@ -73,7 +78,7 @@ export function InfrastructurePage(){
             <span className="mc-cluster-label">{t('Models')}</span>
             <div className="mc-row mc-row-model">
               <Setting label={t('Embedding model')}><input value={settings.embedding_model} onChange={e=>update('embedding_model',e.target.value)} placeholder="voyage-code-4"/></Setting>
-              <Setting label={t('Dimensions')}><input type="number" min="128" max="8192" value={settings.embedding_dimensions} onChange={e=>update('embedding_dimensions',Number(e.target.value)||0)}/></Setting>
+              <Setting label={t('Dimensions')}><input type="number" min="128" max="8192" value={settings.embedding_dimensions||''} placeholder={t('Model default')} onChange={e=>update('embedding_dimensions',Number(e.target.value)||0)}/></Setting>
             </div>
             <div className="mc-feature">
               <div className="mc-feature-head">
@@ -86,6 +91,23 @@ export function InfrastructurePage(){
               {settings.reranker_enabled&&<div className="mc-row mc-row-model">
                 <Setting label={t('Reranker model')}><input value={settings.reranker_model} onChange={e=>update('reranker_model',e.target.value)} placeholder="rerank-2.5"/></Setting>
                 <Setting label={t('Reranker Top-K')}><input type="number" min="1" max="200" value={settings.reranker_top_k} onChange={e=>update('reranker_top_k',Number(e.target.value)||0)}/></Setting>
+              </div>}
+              {settings.reranker_enabled&&<div className="mc-subfeature">
+                <div className="mc-feature-head">
+                  <div>
+                    <strong>{t('Separate reranker service')}</strong>
+                    <small>{settings.reranker_separate?t('Reranking uses the endpoint and keys below; the embedding keys are never sent there.'):t('Off: reranking uses the embedding service URL and API keys above.')}</small>
+                  </div>
+                  <label className="toggle"><input type="checkbox" checked={settings.reranker_separate} onChange={e=>update('reranker_separate',e.target.checked)}/><span/></label>
+                </div>
+                {settings.reranker_separate&&<>
+                  <div className="setting-field">
+                    <span>{t('Reranker service URL')}</span>
+                    <input value={settings.reranker_url} onChange={e=>update('reranker_url',e.target.value)} placeholder="https://api.jina.ai/v1"/>
+                    <small className="setting-hint">{t('Jina/Cohere-compatible endpoint; /rerank is appended automatically.')}</small>
+                  </div>
+                  <ApiKeysField masked={settings.reranker_api_key_masked||''} value={settings.reranker_api_key} dirty={rerankKeyDirty} onChange={(v,dirty)=>{setRerankKeyDirty(dirty);update('reranker_api_key',v)}}/>
+                </>}
               </div>}
             </div>
           </div>

@@ -112,7 +112,13 @@ func (s *Service) startTermExpand(ctx context.Context, query string) <-chan quer
 			"max_tokens": 256,
 		}
 		if err := cfg.postChat(ectx, url, body, &response); err != nil || len(response.Choices) == 0 {
-			slog.Warn("term expand: request failed", "err", err, "ms", time.Since(started).Milliseconds())
+			// The search finishing first cancels ctx by design (expansion is
+			// never waited on); only real failures and timeouts are warnings.
+			if ctx.Err() != nil {
+				slog.Debug("term expand: abandoned after search finished", "ms", time.Since(started).Milliseconds())
+			} else {
+				slog.Warn("term expand: request failed", "err", err, "ms", time.Since(started).Milliseconds())
+			}
 			ch <- queryExpansion{}
 			return
 		}

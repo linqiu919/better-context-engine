@@ -173,6 +173,21 @@ func (s *Service) probeKeys(ctx context.Context, dedicated, targetURL, savedKeyS
 	return splitAPIKeys(s.defaults.ModelAPIKey)
 }
 
+// rerankProbeKeys resolves a separate reranker's test credentials: the form's
+// key wins; otherwise the stored reranker key is reused only for the saved
+// reranker origin. Unlike probeKeys there is no fallback to the shared model
+// key — the runtime never sends it to a separate reranker either.
+func (s *Service) rerankProbeKeys(ctx context.Context, dedicated, targetURL string) []string {
+	if keys := splitAPIKeys(dedicated); len(keys) > 0 {
+		return keys
+	}
+	values, _ := s.store.GetSettings(ctx)
+	if saved := strings.TrimSpace(values["reranker_url"]); saved != "" && sameProbeOrigin(targetURL, saved) {
+		return splitAPIKeys(values["reranker_api_key"])
+	}
+	return nil
+}
+
 func runCheck(ctx context.Context, name, model string, probe func(context.Context) (string, error)) ModelCheck {
 	check := ModelCheck{Name: name, Model: model}
 	if strings.TrimSpace(model) == "" {
@@ -193,7 +208,7 @@ func runCheck(ctx context.Context, name, model string, probe func(context.Contex
 }
 
 // TestSemanticModels probes the embedding model and, when enabled, the
-// reranker sharing its endpoint and key.
+// reranker — on the embedding endpoint and key, or on its own when separate.
 func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSettings) []ModelCheck {
 	if strings.TrimSpace(rs.EmbeddingURL) == "" {
 		return []ModelCheck{{Name: "embedding", Model: rs.EmbeddingModel, Detail: "service URL is not configured"}}
@@ -220,6 +235,16 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 	})}
 	if rs.RerankerEnabled {
 		rcfg := RerankConfig{Enabled: true, URL: rs.EmbeddingURL, Model: rs.RerankerModel, APIKeys: keys}
+		if rs.RerankerSeparate {
+			url := strings.TrimSpace(rs.RerankerURL)
+			if url == "" {
+				return append(checks, ModelCheck{Name: "reranker", Model: rs.RerankerModel, Detail: "separate reranker service URL is not configured"})
+			}
+			if err := validateProbeURL(url); err != nil {
+				return append(checks, ModelCheck{Name: "reranker", Model: rs.RerankerModel, Detail: err.Error()})
+			}
+			rcfg.URL, rcfg.APIKeys = url, s.rerankProbeKeys(ctx, rs.RerankerAPIKey, url)
+		}
 		checks = append(checks, runCheck(ctx, "reranker", rs.RerankerModel, func(ctx context.Context) (string, error) {
 			scores, err := rerankDocuments(ctx, rcfg, "parse json request body", []string{
 				"func decode(r *http.Request, v any) error { return json.NewDecoder(r.Body).Decode(v) }",
