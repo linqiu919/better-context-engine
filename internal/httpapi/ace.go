@@ -424,7 +424,9 @@ func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
 		"merged", merged,
 		"embed_wait_ms", result.Stages.EmbedWaitMS, "expand_ready", result.Stages.ExpandReady,
 		"rerank_ms", result.Stages.RerankMS, "rerank_budget_ms", result.Stages.RerankBudgetMS, "reranked", result.Stages.Reranked,
-		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS, "load_ms", result.Stages.LoadMS)
+		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS, "load_ms", result.Stages.LoadMS,
+		"bm25_ms", result.Stages.BM25MS, "vector_ms", result.Stages.VectorMS, "inline_ms", int(result.InlineEmbedMS),
+		"fuse_ms", result.Stages.FuseMS, "tail_ms", result.Stages.TailMS)
 	s.recordACEUsage(r, "retrieval", int64(result.TokenEstimate))
 	writeJSON(w, 200, map[string]any{"formatted_retrieval": result.FormattedRetrieval, "checkpoint_id": checkpointID, "retrieval_status": newRetrievalStatus(result)})
 }

@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1174,6 +1175,76 @@ func (p *Postgres) VectorScores(ctx context.Context, chunks []domain.Chunk, mode
 		}
 	}
 	return out, nil
+}
+
+// CoarseVectorScores implements store.CoarseVectorScorer. Stage one reads
+// only the inline 128-byte sketches (no TOAST detoasting) and keeps the n
+// hashes nearest by hamming distance — sketch-less rows first, so a backfill
+// gap never drops a chunk — with ties broken by hash for reproducibility.
+// Stage two is plain VectorScores over those plus every legacy chunk.
+func (p *Postgres) CoarseVectorScores(ctx context.Context, chunks []domain.Chunk, modelID string, query []float32, n int) (map[string]float64, []string, error) {
+	seen := map[string]bool{}
+	hashes := []string{}
+	for _, c := range chunks {
+		if c.ContentHash != "" && !seen[c.ContentHash] {
+			seen[c.ContentHash] = true
+			hashes = append(hashes, c.ContentHash)
+		}
+	}
+	if n <= 0 || len(hashes) <= n || len(query) == 0 {
+		scores, err := p.VectorScores(ctx, chunks, modelID, query)
+		return scores, nil, err
+	}
+	type coarseRow struct {
+		hash string
+		dist sql.NullFloat64
+	}
+	rows := make([]coarseRow, 0, len(hashes))
+	err := p.queryIndexed(ctx, `
+		WITH q AS (SELECT binary_quantize($1::vector) AS s)
+		SELECT content_hash, sketch <~> (SELECT s FROM q) FROM hash_vectors
+		 WHERE model_id=$2 AND dims=$3 AND content_hash = ANY($4)`,
+		[]any{formatVector(query), modelID, len(query), hashes}, func(r *sql.Rows) error {
+			var row coarseRow
+			if err := r.Scan(&row.hash, &row.dist); err != nil {
+				return err
+			}
+			rows = append(rows, row)
+			return nil
+		})
+	if err != nil {
+		return nil, nil, err
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.dist.Valid != b.dist.Valid {
+			return !a.dist.Valid
+		}
+		if a.dist.Float64 != b.dist.Float64 {
+			return a.dist.Float64 < b.dist.Float64
+		}
+		return a.hash < b.hash
+	})
+	keep := make(map[string]bool, n)
+	for i := 0; i < len(rows) && i < n; i++ {
+		keep[rows[i].hash] = true
+	}
+	present := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		present[row.hash] = true
+	}
+	refine := make([]domain.Chunk, 0, n)
+	skipped := []string{}
+	for _, c := range chunks {
+		switch {
+		case c.ContentHash == "" || keep[c.ContentHash]:
+			refine = append(refine, c)
+		case present[c.ContentHash]:
+			skipped = append(skipped, c.ID)
+		}
+	}
+	scores, err := p.VectorScores(ctx, refine, modelID, query)
+	return scores, skipped, err
 }
 
 // queryNoJIT runs one read query with JIT compilation off for its

@@ -25,6 +25,17 @@ type OrphanCollector interface {
 	CollectOrphans(ctx context.Context, grace time.Duration) (OrphanCounts, error)
 }
 
+// CoarseVectorScorer is implemented by stores that keep a binary-quantized
+// sketch next to each full-precision vector. CoarseVectorScores is
+// VectorScores narrowed by the sketch: only the n hash-keyed chunks nearest by
+// hamming distance (plus legacy and sketch-less ones) get exact scores;
+// skipped lists the chunks that do have a vector but fell outside the n, so
+// callers must not treat them as missing. Approximate by design — callers opt
+// in through the vector_coarse_mode setting.
+type CoarseVectorScorer interface {
+	CoarseVectorScores(ctx context.Context, chunks []domain.Chunk, modelID string, query []float32, n int) (scores map[string]float64, skipped []string, err error)
+}
+
 // OrphanCounts reports what one CollectOrphans sweep removed (partial counts
 // when it stops early).
 type OrphanCounts struct {
