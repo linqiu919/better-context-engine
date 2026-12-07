@@ -86,6 +86,10 @@ type SearchStages struct {
 	Broad          bool
 	BroadMS        int // whole broad stage: decompose wait plus the second rerank
 	LoadMS         int // blob loading plus candidate collection (chunk reads, line splitting)
+	BM25MS         int // BM25 postings read and scoring (runs alongside the embed wait and vector scoring)
+	VectorMS       int // VectorScores database read, excluding inline embedding
+	FuseMS         int // first-pass expansion-term fusion (a second postings read)
+	TailMS         int // curation, relation expansion, budget selection and formatting
 }
 
 // ModelDefaults carries environment-level model configuration; admin settings
@@ -193,7 +197,13 @@ func (s *Service) InvalidateSettingsCache() {
 func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 	ecfg := s.embeddingConfig(ctx)
 	rcfg := s.rerankConfig(ctx)
-	return fmt.Sprintf("%s|%s|%d|%t|%s|%d", ecfg.Provider, ecfg.Model, ecfg.Dimensions, rcfg.Enabled, rcfg.Model, rcfg.TopK)
+	fp := fmt.Sprintf("%s|%s|%d|%t|%s|%d", ecfg.Provider, ecfg.Model, ecfg.Dimensions, rcfg.Enabled, rcfg.Model, rcfg.TopK)
+	// Coarse scoring can change results, so cached answers never cross the
+	// switch; off and shadow keep the exact path and the old fingerprint.
+	if mode, n := s.vectorCoarse(ctx); mode == "on" {
+		fp += fmt.Sprintf("|coarse%d", n)
+	}
+	return fp
 }
 
 func BlobName(path, content string) string {
@@ -997,9 +1007,12 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// background while the semantic path proceeds; each writes only its own
 	// candidate field (lex vs semantic).
 	lexDone := make(chan struct{})
+	var bm25MS int // written before close(lexDone), read after <-lexDone
 	go func() {
 		defer close(lexDone)
+		bm25Start := time.Now()
 		s.bm25Score(ctx, candidates, codeTokens(query))
+		bm25MS = int(time.Since(bm25Start).Milliseconds())
 	}()
 	structuralTerms := tokens(query)
 	for _, cand := range candidates {
@@ -1018,8 +1031,11 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	case <-time.After(queryEmbedWait):
 	}
 	stages.EmbedWaitMS = int(time.Since(waitStart).Milliseconds())
+	semStart := time.Now()
 	semRank, degraded, inlineEmbedMS := s.semanticRank(ctx, embedRes, candidates, deadline, lexDone)
+	stages.VectorMS = max(0, int(time.Since(semStart).Milliseconds())-int(inlineEmbedMS))
 	<-lexDone
+	stages.BM25MS = bm25MS
 	lexRank := rankBy(candidates, func(c *candidate) float64 { return c.lex })
 
 	fused := map[int]float64{}
@@ -1042,7 +1058,9 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 			expandCh = nil // single write; a second receive would hang
 			stages.ExpandReady = true
 			if len(expansion.Terms) > 0 {
+				fuseStart := time.Now()
 				s.fuseExpandedTerms(ctx, candidates, expansion.Terms, fused)
+				stages.FuseMS = int(time.Since(fuseStart).Milliseconds())
 			}
 		default:
 		}
@@ -1177,6 +1195,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	}
 	// Curation: per-file diversity cap, adjacent-span merging and small-span
 	// padding shape the final context window.
+	tailStart := time.Now()
 	limit, fileCap := maxHits, perFileCap
 	if broad {
 		limit, fileCap = broadMaxHits, broadPerFileCap
@@ -1242,6 +1261,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 		confidence = "low"
 	}
 	formatted := format(selected, related, confidence == "low", broad, degraded)
+	stages.TailMS = int(time.Since(tailStart).Milliseconds())
 	return SearchResponse{FormattedRetrieval: formatted, Hits: selected, RelatedSymbols: related, Confidence: confidence, DurationMS: math.Round(time.Since(started).Seconds()*100000) / 100, InlineEmbedMS: math.Round(inlineEmbedMS*100) / 100, CandidateCount: len(candidates), TokenEstimate: used, Degraded: degraded, Stages: stages}
 }
 
@@ -1360,9 +1380,15 @@ func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidat
 		ids = append(ids, c.chunk.ID)
 		chunks = append(chunks, c.chunk)
 	}
-	scores, err := s.store.VectorScores(ctx, chunks, q.cfg.Model, q.vec)
+	scores, skipped, err := s.vectorScores(ctx, chunks, q.cfg.Model, q.vec)
 	if err != nil {
 		return nil, true, 0
+	}
+	// Coarse mode leaves chunks outside the refined set unscored on purpose;
+	// they have vectors and must not be embedded inline.
+	notMissing := make(map[string]bool, len(skipped))
+	for _, id := range skipped {
+		notMissing[id] = true
 	}
 	// Vectors can be missing right after an upload (backfill still running),
 	// after an embedding-model switch, or — transiently — while the pgvector
@@ -1372,7 +1398,7 @@ func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidat
 	// even the first search answers with the semantic path.
 	missing := make([]string, 0)
 	for _, id := range ids {
-		if _, ok := scores[id]; !ok {
+		if _, ok := scores[id]; !ok && !notMissing[id] {
 			missing = append(missing, id)
 		}
 	}
