@@ -12,6 +12,8 @@ export type BceUsageDay = { day:string; endpoint:string; calls:number; units:num
 export type BceProject = { name:string; branch?:string; worktree?:boolean; owner_id?:string; owner_username?:string; snapshot_id:string; file_count:number; chunk_count:number; embedded_count:number; storage_bytes:number; updated_at:string }
 export type ManagedProjectGit = { remote_url:string; auth_type:'none'|'pat'|string; has_credential:boolean; has_webhook:boolean; sync_interval_min:number; status:'idle'|'queued'|'syncing'|'error'|string; last_error?:string; last_sync_at?:string; next_sync_at?:string; sync_requested_at?:string }
 export type GitPolicy = { can_create_git:boolean; allow_http:boolean; allow_private_hosts:boolean; allowed_hosts:string[] }
+export type GitProbeResult = { ok:boolean; default_branch:string; branches:string[]; truncated?:boolean }
+export type ManagedGitSyncRun = { id:string; project_id:string; trigger:string; status:'success'|'noop'|'error'|string; branch:string; commit?:string; files:number; uploaded:number; duration_ms:number; error?:string; started_at:string; finished_at:string }
 // ManagedProject: a cloud project (kind 'managed'), either push-synced (git absent) or remote Git synced (git present).
 export type ManagedProject = BceProject & { id:string; kind:'managed'; commit:string; published_at?:string; created_at:string; git?:ManagedProjectGit; webhook_secret?:string }
 // ProjectRow is one row of the merged project list: an MCP project, or a managed one.

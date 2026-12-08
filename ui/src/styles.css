@@ -3797,8 +3797,32 @@ html[lang="en"] .slogan em { font-size: .8em; }
 }
 .modal-title-row { display: flex; align-items: center; gap: 8px; }
 .modal-mode-switch { margin: 10px 0 4px; }
-.modal-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.modal-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; }
 @media (max-width: 560px) { .modal-two-col { grid-template-columns: 1fr; } }
+.probe-block { display: flex; flex-direction: column; gap: 6px; }
+.probe-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.probe-status { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.probe-status.ok { color: var(--ok); }
+.branch-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.branch-mode-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--blue);
+  font-size: 11px;
+  cursor: pointer;
+}
+.branch-mode-link:hover { text-decoration: underline; }
+.sync-history-panel { margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }
+.sync-history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.sync-runs-wrap { box-shadow: none; }
+.sync-runs-table th, .sync-runs-table td { padding: 8px 10px; font-size: 12px; }
+.sync-run-version { display: inline-flex; align-items: center; gap: 4px; }
+.mono-cell { font-family: var(--font-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sync-run-err-row td { padding-top: 0; padding-bottom: 10px; border-top: 0; }
+.sync-run-err { display: block; font-size: 11px; color: var(--bad); font-family: var(--font-mono); word-break: break-word; line-height: 1.5; }
+.status-pill.neutral { border-color: var(--line-strong); color: var(--muted); }
+.status-dot.neutral { background: var(--muted); }
 .repo-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .repo-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #root code.commit-sha { font: 10px var(--font-mono); color: var(--muted); margin-left: 4px; }

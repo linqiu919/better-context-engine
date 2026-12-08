@@ -20,9 +20,105 @@ import (
 )
 
 const (
-	maxFileBytes = 1024 * 1024 // matches cmd/agent per-file cap
-	maxFiles     = 50000       // matches server publish limit
+	maxFileBytes     = 1024 * 1024 // matches cmd/agent per-file cap
+	maxFiles         = 50000       // matches server publish limit
+	maxProbeBranches = 200         // cap remote branch list returned to the UI
 )
+
+// ProbeResult holds the remote repository's default branch and available
+// branches discovered via `git ls-remote --symref`.
+type ProbeResult struct {
+	DefaultBranch string   `json:"default_branch"`
+	Branches      []string `json:"branches"`
+	Truncated     bool     `json:"truncated,omitempty"`
+}
+
+// ProbeRemote verifies connectivity and credentials against a remote Git
+// repository through the SSRF-filtering proxy and returns its default branch
+// and head branch list without cloning any objects.
+func ProbeRemote(ctx context.Context, req Request) (ProbeResult, error) {
+	proxy, err := startSyncProxy(req.Policy)
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	defer proxy.Close()
+	tmpHome, err := os.MkdirTemp("", "bce-git-probe-*")
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	defer os.RemoveAll(tmpHome)
+	pctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := runGit(pctx, tmpHome, proxy.proxyURL, req, "ls-remote", "--symref", "--", req.RemoteURL, "HEAD", "refs/heads/*")
+	if err != nil {
+		return ProbeResult{}, err
+	}
+	var defaultBranch string
+	seen := map[string]struct{}{}
+	branches := make([]string, 0, 16)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "ref:") {
+			fields := strings.Fields(line)
+			if len(fields) >= 3 && fields[2] == "HEAD" && strings.HasPrefix(fields[1], "refs/heads/") {
+				cand := strings.TrimPrefix(fields[1], "refs/heads/")
+				if ValidateBranch(cand) == nil {
+					defaultBranch = cand
+				}
+			}
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.HasPrefix(fields[1], "refs/heads/") {
+			name := strings.TrimPrefix(fields[1], "refs/heads/")
+			if ValidateBranch(name) != nil {
+				continue
+			}
+			if _, dup := seen[name]; dup {
+				continue
+			}
+			seen[name] = struct{}{}
+			branches = append(branches, name)
+		}
+	}
+	sort.Strings(branches)
+	if defaultBranch == "" {
+		for _, pref := range []string{"main", "master"} {
+			if _, ok := seen[pref]; ok {
+				defaultBranch = pref
+				break
+			}
+		}
+		if defaultBranch == "" && len(branches) > 0 {
+			defaultBranch = branches[0]
+		}
+	}
+	if defaultBranch != "" {
+		if _, ok := seen[defaultBranch]; ok {
+			ordered := make([]string, 0, len(branches))
+			ordered = append(ordered, defaultBranch)
+			for _, b := range branches {
+				if b != defaultBranch {
+					ordered = append(ordered, b)
+				}
+			}
+			branches = ordered
+		}
+	}
+	truncated := false
+	if len(branches) > maxProbeBranches {
+		branches = branches[:maxProbeBranches]
+		truncated = true
+	}
+	return ProbeResult{
+		DefaultBranch: defaultBranch,
+		Branches:      branches,
+		Truncated:     truncated,
+	}, nil
+}
 
 // Request specifies one remote Git probe or shallow sync operation.
 type Request struct {

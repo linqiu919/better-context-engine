@@ -39,9 +39,10 @@ type Memory struct {
 	bceProjs   map[string]map[string]domain.BCEProject // userID -> bceKey(name, branch) -> archive
 	quotaUsage map[string]int64                        // key: userID|day|kind
 	apiTokens  map[string]domain.APIToken              // token ID -> token
-	managed    map[string]domain.ManagedProject        // project ID -> project (OwnerID set)
-	managedGit map[string]domain.ManagedProjectGit     // project ID -> remote Git sync config
-	gitLease   map[string]time.Time                    // project ID -> active worker lease
+	managed        map[string]domain.ManagedProject        // project ID -> project (OwnerID set)
+	managedGit     map[string]domain.ManagedProjectGit     // project ID -> remote Git sync config
+	managedGitRuns map[string][]domain.ManagedGitSyncRun   // project ID -> newest-first sync history
+	gitLease       map[string]time.Time                    // project ID -> active worker lease
 }
 
 func NewMemory() *Memory {
@@ -55,7 +56,8 @@ func NewMemory() *Memory {
 		bceProjs: map[string]map[string]domain.BCEProject{}, quotaUsage: map[string]int64{},
 		announces: map[string]domain.Announcement{}, annDismiss: map[string]string{},
 		apiTokens: map[string]domain.APIToken{}, managed: map[string]domain.ManagedProject{},
-		managedGit: map[string]domain.ManagedProjectGit{}, gitLease: map[string]time.Time{},
+		managedGit: map[string]domain.ManagedProjectGit{}, managedGitRuns: map[string][]domain.ManagedGitSyncRun{},
+		gitLease: map[string]time.Time{},
 	}
 }
 
