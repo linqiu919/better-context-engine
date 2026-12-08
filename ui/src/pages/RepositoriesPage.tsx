@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { BookOpen, Box, GitBranch, Info, Plus, RefreshCw, Search, Settings, Share2, Trash2 } from '@geist-ui/icons'
+import { BookOpen, Box, Clock, GitBranch, Info, Plus, RefreshCw, Search, Settings, Share2, Trash2 } from '@geist-ui/icons'
 import { ApiError, api, jsonBody } from '../api'
 import type { BceProject, GitPolicy, ManagedProject, ProjectRow } from '../types'
 import { useI18n } from '../i18n'
@@ -17,7 +17,7 @@ import { ErrorBoundary } from '../components/ErrorBoundary'
 import { indexState } from '../lib/indexState'
 import { useGlide } from '../hooks/useGlide'
 import { ProjectGuideModal } from '../components/ProjectGuideModal'
-import { GitSyncModal, SYNC_INTERVALS, WebhookRevealModal, gitPolicyHint, syncIntervalLabel } from '../components/GitSyncModal'
+import { BranchField, GitProbeBar, GitSyncModal, SYNC_INTERVALS, WebhookRevealModal, gitPolicyHint, syncIntervalLabel, useGitProbe } from '../components/GitSyncModal'
 import { bytes, compact, formatDate, projectLabel } from '../lib/format'
 
 // Lazy: force-graph (canvas + d3 modules) only downloads when a graph opens.
@@ -63,7 +63,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
   const {page,setPage,paged,total,size}=usePaged(filtered,fit)
   const [graphProject,setGraphProject]=useState<ProjectRow|null>(null)
   const [guideProject,setGuideProject]=useState<ProjectRow|null>(null)
-  const [gitEditProject,setGitEditProject]=useState<ProjectRow|null>(null)
+  const [gitModal,setGitModal]=useState<{project:ProjectRow;tab:'settings'|'history'}|null>(null)
   const [webhookReveal,setWebhookReveal]=useState<{id:string;title:string;secret:string}|null>(null)
   const [syncingID,setSyncingID]=useState('')
   const [syncError,setSyncError]=useState('')
@@ -155,7 +155,8 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
           <td>{formatDate(p.updated_at,language)}</td>
           {!admin&&<td><div className="row-actions">
             {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<RefreshCw/>} loading={syncingID===p.id} disabled={p.git.status==='syncing'||p.git.status==='queued'||syncingID===p.id} onClick={()=>void triggerSync(p)}>{t('Sync')}</Button>}
-            {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<Settings/>} onClick={()=>setGitEditProject(p)}>{t('Settings')}</Button>}
+            {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<Clock/>} onClick={()=>setGitModal({project:p,tab:'history'})}>{t('History')}</Button>}
+            {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<Settings/>} onClick={()=>setGitModal({project:p,tab:'settings'})}>{t('Settings')}</Button>}
             {isManaged(p)&&<Button auto scale={.62} ghost icon={<BookOpen/>} onClick={()=>setGuideProject(p)}>{t('Connect')}</Button>}
             <Button auto scale={.62} ghost className="btn-graph" icon={<Share2/>} disabled={!p.snapshot_id} onClick={()=>setGraphProject(p)}>{t('Graph')}</Button>
             <Button auto scale={.62} type="error" ghost icon={<Trash2/>} disabled={rows.leaving===rowKey(p)} onClick={()=>setPendingDelete(p)}>{t('Delete')}</Button>
@@ -172,7 +173,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     <Pagination total={total} page={page} onChange={setPage} size={size}/>
     {graphProject&&<ErrorBoundary resetKey={rowKey(graphProject)} fallback={(err,reset)=><div className="modal-backdrop" onClick={()=>setGraphProject(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><h3>{t('Relation graph')}</h3><p className="form-error">{t('Failed to build the graph.')} {err.message}</p><div className="modal-actions"><Button auto scale={.8} onClick={()=>setGraphProject(null)}>{t('Close')}</Button><Button auto scale={.8} type="secondary" onClick={reset}>{t('Retry')}</Button></div></div></div>}><Suspense fallback={null}><ProjectGraphModal project={graphProject.name} branch={graphProject.branch} path={isManaged(graphProject)?`/api/v1/me/managed-projects/${encodeURIComponent(graphProject.id||'')}/graph`:undefined} onClose={()=>setGraphProject(null)}/></Suspense></ErrorBoundary>}
     {guideProject&&<ProjectGuideModal project={guideProject} onClose={()=>setGuideProject(null)}/>}
-    {gitEditProject&&<GitSyncModal project={gitEditProject} policy={gitPolicy} onClose={()=>setGitEditProject(null)} onSaved={updated=>{setGitEditProject(null);list.reload();if(updated.webhook_secret)setWebhookReveal({id:updated.id,title:projectLabel(updated.name,updated.branch),secret:updated.webhook_secret})}}/>}
+    {gitModal&&<GitSyncModal key={`${gitModal.project.id}:${gitModal.tab}`} project={gitModal.project} policy={gitPolicy} initialTab={gitModal.tab} refresh={refresh} onClose={()=>setGitModal(null)} onSaved={updated=>{setGitModal(null);list.reload();if(updated.webhook_secret)setWebhookReveal({id:updated.id,title:projectLabel(updated.name,updated.branch),secret:updated.webhook_secret})}}/>}
     {webhookReveal&&<WebhookRevealModal projectID={webhookReveal.id} projectTitle={webhookReveal.title} secret={webhookReveal.secret} onClose={()=>setWebhookReveal(null)}/>}
     {createBlocked&&<CreateBlockedModal onClose={()=>setCreateBlocked(false)}/>}
     {creating&&<CreateManagedModal gitPolicy={gitPolicy} onClose={()=>setCreating(false)} onDisabled={()=>{list.setData(cur=>cur?{...cur,createEnabled:false}:cur);setCreating(false);setCreateBlocked(true)}} onCreated={p=>{setCreating(false);setQuery('');if(source==='mcp')setSource('all');list.reload();if(p.webhook_secret){setWebhookReveal({id:p.id,title:projectLabel(p.name,p.branch),secret:p.webhook_secret})}else if(!p.git){setGuideProject(p)}}} />}
@@ -230,6 +231,16 @@ function CreateManagedModal({gitPolicy,onClose,onDisabled,onCreated}:{gitPolicy?
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const canGit=gitPolicy?.can_create_git===true
+  const gitProbe=useGitProbe({
+    remoteURL,
+    authType,
+    token,
+    onSuccess:res=>{
+      if(res.default_branch&&(!branch.trim()||branch==='main'||(res.branches.length>0&&!res.branches.includes(branch)))){
+        setBranch(res.default_branch)
+      }
+    },
+  })
   useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
   const cancel=()=>{if(!busy)onClose()}
   const onURLChange=(v:string)=>{
@@ -281,10 +292,6 @@ function CreateManagedModal({gitPolicy,onClose,onDisabled,onCreated}:{gitPolicy?
           <Input crossOrigin="" width="100%" autoFocus autoComplete="off" placeholder={gitPolicy?.allow_http?'https://github.com/org/repo.git / http://192.168.x.x/org/repo.git':'https://github.com/org/repo.git'} value={remoteURL} onChange={e=>onURLChange(e.target.value)}>{t('Repository URL')}</Input>
           <p className="modal-hint">{gitPolicyHint(gitPolicy,t)}</p>
         </div>
-        <div className="modal-two-col">
-          <Input crossOrigin="" width="100%" autoComplete="off" value={name} onChange={e=>setName(e.target.value)}>{t('Project name')}</Input>
-          <Input crossOrigin="" width="100%" autoComplete="off" value={branch} onChange={e=>setBranch(e.target.value)}>{t('Branch')}</Input>
-        </div>
         <div className="modal-field">
           <span>{t('Authentication')}</span>
           <div className="purge-days scope-choice" role="group">
@@ -296,6 +303,11 @@ function CreateManagedModal({gitPolicy,onClose,onDisabled,onCreated}:{gitPolicy?
           <Input.Password crossOrigin="" width="100%" autoComplete="new-password" placeholder={t('Read-only personal access token')} value={token} onChange={e=>setToken(e.target.value)}>{t('Access token')}</Input.Password>
           <p className="modal-hint">{t('Encrypted at rest and scoped to this repository origin only.')}</p>
         </div>}
+        <GitProbeBar probing={gitProbe.probing} canProbe={gitProbe.canProbe} result={gitProbe.result} error={gitProbe.probeError} onProbe={()=>void gitProbe.probe()}/>
+        <div className="modal-two-col">
+          <Input crossOrigin="" width="100%" autoComplete="off" value={name} onChange={e=>setName(e.target.value)}>{t('Project name')}</Input>
+          <BranchField value={branch} onChange={setBranch} branches={gitProbe.result?.branches||[]} defaultBranch={gitProbe.result?.default_branch} truncated={gitProbe.result?.truncated}/>
+        </div>
         <div className="modal-field">
           <span>{t('Auto sync')}</span>
           <Select width="100%" value={String(interval)} onChange={v=>setInterval(Number(v))} aria-label={t('Auto sync')}>

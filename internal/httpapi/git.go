@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,10 +25,11 @@ import (
 )
 
 const (
-	maxGitSyncPerMinute = 3
-	gitSyncLease        = 10 * time.Minute
-	gitSyncPollInterval = 30 * time.Second
-	gitUploadChunkSize  = 200
+	maxGitSyncPerMinute  = 3
+	maxGitProbePerMinute = 10
+	gitSyncLease         = 10 * time.Minute
+	gitSyncPollInterval  = 30 * time.Second
+	gitUploadChunkSize   = 200
 )
 
 var allowedSyncIntervals = []int{0, 60, 360, 1440}
@@ -168,6 +171,7 @@ func (s *Server) createManagedGitProject(w http.ResponseWriter, r *http.Request,
 		Status:          domain.GitSyncQueued,
 		NextSyncAt:      nextSyncTime(input.SyncIntervalMin, now),
 		SyncRequestedAt: &reqAt,
+		SyncTrigger:     domain.GitTriggerInitial,
 	}
 	if err := s.store.CreateManagedProjectWithGit(r.Context(), project, gitCfg); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -248,6 +252,9 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 	case !existing.Git.HasCredential:
 		writeError(w, http.StatusBadRequest, "access token is required when authentication is enabled")
 		return
+	case !sameGitOrigin(remoteURL, existing.Git.RemoteURL):
+		writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository host")
+		return
 	}
 	updateWebhook := false
 	var newWebhookSecret string
@@ -285,7 +292,7 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 		"branch": branch, "remote_url": remoteURL, "sync_interval_min": req.SyncIntervalMin,
 	})
 	if branch != existing.Branch || remoteURL != existing.Git.RemoteURL {
-		if err := s.store.RequestManagedGitSync(r.Context(), id); err == nil {
+		if err := s.store.RequestManagedGitSync(r.Context(), id, domain.GitTriggerSettings); err == nil {
 			s.wakeGitSync()
 			if updated.Git != nil && updated.Git.Status != domain.GitSyncRunning {
 				updated.Git.Status = domain.GitSyncQueued
@@ -317,7 +324,7 @@ func (s *Server) syncManagedProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("rate limit exceeded: at most %d sync requests per minute, please retry later", maxGitSyncPerMinute))
 		return
 	}
-	if err := s.store.RequestManagedGitSync(r.Context(), id); err != nil {
+	if err := s.store.RequestManagedGitSync(r.Context(), id, domain.GitTriggerManual); err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
@@ -325,6 +332,135 @@ func (s *Server) syncManagedProject(w http.ResponseWriter, r *http.Request) {
 	s.audit(r.Context(), user, "managed_project.sync", "managed_project", id, "success", nil)
 	s.events.Publish("project.sync", map[string]any{"user_id": user.ID, "project_id": id, "status": domain.GitSyncQueued})
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "status": domain.GitSyncQueued})
+}
+
+func sameGitOrigin(a, b string) bool {
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+}
+
+// probeManagedGit tests connectivity and credentials against a remote Git
+// repository through the SSRF-filtering proxy and returns its default branch
+// and head branch list so users can validate settings before creating/saving.
+func (s *Server) probeManagedGit(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID string `json:"project_id"`
+		RemoteURL string `json:"remote_url"`
+		AuthType  string `json:"auth_type"`
+		Token     string `json:"token"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	user := currentUser(r)
+	projectID := strings.TrimSpace(req.ProjectID)
+	if projectID == "" && !s.ciProjectsEnabled(r.Context()) {
+		writeErrorCode(w, http.StatusForbidden, errCIProjectsDisabled, "CI projects are not enabled by the administrator")
+		return
+	}
+	if user.Role != domain.RoleAdmin && !s.allowRPM(r.Context(), user.ID, "git_probe", maxGitProbePerMinute) {
+		setRetryAfter(w, s.rpmRetryAfter(time.Now()))
+		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("rate limit exceeded: at most %d connection tests per minute, please retry later", maxGitProbePerMinute))
+		return
+	}
+	policy := s.gitPolicy()
+	remoteURL, err := policy.ValidateURL(req.RemoteURL, user.Role == domain.RoleAdmin)
+	if err != nil {
+		writeGitPolicyError(w, err)
+		return
+	}
+	authType, token, err := normalizeGitAuth(req.AuthType, req.Token)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if authType == domain.GitAuthPAT && token == "" {
+		if projectID == "" {
+			writeError(w, http.StatusBadRequest, "access token is required when authentication is enabled")
+			return
+		}
+		proj, gitCfg, err := s.store.ManagedProjectGitByID(r.Context(), projectID)
+		if err != nil || proj.OwnerID != user.ID {
+			writeError(w, http.StatusNotFound, "project not found")
+			return
+		}
+		if gitCfg.Credential == "" {
+			writeError(w, http.StatusBadRequest, "access token is required when authentication is enabled")
+			return
+		}
+		// Never replay a stored PAT against a different origin when the user
+		// edits the URL to another host.
+		if !sameGitOrigin(remoteURL, gitCfg.RemoteURL) {
+			writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository host")
+			return
+		}
+		token = gitCfg.Credential
+	}
+	res, err := gitsync.ProbeRemote(r.Context(), gitsync.Request{
+		RemoteURL:  remoteURL,
+		AuthType:   authType,
+		Credential: token,
+		Policy:     policy,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, gitsync.Redact(err.Error(), token))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"default_branch": res.DefaultBranch,
+		"branches":       res.Branches,
+		"truncated":      res.Truncated,
+	})
+}
+
+func (s *Server) managedGitSyncRuns(w http.ResponseWriter, r *http.Request) {
+	user := currentUser(r)
+	id := r.PathValue("id")
+	project, err := s.store.ManagedProjectByID(r.Context(), user.ID, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) && user.Role == domain.RoleAdmin {
+			project, _, err = s.store.ManagedProjectGitByID(r.Context(), id)
+		}
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "project not found")
+				return
+			}
+			writeError(w, 500, err.Error())
+			return
+		}
+	}
+	if project.Git == nil {
+		writeError(w, http.StatusBadRequest, "this project is not configured for remote Git sync")
+		return
+	}
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	if pageSize < 1 {
+		pageSize = 10
+	}
+	if pageSize > 50 {
+		pageSize = 50
+	}
+	runs, total, err := s.store.ListManagedGitSyncRuns(r.Context(), id, page, pageSize)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runs":      runs,
+		"total":     total,
+		"page":      page,
+		"page_size": pageSize,
+	})
 }
 
 // gitWebhook triggers an asynchronous remote Git sync from GitHub, Gitea or
@@ -364,7 +500,7 @@ func (s *Server) gitWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.RequestManagedGitSync(r.Context(), id); err != nil {
+	if err := s.store.RequestManagedGitSync(r.Context(), id, domain.GitTriggerWebhook); err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
@@ -423,17 +559,39 @@ func (s *Server) gitSyncLoop() {
 
 func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProject, gitCfg domain.ManagedProjectGit) {
 	started := time.Now()
-	finish := func(status, errMsg string) {
-		nextAt := nextSyncTime(gitCfg.SyncIntervalMin, time.Now())
-		if err := s.store.FinishManagedGitSync(context.WithoutCancel(ctx), project.ID, status, errMsg, nextAt); err != nil {
+	trigger := gitCfg.SyncTrigger
+	if trigger == "" {
+		trigger = domain.GitTriggerManual
+	}
+	finish := func(status, runStatus, commit string, files, uploaded int, errMsg string) {
+		finished := time.Now()
+		nextAt := nextSyncTime(gitCfg.SyncIntervalMin, finished)
+		wctx := context.WithoutCancel(ctx)
+		if err := s.store.FinishManagedGitSync(wctx, project.ID, status, errMsg, nextAt); err != nil {
 			s.logger.Warn("git sync: finish update failed", "project", project.ID, "error", err)
+		}
+		if err := s.store.RecordManagedGitSyncRun(wctx, domain.ManagedGitSyncRun{
+			ID:         identity.NewID("gsr"),
+			ProjectID:  project.ID,
+			Trigger:    trigger,
+			Status:     runStatus,
+			Branch:     project.Branch,
+			Commit:     commit,
+			Files:      files,
+			Uploaded:   uploaded,
+			DurationMS: finished.Sub(started).Milliseconds(),
+			Error:      errMsg,
+			StartedAt:  started,
+			FinishedAt: finished,
+		}); err != nil {
+			s.logger.Warn("git sync: record run failed", "project", project.ID, "error", err)
 		}
 		s.events.Publish("project.sync", map[string]any{"user_id": project.OwnerID, "project_id": project.ID, "status": status})
 	}
 	fail := func(err error) {
 		msg := gitsync.Redact(err.Error(), gitCfg.Credential)
 		s.logger.Warn("git sync failed", "project", project.ID, "owner", project.OwnerUsername, "error", msg)
-		finish(domain.GitSyncError, msg)
+		finish(domain.GitSyncError, domain.GitRunError, "", 0, 0, msg)
 	}
 
 	user, err := s.store.UserByID(ctx, project.OwnerID)
@@ -462,7 +620,7 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 		return
 	}
 	if head != "" && head == project.Commit && project.SnapshotID != "" {
-		finish(domain.GitSyncIdle, "")
+		finish(domain.GitSyncIdle, domain.GitRunNoop, head, project.FileCount, 0, "")
 		return
 	}
 
@@ -598,5 +756,5 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 		"commit": checkout.Commit, "files": len(names), "uploaded": uploaded, "duration_ms": time.Since(started).Milliseconds(),
 	})
 	s.logger.Info("git sync published", "project", project.ID, "owner", user.Username, "files", len(names), "uploaded", uploaded, "ms", time.Since(started).Milliseconds())
-	finish(domain.GitSyncIdle, "")
+	finish(domain.GitSyncIdle, domain.GitRunSuccess, checkout.Commit, len(names), uploaded, "")
 }

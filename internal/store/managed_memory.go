@@ -129,6 +129,9 @@ func (m *Memory) CreateManagedProjectWithGit(_ context.Context, mp domain.Manage
 	mp.UpdatedAt = mp.CreatedAt
 	mp.Git = nil
 	g.ProjectID = mp.ID
+	if g.SyncTrigger == "" && g.SyncRequestedAt != nil {
+		g.SyncTrigger = domain.GitTriggerInitial
+	}
 	g.HasCredential = g.Credential != ""
 	g.HasWebhook = g.WebhookSecret != ""
 	m.managed[mp.ID] = mp
@@ -193,15 +196,19 @@ func (m *Memory) ManagedProjectGitByID(_ context.Context, projectID string) (dom
 	return mp, g, nil
 }
 
-func (m *Memory) RequestManagedGitSync(_ context.Context, projectID string) error {
+func (m *Memory) RequestManagedGitSync(_ context.Context, projectID, trigger string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	g, ok := m.managedGit[projectID]
 	if !ok {
 		return ErrNotFound
 	}
+	if trigger == "" {
+		trigger = domain.GitTriggerManual
+	}
 	now := time.Now()
 	g.SyncRequestedAt = &now
+	g.SyncTrigger = trigger
 	if g.Status != domain.GitSyncRunning {
 		g.Status = domain.GitSyncQueued
 	}
@@ -242,10 +249,21 @@ func (m *Memory) ClaimNextManagedGitSync(_ context.Context, lease time.Duration)
 		return domain.ManagedProject{}, domain.ManagedProjectGit{}, false, nil
 	}
 	g := m.managedGit[bestID]
+	trigger := domain.GitTriggerSchedule
+	if g.SyncRequestedAt != nil {
+		trigger = g.SyncTrigger
+		if trigger == "" {
+			trigger = domain.GitTriggerManual
+		}
+	} else if g.Status == domain.GitSyncRunning {
+		trigger = domain.GitTriggerRecovery
+	}
 	g.Status = domain.GitSyncRunning
 	g.SyncRequestedAt = nil
+	g.SyncTrigger = ""
 	m.managedGit[bestID] = g
 	m.gitLease[bestID] = now.Add(lease)
+	g.SyncTrigger = trigger
 	g.HasCredential = g.Credential != ""
 	g.HasWebhook = g.WebhookSecret != ""
 	mp.OwnerUsername = m.users[mp.OwnerID].Username
@@ -272,6 +290,44 @@ func (m *Memory) FinishManagedGitSync(_ context.Context, projectID, status, last
 	m.managedGit[projectID] = g
 	delete(m.gitLease, projectID)
 	return nil
+}
+
+func (m *Memory) RecordManagedGitSyncRun(_ context.Context, run domain.ManagedGitSyncRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.managed[run.ProjectID]; !ok {
+		return nil
+	}
+	runs := append([]domain.ManagedGitSyncRun{run}, m.managedGitRuns[run.ProjectID]...)
+	if len(runs) > maxManagedGitSyncRuns {
+		runs = runs[:maxManagedGitSyncRuns]
+	}
+	m.managedGitRuns[run.ProjectID] = runs
+	return nil
+}
+
+func (m *Memory) ListManagedGitSyncRuns(_ context.Context, projectID string, page, pageSize int) ([]domain.ManagedGitSyncRun, int, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 10
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	all := m.managedGitRuns[projectID]
+	total := len(all)
+	start := (page - 1) * pageSize
+	if start >= total {
+		return []domain.ManagedGitSyncRun{}, total, nil
+	}
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	out := make([]domain.ManagedGitSyncRun, end-start)
+	copy(out, all[start:end])
+	return out, total, nil
 }
 
 func (m *Memory) ManagedProjectByID(_ context.Context, ownerID, id string) (domain.ManagedProject, error) {
@@ -347,6 +403,7 @@ func (m *Memory) DeleteManagedProject(_ context.Context, ownerID, id string) (st
 	}
 	delete(m.managed, id)
 	delete(m.managedGit, id)
+	delete(m.managedGitRuns, id)
 	delete(m.gitLease, id)
 	return mp.SnapshotID, nil
 }

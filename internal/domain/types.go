@@ -498,6 +498,17 @@ const (
 	GitSyncQueued  = "queued"
 	GitSyncRunning = "syncing"
 	GitSyncError   = "error"
+
+	GitTriggerInitial  = "initial"
+	GitTriggerManual   = "manual"
+	GitTriggerSchedule = "schedule"
+	GitTriggerWebhook  = "webhook"
+	GitTriggerSettings = "settings"
+	GitTriggerRecovery = "recovery"
+
+	GitRunSuccess = "success"
+	GitRunNoop    = "noop"
+	GitRunError   = "error"
 )
 
 // ManagedProjectGit attaches a remote Git sync source to a ManagedProject.
@@ -516,6 +527,24 @@ type ManagedProjectGit struct {
 	LastSyncAt      *time.Time `json:"last_sync_at,omitempty"`
 	NextSyncAt      *time.Time `json:"next_sync_at,omitempty"`
 	SyncRequestedAt *time.Time `json:"sync_requested_at,omitempty"`
+	SyncTrigger     string     `json:"-"`
+}
+
+// ManagedGitSyncRun records one completed remote Git sync attempt for a cloud
+// project so users can inspect trigger, commit, file counts, latency and errors.
+type ManagedGitSyncRun struct {
+	ID         string    `json:"id"`
+	ProjectID  string    `json:"project_id"`
+	Trigger    string    `json:"trigger"`
+	Status     string    `json:"status"`
+	Branch     string    `json:"branch"`
+	Commit     string    `json:"commit,omitempty"`
+	Files      int       `json:"files"`
+	Uploaded   int       `json:"uploaded"`
+	DurationMS int64     `json:"duration_ms"`
+	Error      string    `json:"error,omitempty"`
+	StartedAt  time.Time `json:"started_at"`
+	FinishedAt time.Time `json:"finished_at"`
 }
 
 // ManagedProject is a cloud project addressed by ID: either fed by CI/CLI push

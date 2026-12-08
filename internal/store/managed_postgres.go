@@ -178,9 +178,13 @@ func (p *Postgres) CreateManagedProjectWithGit(ctx context.Context, m domain.Man
 	if status == "" {
 		status = domain.GitSyncQueued
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO managed_project_git(project_id, remote_url, auth_type, credential_cipher, webhook_secret_cipher, sync_interval_min, status, next_sync_at, sync_requested_at)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-		m.ID, g.RemoteURL, g.AuthType, credCipher, hookCipher, g.SyncIntervalMin, status, g.NextSyncAt, g.SyncRequestedAt); err != nil {
+	trigger := g.SyncTrigger
+	if trigger == "" && g.SyncRequestedAt != nil {
+		trigger = domain.GitTriggerInitial
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO managed_project_git(project_id, remote_url, auth_type, credential_cipher, webhook_secret_cipher, sync_interval_min, status, next_sync_at, sync_requested_at, sync_trigger)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		m.ID, g.RemoteURL, g.AuthType, credCipher, hookCipher, g.SyncIntervalMin, status, g.NextSyncAt, g.SyncRequestedAt, trigger); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -282,11 +286,15 @@ func (p *Postgres) ManagedProjectGitByID(ctx context.Context, projectID string) 
 	return p.scanManagedGitFull(p.db.QueryRowContext(ctx, managedGitFullSelect+` WHERE g.project_id=$1`, projectID))
 }
 
-func (p *Postgres) RequestManagedGitSync(ctx context.Context, projectID string) error {
+func (p *Postgres) RequestManagedGitSync(ctx context.Context, projectID, trigger string) error {
+	if trigger == "" {
+		trigger = domain.GitTriggerManual
+	}
 	r, err := p.db.ExecContext(ctx, `UPDATE managed_project_git SET
 		sync_requested_at=now(),
+		sync_trigger=$2,
 		status=CASE WHEN status='syncing' THEN status ELSE 'queued' END
-		WHERE project_id=$1`, projectID)
+		WHERE project_id=$1`, projectID, trigger)
 	if err != nil {
 		return err
 	}
@@ -302,26 +310,37 @@ func (p *Postgres) ClaimNextManagedGitSync(ctx context.Context, lease time.Durat
 		return domain.ManagedProject{}, domain.ManagedProjectGit{}, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var id string
-	err = tx.QueryRowContext(ctx, `SELECT g.project_id FROM managed_project_git g
+	var id, curStatus, curTrigger string
+	var reqAt sql.NullTime
+	err = tx.QueryRowContext(ctx, `SELECT g.project_id, g.status, g.sync_trigger, g.sync_requested_at FROM managed_project_git g
 		WHERE (g.lease_until IS NULL OR g.lease_until < now())
 		  AND (g.sync_requested_at IS NOT NULL OR g.status='syncing' OR (g.next_sync_at IS NOT NULL AND g.next_sync_at <= now()))
 		ORDER BY g.sync_requested_at NULLS LAST, g.next_sync_at NULLS LAST
 		FOR UPDATE OF g SKIP LOCKED
-		LIMIT 1`).Scan(&id)
+		LIMIT 1`).Scan(&id, &curStatus, &curTrigger, &reqAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.ManagedProject{}, domain.ManagedProjectGit{}, false, nil
 	}
 	if err != nil {
 		return domain.ManagedProject{}, domain.ManagedProjectGit{}, false, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE managed_project_git SET status='syncing', sync_requested_at=NULL, lease_until=$2 WHERE project_id=$1`, id, time.Now().Add(lease)); err != nil {
+	trigger := domain.GitTriggerSchedule
+	if reqAt.Valid {
+		trigger = curTrigger
+		if trigger == "" {
+			trigger = domain.GitTriggerManual
+		}
+	} else if curStatus == domain.GitSyncRunning {
+		trigger = domain.GitTriggerRecovery
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE managed_project_git SET status='syncing', sync_requested_at=NULL, sync_trigger='', lease_until=$2 WHERE project_id=$1`, id, time.Now().Add(lease)); err != nil {
 		return domain.ManagedProject{}, domain.ManagedProjectGit{}, false, err
 	}
 	m, g, err := p.scanManagedGitFull(tx.QueryRowContext(ctx, managedGitFullSelect+` WHERE g.project_id=$1`, id))
 	if err != nil {
 		return domain.ManagedProject{}, domain.ManagedProjectGit{}, false, err
 	}
+	g.SyncTrigger = trigger
 	if err := tx.Commit(); err != nil {
 		return domain.ManagedProject{}, domain.ManagedProjectGit{}, false, err
 	}
@@ -337,6 +356,52 @@ func (p *Postgres) FinishManagedGitSync(ctx context.Context, projectID, status, 
 		lease_until=NULL
 		WHERE project_id=$1`, projectID, status, lastErr, nextSyncAt)
 	return err
+}
+
+const maxManagedGitSyncRuns = 100
+
+func (p *Postgres) RecordManagedGitSyncRun(ctx context.Context, run domain.ManagedGitSyncRun) error {
+	if _, err := p.bgDB.ExecContext(ctx, `INSERT INTO managed_project_git_runs(id, project_id, trigger, status, branch, commit_sha, files, uploaded, duration_ms, error, started_at, finished_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		run.ID, run.ProjectID, run.Trigger, run.Status, run.Branch, run.Commit, run.Files, run.Uploaded, run.DurationMS, run.Error, run.StartedAt, run.FinishedAt); err != nil {
+		return err
+	}
+	// Keep the per-project history bounded so the table stays tiny.
+	_, _ = p.bgDB.ExecContext(ctx, `DELETE FROM managed_project_git_runs
+		WHERE project_id=$1 AND id NOT IN (
+			SELECT id FROM managed_project_git_runs WHERE project_id=$1 ORDER BY started_at DESC, id DESC LIMIT $2
+		)`, run.ProjectID, maxManagedGitSyncRuns)
+	return nil
+}
+
+func (p *Postgres) ListManagedGitSyncRuns(ctx context.Context, projectID string, page, pageSize int) ([]domain.ManagedGitSyncRun, int, error) {
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 10
+	}
+	var total int
+	if err := p.db.QueryRowContext(ctx, `SELECT count(*) FROM managed_project_git_runs WHERE project_id=$1`, projectID).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	offset := (page - 1) * pageSize
+	rows, err := p.db.QueryContext(ctx, `SELECT id, project_id, trigger, status, branch, commit_sha, files, uploaded, duration_ms, error, started_at, finished_at
+		FROM managed_project_git_runs WHERE project_id=$1 ORDER BY started_at DESC, id DESC LIMIT $2 OFFSET $3`,
+		projectID, pageSize, offset)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []domain.ManagedGitSyncRun{}
+	for rows.Next() {
+		var r domain.ManagedGitSyncRun
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Trigger, &r.Status, &r.Branch, &r.Commit, &r.Files, &r.Uploaded, &r.DurationMS, &r.Error, &r.StartedAt, &r.FinishedAt); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, r)
+	}
+	return out, total, rows.Err()
 }
 
 func (p *Postgres) ManagedProjectByID(ctx context.Context, ownerID, id string) (domain.ManagedProject, error) {

@@ -234,9 +234,11 @@ type Store interface {
 	CreateManagedProjectWithGit(context.Context, domain.ManagedProject, domain.ManagedProjectGit) error
 	UpdateManagedProjectGit(ctx context.Context, ownerID, projectID, branch string, g domain.ManagedProjectGit, updateCred, updateWebhook bool) (domain.ManagedProject, error)
 	ManagedProjectGitByID(ctx context.Context, projectID string) (domain.ManagedProject, domain.ManagedProjectGit, error)
-	RequestManagedGitSync(ctx context.Context, projectID string) error
+	RequestManagedGitSync(ctx context.Context, projectID, trigger string) error
 	ClaimNextManagedGitSync(ctx context.Context, lease time.Duration) (domain.ManagedProject, domain.ManagedProjectGit, bool, error)
 	FinishManagedGitSync(ctx context.Context, projectID, status, lastErr string, nextSyncAt *time.Time) error
+	RecordManagedGitSyncRun(ctx context.Context, run domain.ManagedGitSyncRun) error
+	ListManagedGitSyncRuns(ctx context.Context, projectID string, page, pageSize int) ([]domain.ManagedGitSyncRun, int, error)
 	ManagedProjectByID(ctx context.Context, ownerID, id string) (domain.ManagedProject, error)
 	ListManagedProjects(ctx context.Context, ownerID, modelID string) ([]domain.ManagedProject, error)
 	ListAllManagedProjects(ctx context.Context, modelID string) ([]domain.ManagedProject, error)

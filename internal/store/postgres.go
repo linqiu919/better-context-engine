@@ -2727,5 +2727,8 @@ CREATE TABLE IF NOT EXISTS managed_projects (id text PRIMARY KEY, owner_id text 
 CREATE INDEX IF NOT EXISTS managed_projects_owner_idx ON managed_projects(owner_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS managed_projects_snapshot_idx ON managed_projects(snapshot_id);
 CREATE TABLE IF NOT EXISTS managed_project_git (project_id text PRIMARY KEY REFERENCES managed_projects(id) ON DELETE CASCADE, remote_url text NOT NULL, auth_type text NOT NULL DEFAULT 'none', credential_cipher text NOT NULL DEFAULT '', webhook_secret_cipher text NOT NULL DEFAULT '', sync_interval_min int NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'idle', last_error text NOT NULL DEFAULT '', last_sync_at timestamptz, next_sync_at timestamptz, sync_requested_at timestamptz, lease_until timestamptz);
+ALTER TABLE managed_project_git ADD COLUMN IF NOT EXISTS sync_trigger text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS managed_project_git_due_idx ON managed_project_git(sync_requested_at, next_sync_at);
+CREATE TABLE IF NOT EXISTS managed_project_git_runs (id text PRIMARY KEY, project_id text NOT NULL REFERENCES managed_projects(id) ON DELETE CASCADE, trigger text NOT NULL DEFAULT '', status text NOT NULL, branch text NOT NULL DEFAULT '', commit_sha text NOT NULL DEFAULT '', files int NOT NULL DEFAULT 0, uploaded int NOT NULL DEFAULT 0, duration_ms bigint NOT NULL DEFAULT 0, error text NOT NULL DEFAULT '', started_at timestamptz NOT NULL, finished_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS managed_project_git_runs_proj_idx ON managed_project_git_runs(project_id, started_at DESC);
 `
