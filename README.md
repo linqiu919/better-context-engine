@@ -16,7 +16,7 @@ English · [简体中文](README.zh-CN.md)
 
 <sub>Friends · <a href="https://linux.do">🐧 LinuxDO</a></sub>
 
-[Features](#features) · [How it works](#how-it-works) · [Screenshots](#screenshots) · [Models](#model-configuration) · [Quick start](#quick-start) · [Clients](#connecting-a-client) · [Configuration](#configuration)
+[Features](#features) · [How it works](#how-it-works) · [Screenshots](#screenshots) · [Models](#model-configuration) · [Quick start](#quick-start) · [Clients](#connecting-a-client) · [Cloud projects](#cloud-projects-experimental) · [Configuration](#configuration)
 
 </div>
 
@@ -50,7 +50,7 @@ Better Context Engine (BCE) is written in Go. It indexes codebases in real time 
 **Integration & security**
 
 - **Endpoints** – `/blobs/missing` (probe for missing content, upload only the diff), `/batch-upload`, `/agents/codebase-retrieval` (`410` for unknown checkpoints), `/prompt-enhancer`; compatible with ace-tool-rs-style clients.
-- **Tokens & quotas** – personal tokens only (stored as SHA-256), per-user RPM, daily allowance and storage ceiling.
+- **Tokens & quotas** – personal tokens (`bce_`) and restricted API tokens (`bcek_`, scoped to search/push, optional cloud-project allowlist and expiry, stored as SHA-256), with per-user RPM, daily allowance and storage ceiling.
 - **Sign-up & login** – self-service sign-up with email verification codes (Turnstile check, email-domain allowlist) and LinuxDo OAuth login; each entry point stays hidden until its variables are configured.
 - **Hardening** – Argon2id passwords, CSRF protection, RBAC, audit log.
 
@@ -206,9 +206,41 @@ Pick either route and point it at your BCE deployment. The first retrieval uploa
 
 Full setup guide: [documentation](https://bce-doc.wxnext.top).
 
-| Token | Format | Attribution |
+| Token | Format | Attribution & scope |
 | :--- | :--- | :--- |
-| Personal | `bce_...` (account settings page) | Usage, quotas and enhancement context follow the calling user |
+| Personal | `bce_...` (account settings page) | Full access; usage, quotas and enhancement context follow the calling user |
+| Restricted API token | `bcek_...` (account settings, shown once) | Cloud projects only; scoped to `search` / `ingest`, optional project allowlist, expiry and individual revocation |
+
+## Cloud projects (Experimental)
+
+> [!NOTE]
+> Cloud projects are an **experimental feature** and are disabled by default. An administrator must enable them under **Admin → System settings → Cloud projects** (turning the switch off only blocks creating new ones; existing projects keep syncing and serving retrieval).
+
+Cloud projects host versioned snapshots on the BCE server so any agent can query them over HTTP via `project_id` while sharing the exact same content-addressed storage, chunk-level vectors and hybrid retrieval pipeline as MCP workspaces. Two sync modes are available:
+
+- **Push sync (`Push`)** – run `bce-agent --once` in CI (GitHub Actions, GitLab CI, etc.) or locally to upload only missing blobs and publish atomically via `POST /projects/{id}/publish`. BCE stores no Git credentials, which fits private and intranet repositories naturally.
+- **Remote Git (`Git`)** – point BCE at a repository URL (public or read-only PAT); a single-concurrency background worker probes HEAD via `ls-remote` and performs controlled shallow clones (`--depth=1`) through a loopback SSRF-filtering proxy. Supports manual sync, scheduled polling, and GitHub / Gitea / GitLab push webhooks (`POST /webhooks/git/{id}`).
+
+**Push & publish (CI / CLI)**
+
+```bash
+bce-agent --once \
+  --server https://bce.example.com \
+  --token "$BCE_TOKEN" \
+  --project-id "$BCE_PROJECT_ID"
+```
+
+**HTTP retrieval**
+
+```bash
+curl -s https://bce.example.com/agents/codebase-retrieval \
+  -H "Authorization: Bearer $BCE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"project_id":"mp_...","information_request":"Where is authentication implemented?"}'
+```
+
+> [!IMPORTANT]
+> Remote Git sync allows `https://` only and blocks private/loopback and cloud metadata IPs by default; without `BCE_GIT_ALLOWED_HOSTS`, only administrators can create remote Git projects. Internal self-hosted deployments can opt into `http://` and private/IP remotes via `BCE_GIT_ALLOW_HTTP` and `BCE_GIT_ALLOW_PRIVATE_HOSTS` below (cloud metadata endpoints remain blocked).
 
 ## Configuration
 
@@ -240,6 +272,11 @@ Full setup guide: [documentation](https://bce-doc.wxnext.top).
 | `SMTP_FROM` | `SMTP_USERNAME` | Sender address |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | empty | Cloudflare Turnstile check on sign-up |
 | `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | empty | LinuxDo Connect OAuth login; also needs `BCE_PUBLIC_URL`, otherwise the login button stays hidden |
+| `BCE_GIT_ALLOWED_HOSTS` | empty | Host allowlist for non-admin remote Git projects (comma-separated, supports `*.example.com`); empty restricts creation to admins |
+| `BCE_GIT_ALLOW_PRIVATE_HOSTS` | `false` | Set to `true` for internal self-hosted deployments to allow private/loopback IP and intranet Git remotes (cloud metadata stays blocked) |
+| `BCE_GIT_ALLOW_HTTP` | `false` | Set to `true` for internal self-hosted deployments to allow `http://` Git remotes |
+| `BCE_GIT_MAX_REPO_MB` | `200` | Temporary disk ceiling (MB) for a single shallow Git clone |
+| `BCE_GIT_SYNC_TIMEOUT` | `3m` | Timeout for a single remote Git sync |
 
 ## Development
 
