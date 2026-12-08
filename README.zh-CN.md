@@ -16,7 +16,7 @@
 
 <sub>友链 · <a href="https://linux.do">🐧 LinuxDO</a></sub>
 
-[特性](#特性) · [工作原理](#工作原理) · [界面预览](#界面预览) · [模型配置](#模型配置) · [快速开始](#快速开始) · [接入方式](#接入方式) · [配置项](#配置项)
+[特性](#特性) · [工作原理](#工作原理) · [界面预览](#界面预览) · [模型配置](#模型配置) · [快速开始](#快速开始) · [接入方式](#接入方式) · [云端项目](#云端项目实验性) · [配置项](#配置项)
 
 </div>
 
@@ -50,7 +50,7 @@ Better Context Engine（BCE）以 Go 编写，实时索引代码库，在 5 秒�
 **接入与安全**
 
 - **检索端点** – `/blobs/missing`（探测缺失内容，只传差异）、`/batch-upload`、`/agents/codebase-retrieval`（未知 checkpoint 返回 `410`）、`/prompt-enhancer`，兼容 ace-tool-rs 类客户端。
-- **令牌与配额** – 仅个人令牌（SHA-256 存储），按用户限 RPM、每日次数与存储上限。
+- **令牌与配额** – 个人令牌（`bce_`）与受限 API 令牌（`bcek_`，可限定检索/推送权限、云端项目白名单与有效期，仅存 SHA-256），按用户限 RPM、每日次数与存储上限。
 - **注册与登录** – 邮箱验证码自助注册（Turnstile 人机校验、邮箱域名白名单）与 LinuxDo OAuth 登录；未配置对应变量时入口自动隐藏。
 - **安全加固** – Argon2id 密码、CSRF 防护、RBAC、审计日志。
 
@@ -206,9 +206,41 @@ go run ./cmd/server
 
 完整接入说明见[文档站](https://bce-doc.wxnext.top)。
 
-| 令牌 | 格式 | 归属 |
+| 令牌 | 格式 | 归属与范围 |
 | :--- | :--- | :--- |
-| 个人令牌 | `bce_...`（账户设置页生成） | 用量、配额与增强上下文归属调用用户 |
+| 个人令牌 | `bce_...`（账户设置页生成） | 全权限；用量、配额与增强上下文归属调用用户 |
+| 受限 API 令牌 | `bcek_...`（账户设置页新建，明文仅显示一次） | 仅可访问云端项目，支持按检索 / 推送权限、项目白名单、有效期细粒度管控并随时吊销 |
+
+## 云端项目（实验性）
+
+> [!NOTE]
+> 云端项目为**实验性功能**，默认关闭。启用前需管理员在 **管理后台 → 系统设置 → 云端项目** 中手动开启（关闭后仅禁止新建，已有项目照常同步与检索）。
+
+云端项目将代码索引托管在 BCE 服务端，并按版本原子发布，供任意 Agent 直接通过 HTTP 携带 `project_id` 检索（与本地 MCP 工作区共用同一套内容寻址存储、函数级向量与混合检索管线）。新建时支持两种同步方式：
+
+- **推送同步（`Push`）** – 在 CI 流水线（GitHub Actions / GitLab CI 等）或本地终端运行 `bce-agent --once` 增量上传并调用 `POST /projects/{id}/publish` 原子发布。服务端不存任何 Git 凭证，天然兼容公司内网仓库。
+- **远程仓库（`Git`）** – 直接填写仓库地址（公开库或只读 PAT），由服务端单并发后台 Worker 经本机 SSRF 过滤代理受控浅拉取（`ls-remote` 跳过未变 commit、`--depth=1` 浅克隆）。支持手动同步、定时同步与 GitHub / Gitea / GitLab Webhook（`POST /webhooks/git/{id}`）。
+
+**推送发布示例（CI / CLI）**
+
+```bash
+bce-agent --once \
+  --server https://bce.example.com \
+  --token "$BCE_TOKEN" \
+  --project-id "$BCE_PROJECT_ID"
+```
+
+**HTTP 检索示例**
+
+```bash
+curl -s https://bce.example.com/agents/codebase-retrieval \
+  -H "Authorization: Bearer $BCE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"project_id":"mp_...","information_request":"认证逻辑在哪里实现？"}'
+```
+
+> [!IMPORTANT]
+> 远程 Git 同步在公网默认仅允许 `https://` 且封禁私网/回环与云元数据 IP；未配置 `BCE_GIT_ALLOWED_HOSTS` 时仅管理员可新建远程仓库。内网自部署如需拉取 `http://` 或直连 IP 仓库，可通过下方 `BCE_GIT_ALLOW_HTTP` 与 `BCE_GIT_ALLOW_PRIVATE_HOSTS` 显式放开（云元数据地址始终封禁）。
 
 ## 配置项
 
@@ -240,6 +272,11 @@ go run ./cmd/server
 | `SMTP_FROM` | 同 `SMTP_USERNAME` | 发件人地址 |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | 空 | Cloudflare Turnstile 注册人机校验 |
 | `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | 空 | LinuxDo Connect OAuth 登录；需同时配置 `BCE_PUBLIC_URL`，否则隐藏登录入口 |
+| `BCE_GIT_ALLOWED_HOSTS` | 空 | 允许普通用户同步的远程 Git 域名白名单（逗号分隔，支持 `*.example.com`）；留空时仅管理员可新建远程仓库 |
+| `BCE_GIT_ALLOW_PRIVATE_HOSTS` | `false` | 设为 `true` 允许内网自部署拉取私网/回环 IP 与内网域名仓库（云元数据地址始终封禁） |
+| `BCE_GIT_ALLOW_HTTP` | `false` | 设为 `true` 允许内网自部署使用 `http://` 协议远程仓库 |
+| `BCE_GIT_MAX_REPO_MB` | `200` | 单次远程 Git 浅克隆临时磁盘上限（MB） |
+| `BCE_GIT_SYNC_TIMEOUT` | `3m` | 单次远程 Git 同步超时时间 |
 
 ## 开发
 
