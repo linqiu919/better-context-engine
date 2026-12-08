@@ -24,7 +24,7 @@ const (
 	errNotImplemented = "not_implemented"
 	errUpstream       = "upstream_error"
 
-	// Specific states an ACE client can act on.
+	// Specific states a BCE client can act on.
 	errBodyTooLarge         = "body_too_large"          // split the upload
 	errQuotaExhausted       = "quota_exhausted"         // daily allowance; Retry-After = next Beijing midnight
 	errStorageLimit         = "storage_limit"           // delete projects or wait for the daily reset
@@ -32,6 +32,12 @@ const (
 	errEnhancerUnconfigured = "enhancer_not_configured" // deployment state, retrying will not help
 	errInvalidToken         = "invalid_token"
 	errRepositoryPaused     = "repository_paused"
+	errTokenScope           = "token_scope"          // restricted API token lacks the scope or project
+	errProjectNotReady      = "project_not_ready"    // managed project has never been published
+	errMissingBlobs         = "missing_blobs"        // upload the listed blobs, then publish again
+	errCIProjectsDisabled   = "ci_projects_disabled" // the admin has not enabled creating CI projects
+	errGitForbidden         = "git_forbidden"        // caller is not allowed to configure remote Git sync
+	errGitInvalidURL        = "git_invalid_url"      // remote URL violates protocol, host or IP policy
 )
 
 func statusErrCode(status int) string {

@@ -119,7 +119,7 @@ export default function App(){
             })
         }
       }
-      for(const e of ['repository.updated','index.completed','index.failed','project.pending'])s.addEventListener(e,update)
+      for(const e of ['repository.updated','index.completed','index.failed','project.pending','project.published','project.sync'])s.addEventListener(e,update)
       s.addEventListener('latency.updated',throttled)
     }
     connect()

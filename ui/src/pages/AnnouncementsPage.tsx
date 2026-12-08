@@ -62,7 +62,7 @@ export function AnnouncementsPage(){
   }
   return <>
     <PageHeader title={t('Announcements')} description={t('Publish Markdown announcements; users see the latest one as a popup after signing in.')}/>
-    <Panel title={t('Publish announcement')} meta="ADMIN ONLY">
+    <Panel title={t('Publish announcement')}>
       <p className="settings-intro">{t('The popup shows once per user; dismissing it keeps it away until a newer announcement is published.')}</p>
       <div className="announce-form">
         <Setting label={t('Title')}><input value={title} onChange={e=>{setTitle(e.target.value);edited()}} maxLength={200}/></Setting>

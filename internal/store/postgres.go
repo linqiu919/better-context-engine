@@ -409,7 +409,7 @@ func (p *Postgres) sealToken(userID, token string) (string, error) {
 const userColumns = "id,username,role,disabled,password_hash,ace_token_hash,ace_token_cipher,email,avatar_url,linuxdo_id,linuxdo_username,trust_level,created_at,last_active_at,max_output_tokens,auto_purge_days"
 
 func (p *Postgres) CreateUser(ctx context.Context, u domain.User) error {
-	cipherToken, err := p.sealToken(u.ID, u.ACEToken)
+	cipherToken, err := p.sealToken(u.ID, u.BCEToken)
 	if err != nil {
 		return err
 	}
@@ -417,7 +417,7 @@ func (p *Postgres) CreateUser(ctx context.Context, u domain.User) error {
 	return mapSQLError(err)
 }
 func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
-	cipherToken, err := p.sealToken(u.ID, u.ACEToken)
+	cipherToken, err := p.sealToken(u.ID, u.BCEToken)
 	if err != nil {
 		return err
 	}
@@ -439,7 +439,7 @@ func (p *Postgres) scanUser(row interface{ Scan(...any) error }) (domain.User, e
 	}
 	if cipherToken != "" {
 		var err error
-		if u.ACEToken, err = p.decryptWithAAD(cipherToken, userTokenAAD(u.ID), true); err != nil {
+		if u.BCEToken, err = p.decryptWithAAD(cipherToken, userTokenAAD(u.ID), true); err != nil {
 			return u, err
 		}
 	}
@@ -1635,7 +1635,7 @@ func (p *Postgres) SaveBCEProject(ctx context.Context, userID string, ref domain
 	}
 	return nil
 }
-func (p *Postgres) EnsureACEProject(ctx context.Context, userID string, ref domain.BCEProjectRef) (bool, error) {
+func (p *Postgres) EnsureBCEProject(ctx context.Context, userID string, ref domain.BCEProjectRef) (bool, error) {
 	r, err := p.db.ExecContext(ctx, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at) VALUES($1,$2,$3,$4,'',$5) ON CONFLICT(user_id,project_name,branch) DO NOTHING`,
 		userID, ref.Name, ref.Branch, ref.Worktree, time.Now())
 	if err != nil {
@@ -1664,14 +1664,20 @@ func (p *Postgres) DeleteBCEProject(ctx context.Context, userID, name, branch st
 	_, err := p.db.ExecContext(ctx, `DELETE FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch)
 	return err
 }
+// userSnapshotsSQL selects every snapshot user $1 holds through a project
+// row: MCP-archived projects and published managed projects alike.
+const userSnapshotsSQL = `SELECT up.snapshot_id FROM user_ace_projects up WHERE up.user_id=$1 AND up.snapshot_id<>''
+	UNION SELECT mp.snapshot_id FROM managed_projects mp WHERE mp.owner_id=$1 AND mp.snapshot_id<>''`
+
 func (p *Postgres) UserHeldBlobNames(ctx context.Context, userID string, names []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	if len(names) == 0 {
 		return out, nil
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT DISTINCT sb.blob_name FROM snapshot_blobs sb
-		JOIN user_ace_projects up ON up.snapshot_id=sb.snapshot_id
-		WHERE up.user_id=$1 AND sb.blob_name = ANY($2)`, userID, names)
+	rows, err := p.db.QueryContext(ctx, `WITH snaps AS (`+userSnapshotsSQL+`)
+		SELECT DISTINCT sb.blob_name FROM snapshot_blobs sb
+		JOIN snaps ON snaps.snapshot_id=sb.snapshot_id
+		WHERE sb.blob_name = ANY($2)`, userID, names)
 	if err != nil {
 		return nil, err
 	}
@@ -1694,9 +1700,10 @@ func (p *Postgres) RenameBCEJobs(ctx context.Context, userID, from, to string) e
 // TOAST reports the size without detoasting, so this stays a metadata scan.
 func (p *Postgres) UserStorageBytes(ctx context.Context, userID string) (int64, error) {
 	var total int64
-	err := p.db.QueryRowContext(ctx, `SELECT coalesce(sum(octet_length(b.content)),0) FROM blobs b
-		WHERE EXISTS (SELECT 1 FROM snapshot_blobs sb JOIN user_ace_projects up ON up.snapshot_id=sb.snapshot_id
-			WHERE up.user_id=$1 AND sb.blob_name=b.name)`, userID).Scan(&total)
+	err := p.db.QueryRowContext(ctx, `WITH snaps AS (`+userSnapshotsSQL+`)
+		SELECT coalesce(sum(octet_length(b.content)),0) FROM blobs b
+		WHERE EXISTS (SELECT 1 FROM snapshot_blobs sb JOIN snaps ON snaps.snapshot_id=sb.snapshot_id
+			WHERE sb.blob_name=b.name)`, userID).Scan(&total)
 	return total, err
 }
 func (p *Postgres) DetachBCEProject(ctx context.Context, userID, name, branch string) (string, error) {
@@ -1709,7 +1716,7 @@ func (p *Postgres) DetachBCEProject(ctx context.Context, userID, name, branch st
 	if err := tx.QueryRowContext(ctx, `DELETE FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3 RETURNING snapshot_id`, userID, name, branch).Scan(&snapID); err != nil {
 		return "", mapSQLError(err)
 	}
-	// ACE activity jobs carry no repository row; the empty repository_id
+	// BCE activity jobs carry no repository row; the empty repository_id
 	// guard keeps legacy repo jobs with a same-named repository alive.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM index_jobs WHERE owner_id=$1 AND repository_name=$2 AND repository_id=''`, userID, domain.BCEProjectLabel(name, branch)); err != nil {
 		return "", err
@@ -1748,6 +1755,7 @@ WHERE coalesce(s.repository_id,'')=''
         AND o.shared::float8 / NULLIF(LEAST(o.total,(SELECT n FROM tsize)),0) >= 0.5)
   )
   AND NOT EXISTS (SELECT 1 FROM user_ace_projects up WHERE up.snapshot_id=s.id)
+  AND NOT EXISTS (SELECT 1 FROM managed_projects mp WHERE mp.snapshot_id=s.id)
   AND NOT EXISTS (SELECT 1 FROM user_checkpoints uc WHERE uc.snapshot_id=s.id AND (uc.user_id<>$2 OR s.id<>$1))`, snapID, userID, startedAt)
 	if err != nil || len(doomed) == 0 {
 		return err
@@ -1767,6 +1775,7 @@ WHERE coalesce(s.repository_id,'')=''
 	if _, err := p.deleteInBatches(ctx, doomed, orphanSnapshotBatch, `DELETE FROM snapshots s WHERE s.id = ANY($1)
 		AND coalesce(s.repository_id,'')=''
 		AND NOT EXISTS (SELECT 1 FROM user_ace_projects up WHERE up.snapshot_id=s.id)
+		AND NOT EXISTS (SELECT 1 FROM managed_projects mp WHERE mp.snapshot_id=s.id)
 		AND NOT EXISTS (SELECT 1 FROM user_checkpoints uc WHERE uc.snapshot_id=s.id)`, nil, nil); err != nil {
 		return err
 	}
@@ -1811,6 +1820,7 @@ func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (Orp
 			SELECT s.id FROM snapshots s
 			WHERE coalesce(s.repository_id,'')='' AND s.created_at < $1
 			  AND NOT EXISTS (SELECT 1 FROM user_ace_projects p WHERE p.snapshot_id=s.id)
+			  AND NOT EXISTS (SELECT 1 FROM managed_projects mp WHERE mp.snapshot_id=s.id)
 			  AND NOT EXISTS (SELECT 1 FROM user_checkpoints u WHERE u.snapshot_id=s.id)
 			LIMIT $2)`, cutoff, orphanSnapshotBatch)
 		if err != nil {
@@ -1950,7 +1960,9 @@ func (p *Postgres) ListAllBCEProjects(ctx context.Context, modelID string) ([]do
 	return p.listBCEProjects(ctx, "", modelID)
 }
 func (p *Postgres) BCEProjectTotals(ctx context.Context, modelID string) (map[string]domain.BCEProjectTotals, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT p.user_id, count(*), coalesce(sum(st.bytes),0) FROM user_ace_projects p
+	rows, err := p.db.QueryContext(ctx, `SELECT p.user_id, count(*), coalesce(sum(st.bytes),0) FROM (
+			SELECT user_id, snapshot_id FROM user_ace_projects
+			UNION ALL SELECT owner_id, snapshot_id FROM managed_projects) p
 		LEFT JOIN snapshot_stats st ON st.snapshot_id=p.snapshot_id AND st.model_id=$1 GROUP BY p.user_id`, modelID)
 	if err != nil {
 		return nil, err
@@ -2228,7 +2240,7 @@ func (p *Postgres) RecordBCEUsage(ctx context.Context, userID, endpoint string, 
 	_, err := p.db.ExecContext(ctx, `INSERT INTO ace_usage(user_id,day,endpoint,calls,units) VALUES($1,`+sqlToday+`,$2,1,$3) ON CONFLICT(user_id,day,endpoint) DO UPDATE SET calls=ace_usage.calls+1, units=ace_usage.units+EXCLUDED.units`, userID, endpoint, units)
 	return err
 }
-func (p *Postgres) ListACEUsage(ctx context.Context, days int) ([]domain.BCEUsage, error) {
+func (p *Postgres) ListBCEUsage(ctx context.Context, days int) ([]domain.BCEUsage, error) {
 	if days <= 0 {
 		days = 30
 	}
@@ -2247,7 +2259,7 @@ func (p *Postgres) ListACEUsage(ctx context.Context, days int) ([]domain.BCEUsag
 	}
 	return out, rows.Err()
 }
-func (p *Postgres) BCEUsageDaily(ctx context.Context, userID string, days int) ([]domain.ACEUsageDay, error) {
+func (p *Postgres) BCEUsageDaily(ctx context.Context, userID string, days int) ([]domain.BCEUsageDay, error) {
 	if days <= 0 {
 		days = 30
 	}
@@ -2256,9 +2268,9 @@ func (p *Postgres) BCEUsageDaily(ctx context.Context, userID string, days int) (
 		return nil, err
 	}
 	defer rows.Close()
-	out := []domain.ACEUsageDay{}
+	out := []domain.BCEUsageDay{}
 	for rows.Next() {
-		var u domain.ACEUsageDay
+		var u domain.BCEUsageDay
 		if err := rows.Scan(&u.Day, &u.Endpoint, &u.Calls, &u.Units); err != nil {
 			return nil, err
 		}
@@ -2709,4 +2721,11 @@ CREATE TABLE IF NOT EXISTS user_quota_usage (user_id text NOT NULL, day date NOT
 CREATE TABLE IF NOT EXISTS announcements (id text PRIMARY KEY, title text NOT NULL, content text NOT NULL, author_id text NOT NULL, author text NOT NULL, created_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS announcements_created_idx ON announcements(created_at DESC);
 CREATE TABLE IF NOT EXISTS announcement_dismissals (user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, announcement_id text NOT NULL, dismissed_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS api_tokens (id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, token_prefix text NOT NULL, token_hash text NOT NULL UNIQUE, scopes text[] NOT NULL, project_ids text[] NOT NULL DEFAULT '{}', expires_at timestamptz, last_used_at timestamptz, revoked_at timestamptz, created_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS api_tokens_owner_idx ON api_tokens(owner_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS managed_projects (id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, branch text NOT NULL DEFAULT 'main', snapshot_id text NOT NULL DEFAULT '', commit_sha text NOT NULL DEFAULT '', published_at timestamptz, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, UNIQUE(owner_id, name, branch));
+CREATE INDEX IF NOT EXISTS managed_projects_owner_idx ON managed_projects(owner_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS managed_projects_snapshot_idx ON managed_projects(snapshot_id);
+CREATE TABLE IF NOT EXISTS managed_project_git (project_id text PRIMARY KEY REFERENCES managed_projects(id) ON DELETE CASCADE, remote_url text NOT NULL, auth_type text NOT NULL DEFAULT 'none', credential_cipher text NOT NULL DEFAULT '', webhook_secret_cipher text NOT NULL DEFAULT '', sync_interval_min int NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'idle', last_error text NOT NULL DEFAULT '', last_sync_at timestamptz, next_sync_at timestamptz, sync_requested_at timestamptz, lease_until timestamptz);
+CREATE INDEX IF NOT EXISTS managed_project_git_due_idx ON managed_project_git(sync_requested_at, next_sync_at);
 `

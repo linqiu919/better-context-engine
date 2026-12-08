@@ -26,17 +26,20 @@ const (
 
 // getSystemSettings backs the "System settings" page: the effective
 // registration switch plus whether SMTP is configured (without SMTP the email
-// signup entry stays hidden even when the switch is on).
+// signup entry stays hidden even when the switch is on), and the switch that
+// allows creating CI projects.
 func (s *Server) getSystemSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"registration_enabled": s.registrationEnabled(r.Context()),
 		"smtp_configured":      s.smtpConfigured(),
+		"ci_projects_enabled":  s.ciProjectsEnabled(r.Context()),
 	})
 }
 
 func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RegistrationEnabled *bool `json:"registration_enabled"`
+		CIProjectsEnabled   *bool `json:"ci_projects_enabled"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -47,6 +50,13 @@ func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.audit(r.Context(), currentUser(r), "system_settings.update", "system", "registration", "success", map[string]any{"registration_enabled": *req.RegistrationEnabled})
+	}
+	if req.CIProjectsEnabled != nil {
+		if err := s.store.SetSettings(r.Context(), map[string]string{"ci_projects_enabled": strconv.FormatBool(*req.CIProjectsEnabled)}); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.audit(r.Context(), currentUser(r), "system_settings.update", "system", "ci_projects", "success", map[string]any{"ci_projects_enabled": *req.CIProjectsEnabled})
 	}
 	s.getSystemSettings(w, r)
 }

@@ -423,7 +423,7 @@ func (s *Service) finishEmbedding(repoID string, job domain.IndexJob, blobNames 
 }
 
 // EnsureEmbeddingsAsync backfills vectors for blobs uploaded outside a sync
-// job (the ACE batch-upload path).
+// job (the BCE batch-upload path).
 func (s *Service) EnsureEmbeddingsAsync(blobNames []string) {
 	if len(blobNames) == 0 {
 		return
@@ -730,7 +730,7 @@ func (s *Service) ReconcileInterruptedJobs(ctx context.Context) {
 	}
 }
 
-// ResolveCheckpoint materializes the effective blob set for an ACE search:
+// ResolveCheckpoint materializes the effective blob set for a BCE search:
 // base checkpoint minus deleted blobs plus added blobs. When the set changes a
 // new checkpoint snapshot is persisted so the client can send deltas next time.
 func (s *Service) ResolveCheckpoint(ctx context.Context, checkpointID string, added, deleted []string) (string, []string, error) {
@@ -774,6 +774,28 @@ func (s *Service) ResolveCheckpoint(ctx context.Context, checkpointID string, ad
 	return id, blobs, nil
 }
 
+// PublishSnapshot persists the full blob set a managed project publishes as
+// a content-addressed snapshot (the same ID an MCP checkpoint of identical
+// content gets) and returns its ID. CreateSnapshot always runs: on an
+// existing ID it refreshes created_at, resetting the orphan-GC grace clock
+// before the project row links it.
+func (s *Service) PublishSnapshot(ctx context.Context, names []string) (string, error) {
+	set := make(map[string]bool, len(names))
+	blobs := make([]string, 0, len(names))
+	for _, name := range names {
+		if name != "" && !set[name] {
+			set[name] = true
+			blobs = append(blobs, name)
+		}
+	}
+	sort.Strings(blobs)
+	id := checkpointName(blobs)
+	if err := s.store.CreateSnapshot(ctx, domain.Snapshot{ID: id, BlobNames: blobs, CreatedAt: time.Now()}); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
 // checkpointName is content-addressed over the sorted visible blob set.
 func checkpointName(blobs []string) string {
 	h := sha256.New()
@@ -784,7 +806,7 @@ func checkpointName(blobs []string) string {
 	return "ckpt_" + hex.EncodeToString(h.Sum(nil))[:32]
 }
 
-// SearchBlobNames runs retrieval over an explicit blob set — the ACE search
+// SearchBlobNames runs retrieval over an explicit blob set — the BCE search
 // path, where visibility comes from a resolved checkpoint rather than a
 // repository manifest.
 func (s *Service) SearchBlobNames(ctx context.Context, query string, names []string, maxOutput int) (SearchResponse, error) {
@@ -859,7 +881,7 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 		result.MissingBlobs = missing
 		result.FormattedRetrieval = fmt.Sprintf("Note: %d file(s) in your workspace snapshot were never uploaded to the server (an earlier upload was likely rejected by a storage or rate quota), so their content is invisible to this and future searches. Clear the client's local index cache (.bce-tool/index.bin for bce-tool, .bce/mcp.json for bce-mcp) to force a full re-upload once the quota allows.\n", missing) + result.FormattedRetrieval
 	}
-	// ACE searches are the only search traffic in MCP-only deployments;
+	// BCE searches are the only search traffic in MCP-only deployments;
 	// without this sample the overview latency profile sits at zero forever.
 	// The sample is retrieval time minus one thing: inline embedding of vectors a
 	// fresh upload hasn't backfilled yet is one-off indexing debt, and

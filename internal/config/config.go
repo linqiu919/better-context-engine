@@ -51,6 +51,15 @@ type Config struct {
 	// LinuxDo Connect OAuth2; empty client id disables the entry point.
 	LinuxDoClientID     string
 	LinuxDoClientSecret string
+	// Remote Git sync policy for cloud projects (experimental). Defaults stay
+	// locked down for multi-tenant public deployments: HTTPS only, private IPs
+	// blocked, admin-only unless BCE_GIT_ALLOWED_HOSTS is configured. Internal
+	// self-hosted deployments can opt into HTTP and private/IP remotes via env.
+	GitAllowedHosts      string
+	GitAllowPrivateHosts bool
+	GitAllowHTTP         bool
+	GitMaxRepoMB         int
+	GitSyncTimeout       time.Duration
 }
 
 // dotEnvPath returns the first .env that exists among: the working
@@ -145,16 +154,21 @@ func Load() Config {
 		TrustedProxies: env("BCE_TRUSTED_PROXIES", "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,cloudflare"),
 		// Self-registration (email verification codes) and third-party login;
 		// every entry point stays hidden until its variables are configured.
-		PublicURL:           strings.TrimRight(os.Getenv("BCE_PUBLIC_URL"), "/"),
-		SMTPHost:            env("SMTP_HOST", "smtp.gmail.com"),
-		SMTPPort:            envInt("SMTP_PORT", 587),
-		SMTPUsername:        os.Getenv("SMTP_USERNAME"),
-		SMTPPassword:        os.Getenv("SMTP_PASSWORD"),
-		SMTPFrom:            env("SMTP_FROM", os.Getenv("SMTP_USERNAME")),
-		TurnstileSiteKey:    os.Getenv("TURNSTILE_SITE_KEY"),
-		TurnstileSecretKey:  os.Getenv("TURNSTILE_SECRET_KEY"),
-		LinuxDoClientID:     os.Getenv("LINUXDO_CLIENT_ID"),
-		LinuxDoClientSecret: os.Getenv("LINUXDO_CLIENT_SECRET"),
+		PublicURL:            strings.TrimRight(os.Getenv("BCE_PUBLIC_URL"), "/"),
+		SMTPHost:             env("SMTP_HOST", "smtp.gmail.com"),
+		SMTPPort:             envInt("SMTP_PORT", 587),
+		SMTPUsername:         os.Getenv("SMTP_USERNAME"),
+		SMTPPassword:         os.Getenv("SMTP_PASSWORD"),
+		SMTPFrom:             env("SMTP_FROM", os.Getenv("SMTP_USERNAME")),
+		TurnstileSiteKey:     os.Getenv("TURNSTILE_SITE_KEY"),
+		TurnstileSecretKey:   os.Getenv("TURNSTILE_SECRET_KEY"),
+		LinuxDoClientID:      os.Getenv("LINUXDO_CLIENT_ID"),
+		LinuxDoClientSecret:  os.Getenv("LINUXDO_CLIENT_SECRET"),
+		GitAllowedHosts:      os.Getenv("BCE_GIT_ALLOWED_HOSTS"),
+		GitAllowPrivateHosts: envBool("BCE_GIT_ALLOW_PRIVATE_HOSTS", false),
+		GitAllowHTTP:         envBool("BCE_GIT_ALLOW_HTTP", false),
+		GitMaxRepoMB:         envInt("BCE_GIT_MAX_REPO_MB", 200),
+		GitSyncTimeout:       envDuration("BCE_GIT_SYNC_TIMEOUT", 3*time.Minute),
 	}
 }
 

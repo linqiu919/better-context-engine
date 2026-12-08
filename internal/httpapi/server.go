@@ -72,6 +72,13 @@ type Server struct {
 	// deletes by one user cannot double-refund today's upload_bytes counter.
 	deleteMu sync.Mutex
 
+	// tokenTouched throttles last_used_at writes of restricted API tokens:
+	// token ID -> time of the last recorded use.
+	tokenTouched sync.Map
+
+	// gitWake signals the single-concurrency remote Git sync worker.
+	gitWake chan struct{}
+
 	handler    http.Handler
 	stopCtx    context.Context
 	stopCancel context.CancelFunc
@@ -98,6 +105,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 		regCodes:       map[string]regCodeEntry{},
 		redis:          newRedisClient(cfg.RedisAddr, cfg.RedisPassword),
 		trustedProxies: parseTrustedProxies(cfg.TrustedProxies),
+		gitWake:        make(chan struct{}, 1),
 		stopCtx:        stopCtx,
 		stopCancel:     stopCancel,
 	}
@@ -109,10 +117,16 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.HandleFunc("POST /api/v1/auth/register", s.register)
 	mux.HandleFunc("GET /api/v1/auth/linuxdo", s.linuxdoStart)
 	mux.HandleFunc("GET /api/v1/auth/linuxdo/callback", s.linuxdoCallback)
-	mux.Handle("POST /batch-upload", s.aceAuth(http.HandlerFunc(s.batchUpload)))
-	mux.Handle("POST /blobs/missing", s.aceAuth(http.HandlerFunc(s.blobsMissing)))
-	mux.Handle("POST /agents/codebase-retrieval", s.aceAuth(http.HandlerFunc(s.bceSearch)))
-	mux.Handle("POST /prompt-enhancer", s.aceAuth(http.HandlerFunc(s.promptEnhance)))
+	// Token-authenticated BCE endpoints. Every route declares the scope a
+	// restricted API token needs; personal BCE tokens hold every scope.
+	mux.Handle("POST /batch-upload", s.bceRoute(domain.ScopeIngest, s.batchUpload))
+	mux.Handle("POST /blobs/missing", s.bceRoute(domain.ScopeIngest, s.blobsMissing))
+	mux.Handle("POST /projects/{id}/publish", s.bceRoute(domain.ScopeIngest, s.publishManagedProject))
+	mux.Handle("POST /agents/codebase-retrieval", s.bceRoute(domain.ScopeSearch, s.bceSearch))
+	mux.Handle("POST /prompt-enhancer", s.bceRoute(domain.ScopeSearch, s.promptEnhance))
+	// Remote Git webhooks authenticate via per-project HMAC/token and must stay
+	// outside /api/v1 Session and CSRF middleware.
+	mux.HandleFunc("POST /webhooks/git/{id}", s.gitWebhook)
 
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/me", s.me)
@@ -122,6 +136,15 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/me/ace-projects", s.myBCEProjects)
 	api.HandleFunc("GET /api/v1/me/ace-projects/{name}/graph", s.myBCEProjectGraph)
 	api.HandleFunc("DELETE /api/v1/me/ace-projects/{name}", s.deleteMyBCEProject)
+	api.HandleFunc("GET /api/v1/me/api-tokens", s.myAPITokens)
+	api.HandleFunc("POST /api/v1/me/api-tokens", s.createAPIToken)
+	api.HandleFunc("DELETE /api/v1/me/api-tokens/{id}", s.revokeAPIToken)
+	api.HandleFunc("GET /api/v1/me/managed-projects", s.myManagedProjects)
+	api.HandleFunc("POST /api/v1/me/managed-projects", s.createManagedProject)
+	api.HandleFunc("PATCH /api/v1/me/managed-projects/{id}/git", s.updateManagedProjectGit)
+	api.HandleFunc("POST /api/v1/me/managed-projects/{id}/sync", s.syncManagedProject)
+	api.HandleFunc("GET /api/v1/me/managed-projects/{id}/graph", s.managedProjectGraph)
+	api.HandleFunc("DELETE /api/v1/me/managed-projects/{id}", s.deleteManagedProject)
 	api.HandleFunc("GET /api/v1/me/auto-purge/preview", s.autoPurgePreview)
 	api.HandleFunc("GET /api/v1/me/ace-usage", s.myBCEUsage)
 	api.HandleFunc("GET /api/v1/me/quota", s.meQuota)
@@ -148,6 +171,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/admin/users", s.adminOnly(s.adminUsers))
 	api.HandleFunc("GET /api/v1/admin/ace-usage", s.adminOnly(s.adminBCEUsage))
 	api.HandleFunc("GET /api/v1/admin/ace-projects", s.adminOnly(s.adminBCEProjects))
+	api.HandleFunc("GET /api/v1/admin/managed-projects", s.adminOnly(s.adminManagedProjects))
 	api.HandleFunc("POST /api/v1/admin/users", s.adminOnly(s.adminCreateUser))
 	api.HandleFunc("PATCH /api/v1/admin/users/{id}", s.adminOnly(s.adminUpdateUser))
 	api.HandleFunc("POST /api/v1/admin/users/{id}/reset-quota", s.adminOnly(s.adminResetQuota))
@@ -170,10 +194,14 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.Handle("/api/v1/", s.authenticate(api))
 	mux.Handle("/", webassets.Handler())
 	s.handler = securityHeaders(cfg.CookieSecure, requestLogger(logger, mux))
-	s.bgWG.Add(1)
+	s.bgWG.Add(2)
 	go func() {
 		defer s.bgWG.Done()
 		s.autoPurgeLoop()
+	}()
+	go func() {
+		defer s.bgWG.Done()
+		s.gitSyncLoop()
 	}()
 	return s
 }
@@ -248,25 +276,6 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		ctx := context.WithValue(indexer.WithMetricUser(r.Context(), user.ID), userKey, user)
 		ctx = context.WithValue(ctx, sessionKey, session)
 		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-// aceAuth accepts either the shared deployment token (no user attribution)
-// or a personal ACE token, which is resolved to its owner and attached to the
-// request context so downstream handlers can attribute checkpoints and audit.
-func (s *Server) aceAuth(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if got == "" {
-			writeErrorCode(w, http.StatusUnauthorized, errInvalidToken, "invalid ACE token")
-			return
-		}
-		user, err := s.store.UserByBCETokenHash(r.Context(), hashToken(got))
-		if err != nil || user.Disabled {
-			writeErrorCode(w, http.StatusUnauthorized, errInvalidToken, "invalid ACE token")
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(indexer.WithMetricUser(r.Context(), user.ID), userKey, user)))
 	})
 }
 

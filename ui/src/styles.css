@@ -3757,11 +3757,76 @@ html[lang="en"] .slogan em { font-size: .8em; }
 .usage-mini .dot-warn { background: var(--warn); }
 .usage-mini .dot-ok { background: var(--ok); }
 .row-actions { display: flex; gap: 6px; justify-content: flex-end; }
-.row-actions .btn-graph { color: var(--blue) !important; border-color: var(--blue) !important; --geist-ui-button-color: var(--blue); }
-.row-actions .btn-graph .icon { color: var(--blue) !important; }
+.row-actions .btn-graph:not(:disabled) { color: var(--blue) !important; border-color: var(--blue) !important; --geist-ui-button-color: var(--blue); }
+.row-actions .btn-graph:not(:disabled) .icon { color: var(--blue) !important; }
 .row-actions .btn-graph:not(:disabled):hover,
 .row-actions .btn-graph:not(:disabled):focus { background: color-mix(in srgb, var(--blue) 8%, transparent) !important; }
 
 @media (max-width: 860px) {
   .account-columns { grid-template-columns: 1fr; }
 }
+
+/* Cloud projects: source badge, experimental tag, short commit, source switch,
+   integration guide modal. */
+.source-badge {
+  flex: 0 0 auto;
+  padding: 0 6px;
+  border: 1px solid color-mix(in srgb, var(--blue) 40%, var(--line));
+  border-radius: 999px;
+  font: 600 9px/1.6 var(--font-mono);
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+  letter-spacing: .04em;
+  vertical-align: 1px;
+}
+.source-badge.git {
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--line));
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 8%, transparent);
+}
+.exp-badge {
+  flex: 0 0 auto;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line));
+  border-radius: 999px;
+  font: 600 10px/1.5 var(--font-mono);
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.modal-title-row { display: flex; align-items: center; gap: 8px; }
+.modal-mode-switch { margin: 10px 0 4px; }
+.modal-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .modal-two-col { grid-template-columns: 1fr; } }
+.repo-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.repo-title strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#root code.commit-sha { font: 10px var(--font-mono); color: var(--muted); margin-left: 4px; }
+.page-toolbar .source-switch { margin-left: auto; }
+.page-toolbar .source-switch + .table-search { margin-left: 0; }
+@media (max-width: 720px) {
+  .page-toolbar .source-switch { margin-left: 0; }
+}
+.source-switch button { height: 27px; padding: 0 12px; font-size: 12px; }
+.guide-modal { width: min(720px, 100%); max-height: calc(100vh - 48px); overflow-y: auto; }
+.guide-id { display: flex; align-items: center; gap: 8px; margin: 10px 0 4px; font-size: 12px; color: var(--muted); }
+.guide-id .inline-code { color: var(--text); }
+.guide-steps { margin: 10px 0 14px; padding-left: 18px; font-size: 12px; line-height: 1.7; color: var(--muted); }
+.guide-panel { margin-bottom: 12px; }
+.guide-panel pre { max-height: 260px; font-size: 11.5px; }
+
+/* API tokens panel (account page). */
+.token-table td { vertical-align: middle; }
+.token-created { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
+.scope-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+.scope-pill {
+  padding: 0 6px;
+  border-radius: 999px;
+  font: 600 10px/1.7 var(--font-mono);
+  border: 1px solid var(--line-strong);
+  color: var(--muted);
+}
+.scope-pill.search { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 40%, var(--line)); }
+.scope-pill.ingest { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+.scope-choice button { height: 28px; padding: 0 14px; }
+.token-reveal { margin: 14px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }

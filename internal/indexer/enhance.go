@@ -120,6 +120,9 @@ func (s *Service) contextSnapshot(ctx context.Context, userID string, ws Workspa
 	if userID == "" {
 		return domain.Snapshot{}, store.ErrNotFound
 	}
+	if ws.SnapshotID != "" {
+		return s.store.SnapshotByID(ctx, ws.SnapshotID)
+	}
 	// A git-aware client names the workspace it is enhancing from; use that
 	// project's own checkpoint so a sibling worktree's last search does not
 	// supply the context. Falls through to the user's latest checkpoint when
@@ -216,7 +219,7 @@ func skipQueryLLM(ctx context.Context) bool {
 
 // EnhancePrompt rewrites a raw user prompt via the configured chat model,
 // grounding it in retrieval results from the caller's own last checkpoint
-// (personal ACE tokens record one per retrieval call); callers without an
+// (personal BCE tokens record one per retrieval call); callers without an
 // attributed checkpoint fall back to the globally most recent snapshot.
 // Retrieval failures degrade to enhancement without context; only a missing
 // configuration or a failing chat model returns an error.

@@ -30,7 +30,7 @@ export function QuotaPage(){
   if(!settings)return loaded.error?<LoadError error={loaded.error} onRetry={loaded.reload}/>:<Loading/>
   return <>
     <PageHeader title={t('Quota & rate limits')} description={t('Default quotas for regular users and per-minute rate limits for BCE endpoints.')}/>
-    <Panel title={t('Quota & rate limits')} meta="ADMIN ONLY">
+    <Panel title={t('Quota & rate limits')}>
       <p className="settings-intro">{t('Only administrators can change these values. Changes are persisted and audited.')}</p>
       <div className="settings-section">
         <h3 className="settings-section-title">{t('Default quotas')}</h3>

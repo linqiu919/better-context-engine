@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Loading, Select } from '@geist-ui/core'
 import { Play } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
-import type { BceProject, SearchResponse } from '../types'
+import type { ManagedProject, ProjectRow, SearchResponse } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Empty } from '../components/Empty'
@@ -13,21 +13,25 @@ import { useResource } from '../hooks/useResource'
 import { indexState } from '../lib/indexState'
 import { LoadError } from '../components/LoadError'
 
-const projectKey=(p:BceProject)=>(p.owner_id||'')+p.name+'\n'+(p.branch||'')
+const projectKey=(p:ProjectRow)=>p.kind==='managed'?'managed:'+p.id:(p.owner_id||'')+p.name+'\n'+(p.branch||'')
 
 // SearchPage runs a retrieval against one of the user's ready projects and
-// shows why each fragment was selected (ACE response + ranked hits).
+// shows why each fragment was selected (BCE response + ranked hits).
 export function SearchPage(){
   const {t}=useI18n()
   const [selectedKey,setSelectedKey]=useState(''),[query,setQuery]=useState('')
   const [result,setResult]=useState<SearchResponse|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('')
   const runSeq=useRef(0)
   useEffect(()=>()=>{runSeq.current++},[])
-  const isReady=(p:BceProject)=>indexState(p).kind==='ready'
+  const isReady=(p:ProjectRow)=>indexState(p).kind==='ready'
   // Same lifecycle reading as the projects table: an empty snapshot shows
   // "—", never a perpetual "Indexing".
-  const optionLabel=(p:BceProject)=>{const s=indexState(p),name=projectLabel(p.name,p.branch);return s.kind==='ready'?name:s.kind==='indexing'?`${name} · ${t('Indexing')} ${s.pct}%`:`${name} · —`}
-  const list=useResource(()=>api<{projects:BceProject[]}>('/api/v1/me/ace-projects').then(v=>v.projects.filter(p=>p.snapshot_id)),[])
+  // Managed projects carry a source suffix so same-named MCP rows stay apart.
+  const optionLabel=(p:ProjectRow)=>{const s=indexState(p),name=projectLabel(p.name,p.branch)+(p.kind==='managed'?(p.git?' · Git':' · Push'):'');return s.kind==='ready'?name:s.kind==='indexing'?`${name} · ${t('Indexing')} ${s.pct}%`:`${name} · —`}
+  const list=useResource(()=>Promise.all([
+    api<{projects:ProjectRow[]}>('/api/v1/me/ace-projects'),
+    api<{projects:ManagedProject[]}>('/api/v1/me/managed-projects'),
+  ]).then(([mcp,managed])=>[...mcp.projects,...managed.projects as ProjectRow[]].filter(p=>p.snapshot_id)),[])
   const projects=list.data||[]
   useEffect(()=>{
     if(!projects.length)return
@@ -65,7 +69,7 @@ export function SearchPage(){
         <textarea value={query} onChange={e=>setQuery(e.target.value)} rows={7} placeholder={t('e.g. Where is authentication implemented?')}/>
         <div className="query-hints"><span>{t('Natural language')}</span><span>{t('Account token budget')}</span><span>{t('Workspace overlay')}</span></div>
         <div className="query-actions"><Button auto type="secondary" icon={<Play/>} loading={busy} disabled={!snapshotID||!query.trim()} onClick={run}>{t('Run retrieval')}</Button></div>
-        {error&&<p className="form-error">{error}</p>}
+        {error&&<p className="form-error">{t(error)}</p>}
       </section>
       <section className="result-panel">
         {busy?<div className="center"><Loading>{t('Running hybrid retrieval')}</Loading></div>
