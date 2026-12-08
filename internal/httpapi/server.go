@@ -417,6 +417,13 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 	// refresh signals, so non-admin subscribers get the type with an empty
 	// payload.
 	admin := currentUser(r).Role == domain.RoleAdmin
+	// Send the headers right away: until the first write the browser's
+	// EventSource stays "connecting", which used to last until the first
+	// heartbeat (~15 s) on a quiet stream.
+	if _, err := fmt.Fprint(w, ": connected\n\n"); err != nil {
+		return
+	}
+	flusher.Flush()
 	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
