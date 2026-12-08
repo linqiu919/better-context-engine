@@ -11,7 +11,7 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/store"
 )
 
-func TestACEBlobHashIsPathAndContent(t *testing.T) {
+func TestBCEBlobHashIsPathAndContent(t *testing.T) {
 	a := BlobName("a.go", "package a")
 	b := BlobName("b.go", "package a")
 	if a == b {
@@ -49,6 +49,6 @@ func TestSyncAndSearchRepository(t *testing.T) {
 		t.Fatalf("unexpected hit: %s", result.Hits[0].Path)
 	}
 	if !strings.Contains(result.FormattedRetrieval, "<codebase_context>") {
-		t.Fatal("missing ACE context envelope")
+		t.Fatal("missing BCE context envelope")
 	}
 }

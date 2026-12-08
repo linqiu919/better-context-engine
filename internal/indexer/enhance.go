@@ -129,7 +129,7 @@ func (s *Service) contextSnapshot(ctx context.Context, userID string, ws Workspa
 		if ws.Git {
 			branch = clipName(ws.Branch)
 		}
-		if ref, err := s.ACEProjectRef(ctx, userID, clipName(ws.Name), branch); err == nil && ref.SnapshotID != "" {
+		if ref, err := s.BCEProjectRef(ctx, userID, clipName(ws.Name), branch); err == nil && ref.SnapshotID != "" {
 			if snapshot, err := s.store.SnapshotByID(ctx, ref.SnapshotID); err == nil {
 				return snapshot, nil
 			}

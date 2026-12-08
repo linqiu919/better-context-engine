@@ -29,11 +29,11 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	// Project counts and storage aggregate ACE projects — the same rows the
+	// Project counts and storage aggregate BCE projects — the same rows the
 	// console shows; the legacy repositories table stays empty under
 	// MCP-only usage. Today's quota consumption rides along so the user list
 	// can render usage against the deployment limits.
-	totals, _ := s.indexer.ACEProjectTotals(r.Context())
+	totals, _ := s.indexer.BCEProjectTotals(r.Context())
 	usage, _ := s.store.QuotaUsageTodayAll(r.Context())
 	type row struct {
 		domain.User

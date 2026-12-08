@@ -31,7 +31,7 @@ type searchCacheEntry struct {
 // Bump when retrieval semantics change so stale results cannot hide the new
 // behavior for another six hours. v2: cliff-shaped rerank heads stay focused
 // instead of engaging broad mode, and broad answers keep full head excerpts.
-// The same key also isolates the single-flight group used by aceSearch.
+// The same key also isolates the single-flight group used by bceSearch.
 const searchCacheRevision = "broad-shape-v2"
 
 func searchCacheKey(checkpointID, query string, maxOutput int, configFP string) string {

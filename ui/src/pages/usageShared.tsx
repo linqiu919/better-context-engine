@@ -1,5 +1,5 @@
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
-import type { AceUsageDay } from '../types'
+import type { BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
 import { chartAxis, chartTooltip } from '../components/chartTheme'
 import { compact } from '../lib/format'
@@ -11,7 +11,7 @@ export const USAGE_ENDPOINTS=['retrieval','upload','enhance'] as const
 export const usageColor:Record<string,string>={retrieval:'var(--blue)',upload:'var(--ok)',enhance:'var(--warn)'}
 const usageUnitLabel:Record<string,string>={retrieval:'Context tokens served',upload:'Blobs uploaded',enhance:'Output tokens generated'}
 export type UsageTotals=Record<string,{calls:number;units:number}>
-export function usageTotals(daily:AceUsageDay[]):UsageTotals{
+export function usageTotals(daily:BceUsageDay[]):UsageTotals{
   const out:UsageTotals={}
   for(const e of USAGE_ENDPOINTS)out[e]={calls:0,units:0}
   for(const row of daily){const slot=out[row.endpoint]??(out[row.endpoint]={calls:0,units:0});slot.calls+=row.calls;slot.units+=row.units}
@@ -24,7 +24,7 @@ export function RangeSwitch({days,onChange}:{days:number;onChange:(d:number)=>vo
     {[7,30,90].map(d=><button key={d} type="button" className={days===d?'active':''} onClick={()=>onChange(d)}>{t(`${d}d`)}</button>)}
   </div>
 }
-export function UsageTrend({daily,days}:{daily:AceUsageDay[];days:number}){
+export function UsageTrend({daily,days}:{daily:BceUsageDay[];days:number}){
   const {t,language}=useI18n()
   // Skeleton of every calendar day in the window so quiet days render as gaps
   // instead of collapsing the axis; server rows are keyed by their date part.

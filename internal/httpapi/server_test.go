@@ -27,14 +27,14 @@ func testServer(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	if err := st.CreateUser(context.Background(), domain.User{ID: "admin", Username: "admin", Role: domain.RoleAdmin, PasswordHash: hash, ACETokenHash: hashToken("ace-token"), CreatedAt: now, LastActiveAt: now}); err != nil {
+	if err := st.CreateUser(context.Background(), domain.User{ID: "admin", Username: "admin", Role: domain.RoleAdmin, PasswordHash: hash, BCETokenHash: hashToken("ace-token"), CreatedAt: now, LastActiveAt: now}); err != nil {
 		t.Fatal(err)
 	}
 	broker := events.New()
 	cfg := config.Config{SessionTTL: time.Hour}
 	return New(cfg, st, auth.New(st, time.Hour), indexer.New(st, broker, indexer.ModelDefaults{}), broker, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 }
-func TestACEUploadAndSearch(t *testing.T) {
+func TestBCEUploadAndSearch(t *testing.T) {
 	handler := testServer(t)
 	upload := httptest.NewRequest(http.MethodPost, "/batch-upload", strings.NewReader(`{"blobs":[{"path":"auth.go","content":"package auth\nfunc Login() {}"}]}`))
 	upload.Header.Set("Authorization", "Bearer ace-token")

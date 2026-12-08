@@ -17,23 +17,23 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// recordACEUsage tallies an ACE/MCP call for the attributed user. Usage
+// recordBCEUsage tallies an ACE/MCP call for the attributed user. Usage
 // accounting is best-effort and never fails the request.
-func (s *Server) recordACEUsage(r *http.Request, endpoint string, units int64) {
-	_ = s.store.RecordACEUsage(r.Context(), currentUser(r).ID, endpoint, units)
+func (s *Server) recordBCEUsage(r *http.Request, endpoint string, units int64) {
+	_ = s.store.RecordBCEUsage(r.Context(), currentUser(r).ID, endpoint, units)
 }
 
-// generateACEToken (re)issues the caller's personal ACE/MCP token. Auth
+// generateBCEToken (re)issues the caller's personal ACE/MCP token. Auth
 // verifies the sha256 hash; the plaintext is also stored encrypted at rest so
 // the console can re-display it. Regeneration invalidates the previous token.
-func (s *Server) generateACEToken(w http.ResponseWriter, r *http.Request) {
+func (s *Server) generateBCEToken(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.UserByID(r.Context(), currentUser(r).ID)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
 	token := "bce_" + identity.NewToken(24)
-	user.ACETokenHash = hashToken(token)
+	user.BCETokenHash = hashToken(token)
 	user.ACEToken = token
 	if err := s.store.UpdateUser(r.Context(), user); err != nil {
 		writeError(w, 500, err.Error())
@@ -43,9 +43,9 @@ func (s *Server) generateACEToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"token": token})
 }
 
-// currentACEToken returns the caller's own token for console display; empty
+// currentBCEToken returns the caller's own token for console display; empty
 // when none has been generated yet.
-func (s *Server) currentACEToken(w http.ResponseWriter, r *http.Request) {
+func (s *Server) currentBCEToken(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.UserByID(r.Context(), currentUser(r).ID)
 	if err != nil {
 		writeError(w, 500, err.Error())
@@ -54,8 +54,8 @@ func (s *Server) currentACEToken(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"token": user.ACEToken})
 }
 
-func (s *Server) myACEProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.indexer.ListACEProjects(r.Context(), currentUser(r).ID)
+func (s *Server) myBCEProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := s.indexer.ListBCEProjects(r.Context(), currentUser(r).ID)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -63,8 +63,8 @@ func (s *Server) myACEProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"projects": projects})
 }
 
-func (s *Server) adminACEProjects(w http.ResponseWriter, r *http.Request) {
-	projects, err := s.indexer.ListAllACEProjects(r.Context())
+func (s *Server) adminBCEProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := s.indexer.ListAllBCEProjects(r.Context())
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -81,9 +81,9 @@ func graphCacheKey(snapshotID string) string {
 	return redisKeyPrefix + "graph:v1:" + snapshotID
 }
 
-func (s *Server) myACEProjectGraph(w http.ResponseWriter, r *http.Request) {
+func (s *Server) myBCEProjectGraph(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	project, err := s.indexer.ACEProjectByName(r.Context(), user.ID, r.PathValue("name"), r.URL.Query().Get("branch"))
+	project, err := s.indexer.BCEProjectByName(r.Context(), user.ID, r.PathValue("name"), r.URL.Query().Get("branch"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, 404, "project not found")
@@ -139,18 +139,18 @@ func (s *Server) myACEProjectGraph(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(val.([]byte))
 }
 
-// deleteMyACEProject purges one project row; ?branch= selects the row of a
+// deleteMyBCEProject purges one project row; ?branch= selects the row of a
 // git-aware client (empty for rows archived without branch tracking). Only
 // the row removal runs in the request; the snapshot/blob cascade, which
 // takes seconds on large workspaces, finishes in the background.
-func (s *Server) deleteMyACEProject(w http.ResponseWriter, r *http.Request) {
+func (s *Server) deleteMyBCEProject(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	name, branch := r.PathValue("name"), r.URL.Query().Get("branch")
 	// Serialize detach + storage delta measurement so two concurrent deletes
 	// cannot both observe the same pre-delete total and double-refund bytes.
 	s.deleteMu.Lock()
 	before, beforeErr := s.store.UserStorageBytes(r.Context(), user.ID)
-	snapID, err := s.indexer.DetachACEProject(r.Context(), user.ID, name, branch)
+	snapID, err := s.indexer.DetachBCEProject(r.Context(), user.ID, name, branch)
 	if err != nil {
 		s.deleteMu.Unlock()
 		if errors.Is(err, store.ErrNotFound) {
@@ -166,14 +166,14 @@ func (s *Server) deleteMyACEProject(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.AddQuotaUsage(r.Context(), user.ID, "upload_bytes", after-before)
 	}
 	s.deleteMu.Unlock()
-	label := domain.ACEProjectLabel(name, branch)
+	label := domain.BCEProjectLabel(name, branch)
 	s.audit(r.Context(), user, "ace_project.delete", "ace_project", label, "success", nil)
 	if s.stopCtx.Err() == nil {
 		s.bgWG.Add(1)
 		go func() {
 			defer s.bgWG.Done()
 			start := time.Now()
-			if err := s.indexer.PurgeACESnapshot(s.stopCtx, user.ID, snapID); err != nil {
+			if err := s.indexer.PurgeBCESnapshot(s.stopCtx, user.ID, snapID); err != nil {
 				s.logger.Warn("ace project purge", "user", user.Username, "project", label, "error", err)
 				return
 			}
@@ -249,8 +249,8 @@ func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "ingest_blobs", Value: float64(len(req.Blobs)), Timestamp: now})
 	}
 	s.indexer.EnsureEmbeddingsAsync(names)
-	s.indexer.EnsurePendingACEProject(r.Context(), currentUser(r).ID, workspaceMeta(req.ProjectName, req.Git))
-	s.recordACEUsage(r, "upload", int64(len(names)))
+	s.indexer.EnsurePendingBCEProject(r.Context(), currentUser(r).ID, workspaceMeta(req.ProjectName, req.Git))
+	s.recordBCEUsage(r, "upload", int64(len(names)))
 	s.noteStoredBytes(r, incoming)
 	writeJSON(w, 200, map[string]any{"blob_names": names})
 }
@@ -314,7 +314,7 @@ func (s *Server) blobsMissing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"missing": missing})
 }
 
-func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
+func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		InformationRequest string `json:"information_request"`
 		Blobs              struct {
@@ -374,7 +374,7 @@ func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
 	// archived as a named project for the console.
 	userID := currentUser(r).ID
 	_ = s.store.SetUserCheckpoint(r.Context(), userID, checkpointID)
-	s.indexer.ArchiveACEProject(r.Context(), userID, checkpointID, workspaceMeta(req.ProjectName, req.Git), len(req.Blobs.Added), len(req.Blobs.Deleted))
+	s.indexer.ArchiveBCEProject(r.Context(), userID, checkpointID, workspaceMeta(req.ProjectName, req.Git), len(req.Blobs.Added), len(req.Blobs.Deleted))
 	// Same workspace content + same question + same output cap + same model
 	// settings = same answer: any file or model change misses naturally.
 	maxOutput := userMaxOutput(r, req.MaxOutput)
@@ -383,7 +383,7 @@ func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
 		// Cache hits skip the pipeline and thus record no latency sample; this
 		// 1/0 sample is what the analytics hit-rate and QPS curves read.
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 1, Timestamp: time.Now()})
-		s.recordACEUsage(r, "retrieval", entry.Tokens)
+		s.recordBCEUsage(r, "retrieval", entry.Tokens)
 		writeJSON(w, 200, map[string]any{"formatted_retrieval": entry.Formatted, "checkpoint_id": checkpointID, "retrieval_status": retrievalStatus{Cached: true}})
 		return
 	}
@@ -427,7 +427,7 @@ func (s *Server) aceSearch(w http.ResponseWriter, r *http.Request) {
 		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS, "load_ms", result.Stages.LoadMS,
 		"bm25_ms", result.Stages.BM25MS, "vector_ms", result.Stages.VectorMS, "inline_ms", int(result.InlineEmbedMS),
 		"fuse_ms", result.Stages.FuseMS, "tail_ms", result.Stages.TailMS)
-	s.recordACEUsage(r, "retrieval", int64(result.TokenEstimate))
+	s.recordBCEUsage(r, "retrieval", int64(result.TokenEstimate))
 	writeJSON(w, 200, map[string]any{"formatted_retrieval": result.FormattedRetrieval, "checkpoint_id": checkpointID, "retrieval_status": newRetrievalStatus(result)})
 }
 
@@ -514,16 +514,16 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, err.Error())
 		return
 	}
-	s.recordACEUsage(r, "enhance", int64(len(text)/4))
+	s.recordBCEUsage(r, "enhance", int64(len(text)/4))
 	writeJSON(w, 200, map[string]any{"text": text, "enhanced": true})
 }
 
-// myACEUsage reports the caller's own MCP/ACE traffic as a per-day,
+// myBCEUsage reports the caller's own MCP/ACE traffic as a per-day,
 // per-endpoint series for the trailing window (default 30 days); totals are
 // derived client-side.
-func (s *Server) myACEUsage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) myBCEUsage(w http.ResponseWriter, r *http.Request) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	daily, err := s.store.ACEUsageDaily(r.Context(), currentUser(r).ID, days)
+	daily, err := s.store.BCEUsageDaily(r.Context(), currentUser(r).ID, days)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -531,10 +531,10 @@ func (s *Server) myACEUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"daily": daily})
 }
 
-// adminACEUsage reports per-user MCP/ACE usage aggregates plus the
+// adminBCEUsage reports per-user MCP/ACE usage aggregates plus the
 // deployment-wide daily series for the trailing window (default 30 days);
 // rows without a user are historical traffic of the removed shared token.
-func (s *Server) adminACEUsage(w http.ResponseWriter, r *http.Request) {
+func (s *Server) adminBCEUsage(w http.ResponseWriter, r *http.Request) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	rows, err := s.store.ListACEUsage(r.Context(), days)
 	if err != nil {
@@ -557,7 +557,7 @@ func (s *Server) adminACEUsage(w http.ResponseWriter, r *http.Request) {
 			rows[i].Username = rows[i].UserID
 		}
 	}
-	daily, err := s.store.ACEUsageDaily(r.Context(), "", days)
+	daily, err := s.store.BCEUsageDaily(r.Context(), "", days)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return

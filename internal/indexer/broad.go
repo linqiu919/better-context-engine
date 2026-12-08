@@ -93,7 +93,7 @@ func isWordChar(b byte) bool {
 // manifest prior too, but only engages when the first-pass rerank head is weak
 // (<0.50); an architecture question where some Controller happens to score
 // well would bypass it entirely, so this surface check lets the prior act in
-// the first pass regardless. Bilingual because ACE queries arrive in both.
+// the first pass regardless. Bilingual because BCE queries arrive in both.
 // Bare "配置"/"config" are deliberately absent: specific locator queries
 // ("路由配置在哪", "router config") contain them too, and the blanket
 // manifest boost buried their actual answers under pom.xml/Application
