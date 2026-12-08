@@ -48,9 +48,9 @@ type Store interface {
 	UpdateUser(context.Context, domain.User) error
 	UserByUsername(context.Context, string) (domain.User, error)
 	UserByID(context.Context, string) (domain.User, error)
-	// UserByACETokenHash resolves a personal ACE/MCP token (by sha256 hash)
+	// UserByBCETokenHash resolves a personal ACE/MCP token (by sha256 hash)
 	// to its owner; empty hashes never match.
-	UserByACETokenHash(context.Context, string) (domain.User, error)
+	UserByBCETokenHash(context.Context, string) (domain.User, error)
 	// UserByEmail matches the verified registration email; empty email never
 	// matches (bootstrap/OAuth accounts may not have one).
 	UserByEmail(context.Context, string) (domain.User, error)
@@ -159,56 +159,56 @@ type Store interface {
 	// the user's archived projects or their latest checkpoint pointer — the
 	// retrieval-side ownership check for client-claimed checkpoint IDs.
 	UserOwnsSnapshot(context.Context, string, string) (bool, error)
-	// SaveACEProject archives (user, name, branch) -> snapshot so the console
+	// SaveBCEProject archives (user, name, branch) -> snapshot so the console
 	// can list every project an ACE client has indexed; a same-key row is
-	// updated in place. ListACEProjects returns them newest-first with stats
-	// computed against the given embedding model ID. ACEProjectRefs is the
+	// updated in place. ListBCEProjects returns them newest-first with stats
+	// computed against the given embedding model ID. BCEProjectRefs is the
 	// lightweight identity list used by archival dedupe, and
-	// DeleteACEProject removes one (name, branch) row superseded by a merge.
-	SaveACEProject(context.Context, string, domain.ACEProjectRef) error
+	// DeleteBCEProject removes one (name, branch) row superseded by a merge.
+	SaveBCEProject(context.Context, string, domain.BCEProjectRef) error
 	// EnsureACEProject inserts a placeholder project row (empty snapshot) so
 	// the console shows the project while its first upload is still running;
 	// it never touches an existing row. Returns whether a row was created.
-	EnsureACEProject(context.Context, string, domain.ACEProjectRef) (bool, error)
-	ACEProjectRefs(context.Context, string) ([]domain.ACEProjectRef, error)
-	DeleteACEProject(context.Context, string, string, string) error
-	// DetachACEProject is the fast first half of deleting a user's archived
+	EnsureACEProject(context.Context, string, domain.BCEProjectRef) (bool, error)
+	BCEProjectRefs(context.Context, string) ([]domain.BCEProjectRef, error)
+	DeleteBCEProject(context.Context, string, string, string) error
+	// DetachBCEProject is the fast first half of deleting a user's archived
 	// project row (name, branch): it removes the pointer row and its ACE
 	// index-activity jobs and returns the snapshot ID the row pointed at
 	// (empty for a placeholder row). Returns ErrNotFound when the row does
 	// not exist. The project then no longer counts toward UserStorageBytes.
-	DetachACEProject(context.Context, string, string, string) (string, error)
-	// PurgeACESnapshot is the slow second half: it physically deletes every
+	DetachBCEProject(context.Context, string, string, string) (string, error)
+	// PurgeBCESnapshot is the slow second half: it physically deletes every
 	// checkpoint snapshot of the detached project's workspace (blob overlap
 	// >= 0.5 with snapshot snapID, mirroring archival dedupe) that no
 	// project row or other user's checkpoint still references, and any blobs
 	// left unreferenced afterwards (chunks/postings/embeddings go with them).
 	// Sibling branch/worktree rows keep their snapshots and the blobs they
 	// share. Repository sync snapshots (repository_id set) are never touched.
-	PurgeACESnapshot(ctx context.Context, userID, snapID string) error
+	PurgeBCESnapshot(ctx context.Context, userID, snapID string) error
 	// UserHeldBlobNames reports which of the names are already referenced by
 	// one of the user's own project snapshots — the per-user view of
 	// ExistingBlobNames that upload accounting and the missing-blob probe
 	// use, so content another user uploaded still counts against this one.
 	UserHeldBlobNames(context.Context, string, []string) (map[string]bool, error)
-	// RenameACEJobs relabels the user's ACE index-activity jobs (no
+	// RenameBCEJobs relabels the user's ACE index-activity jobs (no
 	// repository row) from one project label to another, keeping activity
 	// history attached when a branch-less row is upgraded to (name, branch).
-	RenameACEJobs(context.Context, string, string, string) error
+	RenameBCEJobs(context.Context, string, string, string) error
 	// UserStorageBytes is the deduplicated at-rest size of everything the
 	// user's archived projects reference: blobs shared by several rows
 	// (branches, worktrees, checkpoint history) count once. This is the
-	// storage-ceiling truth; per-project sizes in ListACEProjects overlap.
+	// storage-ceiling truth; per-project sizes in ListBCEProjects overlap.
 	UserStorageBytes(context.Context, string) (int64, error)
-	ListACEProjects(context.Context, string, string) ([]domain.ACEProject, error)
-	// ListAllACEProjects is the admin view: every user's archived projects,
+	ListBCEProjects(context.Context, string, string) ([]domain.BCEProject, error)
+	// ListAllBCEProjects is the admin view: every user's archived projects,
 	// owner attribution included.
-	ListAllACEProjects(context.Context, string) ([]domain.ACEProject, error)
-	// ACEProjectTotals is the user-management view: per-user project count
+	ListAllBCEProjects(context.Context, string) ([]domain.BCEProject, error)
+	// BCEProjectTotals is the user-management view: per-user project count
 	// and summed project storage read from the stats cache only (a project
 	// whose stats are not cached yet adds zero bytes). It never triggers a
 	// stats refresh.
-	ACEProjectTotals(context.Context, string) (map[string]domain.ACEProjectTotals, error)
+	BCEProjectTotals(context.Context, string) (map[string]domain.BCEProjectTotals, error)
 
 	CreateEvalCase(context.Context, domain.EvalCase) error
 	ListEvalCases(context.Context, string) ([]domain.EvalCase, error)
@@ -227,14 +227,14 @@ type Store interface {
 	// UserMetrics returns one user's samples of a metric since the given
 	// time, the most recent limit of them in time order.
 	UserMetrics(ctx context.Context, userID, name string, since time.Time, limit int) ([]domain.MetricPoint, error)
-	// RecordACEUsage increments today's (user, endpoint) aggregate by one call
+	// RecordBCEUsage increments today's (user, endpoint) aggregate by one call
 	// and the given units; empty user IDs bucket shared-token traffic.
-	RecordACEUsage(context.Context, string, string, int64) error
+	RecordBCEUsage(context.Context, string, string, int64) error
 	// ListACEUsage aggregates per (user, endpoint) over the trailing N days.
-	ListACEUsage(context.Context, int) ([]domain.ACEUsage, error)
-	// ACEUsageDaily returns the per-day, per-endpoint series over the trailing
+	ListACEUsage(context.Context, int) ([]domain.BCEUsage, error)
+	// BCEUsageDaily returns the per-day, per-endpoint series over the trailing
 	// N days; an empty userID aggregates across all users (admin trend view).
-	ACEUsageDaily(context.Context, string, int) ([]domain.ACEUsageDay, error)
+	BCEUsageDaily(context.Context, string, int) ([]domain.ACEUsageDay, error)
 	// Quota counters are kept separate from ace_usage on purpose: an admin
 	// reset clears today's allowance without erasing usage statistics.
 	// IncQuotaUsage adds one to today's (user, kind) counter; kinds are

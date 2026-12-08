@@ -33,13 +33,13 @@ const (
 )
 
 // idleProjects returns the user's projects with no retrieval for days.
-func (s *Server) idleProjects(ctx context.Context, userID string, days int) ([]domain.ACEProject, error) {
-	projects, err := s.indexer.ListACEProjects(ctx, userID)
+func (s *Server) idleProjects(ctx context.Context, userID string, days int) ([]domain.BCEProject, error) {
+	projects, err := s.indexer.ListBCEProjects(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 	cutoff := time.Now().AddDate(0, 0, -days)
-	idle := []domain.ACEProject{}
+	idle := []domain.BCEProject{}
 	for _, p := range projects {
 		if p.UpdatedAt.Before(cutoff) {
 			idle = append(idle, p)
@@ -111,8 +111,8 @@ func (s *Server) autoPurgeSweep(ctx context.Context) {
 		for _, p := range idle {
 			// Another instance (or a console delete) may have removed the
 			// row since the listing; that is the outcome we wanted anyway.
-			label := domain.ACEProjectLabel(p.Name, p.Branch)
-			snapID, err := s.indexer.DetachACEProject(ctx, user.ID, p.Name, p.Branch)
+			label := domain.BCEProjectLabel(p.Name, p.Branch)
+			snapID, err := s.indexer.DetachBCEProject(ctx, user.ID, p.Name, p.Branch)
 			if err != nil {
 				if !errors.Is(err, store.ErrNotFound) {
 					s.logger.Warn("auto purge: purge project", "user", user.Username, "project", label, "error", err)
@@ -123,7 +123,7 @@ func (s *Server) autoPurgeSweep(ctx context.Context) {
 			// below fails; leftovers are then reclaimed by the orphan GC.
 			purged++
 			s.audit(ctx, user, "ace_project.auto_purge", "ace_project", label, "success", map[string]any{"idle_days": user.AutoPurgeDays, "last_active_at": p.UpdatedAt})
-			if err := s.indexer.PurgeACESnapshot(ctx, user.ID, snapID); err != nil {
+			if err := s.indexer.PurgeBCESnapshot(ctx, user.ID, snapID); err != nil {
 				s.logger.Warn("auto purge: purge snapshots", "user", user.Username, "project", label, "error", err)
 			}
 		}

@@ -190,7 +190,7 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 	// archived projects, mirroring authorizedRepo. Console retrieval debugging
 	// counts toward regular users' daily retrieval quota and RPM.
 	if req.SnapshotID != "" {
-		projects, err := s.indexer.ListACEProjects(r.Context(), currentUser(r).ID)
+		projects, err := s.indexer.ListBCEProjects(r.Context(), currentUser(r).ID)
 		if err != nil {
 			writeError(w, 500, err.Error())
 			return
@@ -400,12 +400,12 @@ func (s *Server) buildOverview(ctx context.Context, owner string, all bool, late
 	// The console works in ACE projects, so the overview aggregates the same
 	// user_ace_projects rows the project pages show; the legacy repositories
 	// table stays empty when every index arrives through an ACE client.
-	var projects []domain.ACEProject
+	var projects []domain.BCEProject
 	var err error
 	if all {
-		projects, err = s.indexer.ListAllACEProjects(ctx)
+		projects, err = s.indexer.ListAllBCEProjects(ctx)
 	} else {
-		projects, err = s.indexer.ListACEProjects(ctx, owner)
+		projects, err = s.indexer.ListBCEProjects(ctx, owner)
 	}
 	if err != nil {
 		return domain.Overview{}, err

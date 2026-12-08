@@ -133,7 +133,7 @@ func (s *Server) allowRPM(ctx context.Context, userID, kind string, limit int) b
 }
 
 // userStorageBytes is the deduplicated at-rest size of the user's archived
-// ACE projects, cached for a minute so upload bursts don't rescan blob sizes
+// BCE projects, cached for a minute so upload bursts don't rescan blob sizes
 // on every call. Blobs shared by several rows (branches, worktrees) count
 // once, so keeping a repository's branches indexed costs their diff.
 func (s *Server) userStorageBytes(ctx context.Context, userID string) int64 {

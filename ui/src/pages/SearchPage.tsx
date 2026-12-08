@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Loading, Select } from '@geist-ui/core'
 import { Play } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
-import type { AceProject, SearchResponse } from '../types'
+import type { BceProject, SearchResponse } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Empty } from '../components/Empty'
@@ -13,7 +13,7 @@ import { useResource } from '../hooks/useResource'
 import { indexState } from '../lib/indexState'
 import { LoadError } from '../components/LoadError'
 
-const projectKey=(p:AceProject)=>(p.owner_id||'')+p.name+'\n'+(p.branch||'')
+const projectKey=(p:BceProject)=>(p.owner_id||'')+p.name+'\n'+(p.branch||'')
 
 // SearchPage runs a retrieval against one of the user's ready projects and
 // shows why each fragment was selected (ACE response + ranked hits).
@@ -23,11 +23,11 @@ export function SearchPage(){
   const [result,setResult]=useState<SearchResponse|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('')
   const runSeq=useRef(0)
   useEffect(()=>()=>{runSeq.current++},[])
-  const isReady=(p:AceProject)=>indexState(p).kind==='ready'
+  const isReady=(p:BceProject)=>indexState(p).kind==='ready'
   // Same lifecycle reading as the projects table: an empty snapshot shows
   // "—", never a perpetual "Indexing".
-  const optionLabel=(p:AceProject)=>{const s=indexState(p),name=projectLabel(p.name,p.branch);return s.kind==='ready'?name:s.kind==='indexing'?`${name} · ${t('Indexing')} ${s.pct}%`:`${name} · —`}
-  const list=useResource(()=>api<{projects:AceProject[]}>('/api/v1/me/ace-projects').then(v=>v.projects.filter(p=>p.snapshot_id)),[])
+  const optionLabel=(p:BceProject)=>{const s=indexState(p),name=projectLabel(p.name,p.branch);return s.kind==='ready'?name:s.kind==='indexing'?`${name} · ${t('Indexing')} ${s.pct}%`:`${name} · —`}
+  const list=useResource(()=>api<{projects:BceProject[]}>('/api/v1/me/ace-projects').then(v=>v.projects.filter(p=>p.snapshot_id)),[])
   const projects=list.data||[]
   useEffect(()=>{
     if(!projects.length)return

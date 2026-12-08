@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Loading } from '@geist-ui/core'
 import { api } from '../api'
-import type { AceUsageDay } from '../types'
+import type { BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
@@ -18,7 +18,7 @@ export function McpUsagePage(){
   // The loaded window travels with its rows: while a range switch is in
   // flight the chart keeps the old rows on the old axis instead of drawing
   // them on the new one, and a late response for an earlier pick is dropped.
-  const usage=useResource(()=>api<{daily:AceUsageDay[]}>(`/api/v1/me/ace-usage?days=${days}`).then(v=>({days,daily:v.daily||[]})),[days])
+  const usage=useResource(()=>api<{daily:BceUsageDay[]}>(`/api/v1/me/ace-usage?days=${days}`).then(v=>({days,daily:v.daily||[]})),[days])
   if(!usage.data)return usage.error?<LoadError error={usage.error} onRetry={usage.reload}/>:<Loading/>
   const {daily,days:shown}=usage.data
   const totals=usageTotals(daily)

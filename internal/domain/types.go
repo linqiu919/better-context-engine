@@ -14,9 +14,9 @@ type User struct {
 	Username string `json:"username"`
 	Role     Role   `json:"role"`
 	Disabled bool   `json:"disabled"`
-	// ACETokenHash is the sha256 of the user's personal ACE/MCP token;
+	// BCETokenHash is the sha256 of the user's personal ACE/MCP token;
 	// authentication only ever compares this hash.
-	ACETokenHash string `json:"-"`
+	BCETokenHash string `json:"-"`
 	// ACEToken is the plaintext personal token kept so the console can
 	// re-display it; the postgres store encrypts it at rest.
 	ACEToken     string `json:"-"`
@@ -309,10 +309,10 @@ type EvalCase struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
-// ACEUsage is a per-user, per-endpoint aggregate of MCP/ACE calls. Units are
+// BCEUsage is a per-user, per-endpoint aggregate of MCP/ACE calls. Units are
 // endpoint-specific: retrieval = estimated context tokens served, upload =
 // blobs uploaded, enhance = estimated tokens generated.
-type ACEUsage struct {
+type BCEUsage struct {
 	UserID   string    `json:"user_id"`
 	Username string    `json:"username"`
 	Endpoint string    `json:"endpoint"`
@@ -331,18 +331,18 @@ type ACEUsageDay struct {
 	Units    int64     `json:"units"`
 }
 
-// ACEProject is a pseudo-repository derived from an ACE client checkpoint.
+// BCEProject is a pseudo-repository derived from an ACE client checkpoint.
 // The ACE protocol carries no project identity (clients send root-relative
 // paths only), so the name is inferred from manifest blobs and stats are
 // computed from the archived snapshot.
-// ACEProjectTotals aggregates one user's archived projects for the admin user
+// BCEProjectTotals aggregates one user's archived projects for the admin user
 // list: how many there are and their summed cached storage.
-type ACEProjectTotals struct {
+type BCEProjectTotals struct {
 	Projects     int
 	StorageBytes int64
 }
 
-type ACEProject struct {
+type BCEProject struct {
 	Name string `json:"name"`
 	// Branch and Worktree come from git-aware bce-tool-rs clients: one row
 	// per (name, branch) so sibling worktrees and branches of a repository
@@ -360,19 +360,19 @@ type ACEProject struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-// ACEProjectRef is the identity + checkpoint pointer of one archived ACE
+// BCEProjectRef is the identity + checkpoint pointer of one archived ACE
 // project row without the derived stats: (Name, Branch) is the per-user key.
-type ACEProjectRef struct {
+type BCEProjectRef struct {
 	Name       string
 	Branch     string
 	Worktree   bool
 	SnapshotID string
 }
 
-// ACEProjectLabel is the human label of a project row: the bare name, or
+// BCEProjectLabel is the human label of a project row: the bare name, or
 // "name (branch)" once a git-aware client reported the branch. Activity jobs
 // and audit entries carry this label.
-func ACEProjectLabel(name, branch string) string {
+func BCEProjectLabel(name, branch string) string {
 	if branch == "" {
 		return name
 	}

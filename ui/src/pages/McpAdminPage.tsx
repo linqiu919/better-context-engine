@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Input, Loading } from '@geist-ui/core'
 import { api } from '../api'
-import type { AceUsage, AceUsageDay } from '../types'
+import type { BceUsage, BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
@@ -22,7 +22,7 @@ export function McpAdminPage(){
   const [days,setDays]=useState(7)
   const [query,setQuery]=useState('')
   // Rows carry the window they were loaded for (see McpUsagePage).
-  const loaded=useResource(()=>api<{usage:AceUsage[];daily:AceUsageDay[]}>(`/api/v1/admin/ace-usage?days=${days}`).then(v=>({days,usage:v.usage||[],daily:v.daily||[]})),[days])
+  const loaded=useResource(()=>api<{usage:BceUsage[];daily:BceUsageDay[]}>(`/api/v1/admin/ace-usage?days=${days}`).then(v=>({days,usage:v.usage||[],daily:v.daily||[]})),[days])
   const data=loaded.data
   const merged=(()=>{
     const by=new Map<string,MergedUsage>()

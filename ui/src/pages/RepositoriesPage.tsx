@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { Box, GitBranch, Info, Search, Share2, Trash2 } from '@geist-ui/icons'
 import { api } from '../api'
-import type { AceProject } from '../types'
+import type { BceProject } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Empty } from '../components/Empty'
@@ -28,7 +28,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
   const {t,language}=useI18n()
   // SSE refreshes reload in place; a failed reload keeps the current rows and
   // shows the error, rather than wiping the table into "no projects yet".
-  const list=useResource(()=>api<{projects:AceProject[]}>(admin?'/api/v1/admin/ace-projects':'/api/v1/me/ace-projects').then(v=>v.projects),[admin,refresh])
+  const list=useResource(()=>api<{projects:BceProject[]}>(admin?'/api/v1/admin/ace-projects':'/api/v1/me/ace-projects').then(v=>v.projects),[admin,refresh])
   const projects=list.data,setProjects=list.setData
   // Client-side fuzzy name filter: the project list is already fully loaded,
   // so a case-insensitive substring match over it is instant and needs no API.
@@ -42,11 +42,11 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
   // Page size follows the viewport height so the table fills the pane without a scrollbar.
   const fit=useFitRows(rows.ref,filtered.length)
   const {page,setPage,paged,total,size}=usePaged(filtered,fit)
-  const [graphProject,setGraphProject]=useState<AceProject|null>(null)
-  const [pendingDelete,setPendingDelete]=useState<AceProject|null>(null)
+  const [graphProject,setGraphProject]=useState<BceProject|null>(null)
+  const [pendingDelete,setPendingDelete]=useState<BceProject|null>(null)
   const [deleting,setDeleting]=useState(false)
   const [deleteError,setDeleteError]=useState('')
-  const rowKey=(p:AceProject)=>(p.owner_id||'')+p.name+'\n'+(p.branch||'')
+  const rowKey=(p:BceProject)=>(p.owner_id||'')+p.name+'\n'+(p.branch||'')
   const closeDelete=()=>{if(deleting)return;setPendingDelete(null);setDeleteError('')}
   const confirmDelete=async()=>{
     if(!pendingDelete||deleting)return
@@ -60,9 +60,9 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     finally{setDeleting(false)}
   }
   // Rows are keyed by (name, branch); branch rides along as a query param.
-  const projectPath=(p:AceProject)=>`/api/v1/me/ace-projects/${encodeURIComponent(p.name)}${p.branch?`?branch=${encodeURIComponent(p.branch)}`:''}`
+  const projectPath=(p:BceProject)=>`/api/v1/me/ace-projects/${encodeURIComponent(p.name)}${p.branch?`?branch=${encodeURIComponent(p.branch)}`:''}`
   // Empty snapshot_id = placeholder row while the first upload is in flight.
-  const indexStatus=(p:AceProject)=>{
+  const indexStatus=(p:BceProject)=>{
     const s=indexState(p)
     switch(s.kind){
       case'uploading':return <span className="status-pill warn"><i className="status-dot warn"/><em>{t('Uploading')}</em></span>

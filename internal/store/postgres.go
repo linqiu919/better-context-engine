@@ -413,7 +413,7 @@ func (p *Postgres) CreateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.db.ExecContext(ctx, `INSERT INTO users(`+userColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.ACETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays)
+	_, err = p.db.ExecContext(ctx, `INSERT INTO users(`+userColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays)
 	return mapSQLError(err)
 }
 func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
@@ -421,7 +421,7 @@ func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	r, err := p.db.ExecContext(ctx, `UPDATE users SET username=$2,role=$3,disabled=$4,password_hash=$5,ace_token_hash=$6,ace_token_cipher=$7,email=$8,avatar_url=$9,linuxdo_id=$10,linuxdo_username=$11,trust_level=$12,last_active_at=$13,max_output_tokens=$14,auto_purge_days=$15 WHERE id=$1`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.ACETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays)
+	r, err := p.db.ExecContext(ctx, `UPDATE users SET username=$2,role=$3,disabled=$4,password_hash=$5,ace_token_hash=$6,ace_token_cipher=$7,email=$8,avatar_url=$9,linuxdo_id=$10,linuxdo_username=$11,trust_level=$12,last_active_at=$13,max_output_tokens=$14,auto_purge_days=$15 WHERE id=$1`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays)
 	if err != nil {
 		return mapSQLError(err)
 	}
@@ -434,7 +434,7 @@ func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
 func (p *Postgres) scanUser(row interface{ Scan(...any) error }) (domain.User, error) {
 	var u domain.User
 	var cipherToken string
-	if err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.PasswordHash, &u.ACETokenHash, &cipherToken, &u.Email, &u.AvatarURL, &u.LinuxDoID, &u.LinuxDoUsername, &u.TrustLevel, &u.CreatedAt, &u.LastActiveAt, &u.MaxOutputTokens, &u.AutoPurgeDays); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.PasswordHash, &u.BCETokenHash, &cipherToken, &u.Email, &u.AvatarURL, &u.LinuxDoID, &u.LinuxDoUsername, &u.TrustLevel, &u.CreatedAt, &u.LastActiveAt, &u.MaxOutputTokens, &u.AutoPurgeDays); err != nil {
 		return u, mapSQLError(err)
 	}
 	if cipherToken != "" {
@@ -451,7 +451,7 @@ func (p *Postgres) UserByUsername(ctx context.Context, name string) (domain.User
 func (p *Postgres) UserByID(ctx context.Context, id string) (domain.User, error) {
 	return p.scanUser(p.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1`, id))
 }
-func (p *Postgres) UserByACETokenHash(ctx context.Context, hash string) (domain.User, error) {
+func (p *Postgres) UserByBCETokenHash(ctx context.Context, hash string) (domain.User, error) {
 	if hash == "" {
 		return domain.User{}, ErrNotFound
 	}
@@ -644,7 +644,7 @@ func (p *Postgres) ExistingBlobNames(ctx context.Context, names []string) (map[s
 	}
 	// Write barrier for CAS GC: touching blobs older than 1 day refreshes
 	// created_at before UploadBlobs skips re-writing them, preventing
-	// concurrent CollectOrphans / PurgeACESnapshot from sweeping a reused blob
+	// concurrent CollectOrphans / PurgeBCESnapshot from sweeping a reused blob
 	// while avoiding any WAL writes for recently uploaded files.
 	if len(found) > 0 {
 		_, _ = p.db.ExecContext(ctx, `UPDATE blobs SET created_at=now() WHERE name = ANY($1) AND created_at < now() - interval '1 day'`, found)
@@ -1576,13 +1576,13 @@ func (p *Postgres) UserOwnsSnapshot(ctx context.Context, userID, snapshotID stri
 		OR EXISTS(SELECT 1 FROM user_checkpoints WHERE user_id=$1 AND snapshot_id=$2)`, userID, snapshotID).Scan(&owned)
 	return owned, err
 }
-// SaveACEProject upserts the project pointer. When the pointer moves to a new
+// SaveBCEProject upserts the project pointer. When the pointer moves to a new
 // snapshot (every edit-then-search mints a checkpoint), the old snapshot's
 // cached stats are copied to the new one as a provisional row so project
 // lists show plausible numbers immediately, and the new row records a
 // complete ancestor (base_snapshot_id) that lets the background refresh
 // compute it as a small delta instead of re-aggregating the whole snapshot.
-func (p *Postgres) SaveACEProject(ctx context.Context, userID string, ref domain.ACEProjectRef) error {
+func (p *Postgres) SaveBCEProject(ctx context.Context, userID string, ref domain.BCEProjectRef) error {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1635,7 +1635,7 @@ func (p *Postgres) SaveACEProject(ctx context.Context, userID string, ref domain
 	}
 	return nil
 }
-func (p *Postgres) EnsureACEProject(ctx context.Context, userID string, ref domain.ACEProjectRef) (bool, error) {
+func (p *Postgres) EnsureACEProject(ctx context.Context, userID string, ref domain.BCEProjectRef) (bool, error) {
 	r, err := p.db.ExecContext(ctx, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at) VALUES($1,$2,$3,$4,'',$5) ON CONFLICT(user_id,project_name,branch) DO NOTHING`,
 		userID, ref.Name, ref.Branch, ref.Worktree, time.Now())
 	if err != nil {
@@ -1644,15 +1644,15 @@ func (p *Postgres) EnsureACEProject(ctx context.Context, userID string, ref doma
 	n, _ := r.RowsAffected()
 	return n > 0, nil
 }
-func (p *Postgres) ACEProjectRefs(ctx context.Context, userID string) ([]domain.ACEProjectRef, error) {
+func (p *Postgres) BCEProjectRefs(ctx context.Context, userID string) ([]domain.BCEProjectRef, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT project_name, branch, worktree, snapshot_id FROM user_ace_projects WHERE user_id=$1 ORDER BY project_name, branch`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	refs := []domain.ACEProjectRef{}
+	refs := []domain.BCEProjectRef{}
 	for rows.Next() {
-		var ref domain.ACEProjectRef
+		var ref domain.BCEProjectRef
 		if err := rows.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.SnapshotID); err != nil {
 			return nil, err
 		}
@@ -1660,7 +1660,7 @@ func (p *Postgres) ACEProjectRefs(ctx context.Context, userID string) ([]domain.
 	}
 	return refs, rows.Err()
 }
-func (p *Postgres) DeleteACEProject(ctx context.Context, userID, name, branch string) error {
+func (p *Postgres) DeleteBCEProject(ctx context.Context, userID, name, branch string) error {
 	_, err := p.db.ExecContext(ctx, `DELETE FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch)
 	return err
 }
@@ -1685,7 +1685,7 @@ func (p *Postgres) UserHeldBlobNames(ctx context.Context, userID string, names [
 	}
 	return out, rows.Err()
 }
-func (p *Postgres) RenameACEJobs(ctx context.Context, userID, from, to string) error {
+func (p *Postgres) RenameBCEJobs(ctx context.Context, userID, from, to string) error {
 	_, err := p.db.ExecContext(ctx, `UPDATE index_jobs SET repository_name=$3 WHERE owner_id=$1 AND repository_name=$2 AND repository_id=''`, userID, from, to)
 	return err
 }
@@ -1699,7 +1699,7 @@ func (p *Postgres) UserStorageBytes(ctx context.Context, userID string) (int64, 
 			WHERE up.user_id=$1 AND sb.blob_name=b.name)`, userID).Scan(&total)
 	return total, err
 }
-func (p *Postgres) DetachACEProject(ctx context.Context, userID, name, branch string) (string, error) {
+func (p *Postgres) DetachBCEProject(ctx context.Context, userID, name, branch string) (string, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -1711,13 +1711,13 @@ func (p *Postgres) DetachACEProject(ctx context.Context, userID, name, branch st
 	}
 	// ACE activity jobs carry no repository row; the empty repository_id
 	// guard keeps legacy repo jobs with a same-named repository alive.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM index_jobs WHERE owner_id=$1 AND repository_name=$2 AND repository_id=''`, userID, domain.ACEProjectLabel(name, branch)); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM index_jobs WHERE owner_id=$1 AND repository_name=$2 AND repository_id=''`, userID, domain.BCEProjectLabel(name, branch)); err != nil {
 		return "", err
 	}
 	return snapID, tx.Commit()
 }
 
-func (p *Postgres) PurgeACESnapshot(ctx context.Context, userID, snapID string) error {
+func (p *Postgres) PurgeBCESnapshot(ctx context.Context, userID, snapID string) error {
 	// Record the write-barrier timestamp up front: any snapshot or blob created
 	// or touched by concurrent uploads/searches after startedAt is spared so
 	// CAS reuse can never be swept out from under a live checkpoint.
@@ -1797,7 +1797,7 @@ const (
 	orphanBatchPause = 500 * time.Millisecond
 )
 
-// CollectOrphans is the periodic counterpart of PurgeACESnapshot's targeted
+// CollectOrphans is the periodic counterpart of PurgeBCESnapshot's targeted
 // cleanup: checkpoint snapshots no project row or user checkpoint points at,
 // then blobs no snapshot or repository file references (chunks, postings and
 // chunk vectors follow via FK cascade), then hash_vectors no chunk uses any
@@ -1943,23 +1943,23 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func (p *Postgres) ListACEProjects(ctx context.Context, userID, modelID string) ([]domain.ACEProject, error) {
-	return p.listACEProjects(ctx, userID, modelID)
+func (p *Postgres) ListBCEProjects(ctx context.Context, userID, modelID string) ([]domain.BCEProject, error) {
+	return p.listBCEProjects(ctx, userID, modelID)
 }
-func (p *Postgres) ListAllACEProjects(ctx context.Context, modelID string) ([]domain.ACEProject, error) {
-	return p.listACEProjects(ctx, "", modelID)
+func (p *Postgres) ListAllBCEProjects(ctx context.Context, modelID string) ([]domain.BCEProject, error) {
+	return p.listBCEProjects(ctx, "", modelID)
 }
-func (p *Postgres) ACEProjectTotals(ctx context.Context, modelID string) (map[string]domain.ACEProjectTotals, error) {
+func (p *Postgres) BCEProjectTotals(ctx context.Context, modelID string) (map[string]domain.BCEProjectTotals, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT p.user_id, count(*), coalesce(sum(st.bytes),0) FROM user_ace_projects p
 		LEFT JOIN snapshot_stats st ON st.snapshot_id=p.snapshot_id AND st.model_id=$1 GROUP BY p.user_id`, modelID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string]domain.ACEProjectTotals{}
+	out := map[string]domain.BCEProjectTotals{}
 	for rows.Next() {
 		var id string
-		var t domain.ACEProjectTotals
+		var t domain.BCEProjectTotals
 		if err := rows.Scan(&id, &t.Projects, &t.StorageBytes); err != nil {
 			return nil, err
 		}
@@ -1972,7 +1972,7 @@ func (p *Postgres) ACEProjectTotals(ctx context.Context, modelID string) (map[st
 // snapshot may get; completed snapshots never recompute (they are immutable).
 const snapshotStatsTTL = 15 * time.Second
 
-func (p *Postgres) listACEProjects(ctx context.Context, userID, modelID string) ([]domain.ACEProject, error) {
+func (p *Postgres) listBCEProjects(ctx context.Context, userID, modelID string) ([]domain.BCEProject, error) {
 	// Per-snapshot aggregates (file/byte/chunk counts and embedding coverage)
 	// are served from the snapshot_stats cache. Snapshots are immutable, so a
 	// snapshot whose coverage reached 100% is final and its row never needs
@@ -1991,11 +1991,11 @@ func (p *Postgres) listACEProjects(ctx context.Context, userID, modelID string) 
 		return nil, err
 	}
 	defer rows.Close()
-	out := []domain.ACEProject{}
+	out := []domain.BCEProject{}
 	snapIDs := []string{}
 	seen := map[string]bool{}
 	for rows.Next() {
-		var pr domain.ACEProject
+		var pr domain.BCEProject
 		if err := rows.Scan(&pr.OwnerID, &pr.OwnerUsername, &pr.Name, &pr.Branch, &pr.Worktree, &pr.SnapshotID, &pr.UpdatedAt); err != nil {
 			return nil, err
 		}
@@ -2030,7 +2030,7 @@ type snapStat struct {
 // snapshotStats returns the cached per-snapshot aggregates and never computes
 // inside the request: snapshots whose row is missing, or incomplete and older
 // than snapshotStatsTTL, are queued for the background worker and served as
-// they stand (provisional rows seeded by SaveACEProject carry the previous
+// they stand (provisional rows seeded by SaveBCEProject carry the previous
 // checkpoint's numbers). Computing inline made every admin list view that
 // met a fresh checkpoint pay a multi-second aggregate, and list views fire
 // on every search event.
@@ -2224,11 +2224,11 @@ func (p *Postgres) refreshSnapshotStats(ctx context.Context, snapshotID, modelID
 	}
 	return tx.Commit()
 }
-func (p *Postgres) RecordACEUsage(ctx context.Context, userID, endpoint string, units int64) error {
+func (p *Postgres) RecordBCEUsage(ctx context.Context, userID, endpoint string, units int64) error {
 	_, err := p.db.ExecContext(ctx, `INSERT INTO ace_usage(user_id,day,endpoint,calls,units) VALUES($1,`+sqlToday+`,$2,1,$3) ON CONFLICT(user_id,day,endpoint) DO UPDATE SET calls=ace_usage.calls+1, units=ace_usage.units+EXCLUDED.units`, userID, endpoint, units)
 	return err
 }
-func (p *Postgres) ListACEUsage(ctx context.Context, days int) ([]domain.ACEUsage, error) {
+func (p *Postgres) ListACEUsage(ctx context.Context, days int) ([]domain.BCEUsage, error) {
 	if days <= 0 {
 		days = 30
 	}
@@ -2237,9 +2237,9 @@ func (p *Postgres) ListACEUsage(ctx context.Context, days int) ([]domain.ACEUsag
 		return nil, err
 	}
 	defer rows.Close()
-	out := []domain.ACEUsage{}
+	out := []domain.BCEUsage{}
 	for rows.Next() {
-		var u domain.ACEUsage
+		var u domain.BCEUsage
 		if err := rows.Scan(&u.UserID, &u.Endpoint, &u.Calls, &u.Units, &u.LastDay); err != nil {
 			return nil, err
 		}
@@ -2247,7 +2247,7 @@ func (p *Postgres) ListACEUsage(ctx context.Context, days int) ([]domain.ACEUsag
 	}
 	return out, rows.Err()
 }
-func (p *Postgres) ACEUsageDaily(ctx context.Context, userID string, days int) ([]domain.ACEUsageDay, error) {
+func (p *Postgres) BCEUsageDaily(ctx context.Context, userID string, days int) ([]domain.ACEUsageDay, error) {
 	if days <= 0 {
 		days = 30
 	}

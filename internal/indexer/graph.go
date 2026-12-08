@@ -72,19 +72,19 @@ type ProjectGraph struct {
 	SymbolCount int         `json:"symbol_count"`
 }
 
-// ACEProjectByName resolves one of the caller's project rows by (name,
+// BCEProjectByName resolves one of the caller's project rows by (name,
 // branch) (for the snapshot ID the graph cache is keyed on).
-func (s *Service) ACEProjectByName(ctx context.Context, userID, name, branch string) (domain.ACEProject, error) {
-	projects, err := s.store.ListACEProjects(ctx, userID, s.embeddingConfig(ctx).Model)
+func (s *Service) BCEProjectByName(ctx context.Context, userID, name, branch string) (domain.BCEProject, error) {
+	projects, err := s.store.ListBCEProjects(ctx, userID, s.embeddingConfig(ctx).Model)
 	if err != nil {
-		return domain.ACEProject{}, err
+		return domain.BCEProject{}, err
 	}
 	for _, p := range projects {
 		if p.Name == name && p.Branch == branch {
 			return p, nil
 		}
 	}
-	return domain.ACEProject{}, store.ErrNotFound
+	return domain.BCEProject{}, store.ErrNotFound
 }
 
 // BuildProjectGraph loads a snapshot's files and derives the relation graph.

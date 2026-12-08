@@ -53,7 +53,7 @@ func (s *Service) StartOrphanGC() {
 }
 
 func (s *Service) collectOrphans(collector store.OrphanCollector) {
-	// Share purgeMu with PurgeACESnapshot so nightly orphan sweeps never stack
+	// Share purgeMu with PurgeBCESnapshot so nightly orphan sweeps never stack
 	// cascade deletes with user-triggered project deletions on a 2-core host.
 	s.purgeMu.Lock()
 	defer s.purgeMu.Unlock()

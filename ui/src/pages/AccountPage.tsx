@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { Check, Copy } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
-import type { AceProject, QuotaStatus, User } from '../types'
+import type { BceProject, QuotaStatus, User } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
@@ -132,7 +132,7 @@ function RetrievalPrefPanel({user}:{user:User}){
 }
 
 const PURGE_DAYS=[14,30,60,90]
-type PurgePreview={projects:AceProject[];storage_bytes:number}
+type PurgePreview={projects:BceProject[];storage_bytes:number}
 
 // AutoPurgeSection: background cleanup of projects with no retrieval
 // for N days (on at 60 by default; PATCH /api/v1/me/settings auto_purge_days, 0 = off; the server
