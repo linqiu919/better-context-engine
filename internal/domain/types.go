@@ -14,12 +14,12 @@ type User struct {
 	Username string `json:"username"`
 	Role     Role   `json:"role"`
 	Disabled bool   `json:"disabled"`
-	// BCETokenHash is the sha256 of the user's personal ACE/MCP token;
+	// BCETokenHash is the sha256 of the user's personal BCE/MCP token;
 	// authentication only ever compares this hash.
 	BCETokenHash string `json:"-"`
-	// ACEToken is the plaintext personal token kept so the console can
+	// BCEToken is the plaintext personal token kept so the console can
 	// re-display it; the postgres store encrypts it at rest.
-	ACEToken     string `json:"-"`
+	BCEToken     string `json:"-"`
 	PasswordHash string `json:"-"`
 	// Email is set by self-registration (verified via emailed code); empty for
 	// bootstrap and OAuth-created accounts until they bind one.
@@ -161,7 +161,7 @@ type ChunkEmbedding struct {
 }
 
 // Snapshot is a logical visibility set: an immutable list of blob names.
-// Repository syncs and ACE checkpoints both materialize as snapshots, which
+// Repository syncs and BCE checkpoints both materialize as snapshots, which
 // keeps workspace correctness decoupled from index freshness.
 type Snapshot struct {
 	ID           string    `json:"id"`
@@ -221,7 +221,7 @@ const (
 	StageParse     JobStage = "parse"     // blobs, chunks and postings being written
 	StageEmbedding JobStage = "embedding" // lexical index committed, vectors in the background
 	StageCommit    JobStage = "commit"    // finished
-	StageIndex     JobStage = "index"     // ACE activity record (always completed)
+	StageIndex     JobStage = "index"     // BCE activity record (always completed)
 	StageFailed    JobStage = "failed"
 	StageCancelled JobStage = "cancelled"
 )
@@ -277,7 +277,7 @@ type AuditEvent struct {
 	CreatedAt  time.Time      `json:"created_at"`
 }
 
-// Overview aggregates the caller's ACE projects: counts and storage come from
+// Overview aggregates the caller's BCE projects: counts and storage come from
 // user_ace_projects snapshots, health from embedding coverage, latency from
 // recorded search metrics.
 type Overview struct {
@@ -309,7 +309,7 @@ type EvalCase struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
-// BCEUsage is a per-user, per-endpoint aggregate of MCP/ACE calls. Units are
+// BCEUsage is a per-user, per-endpoint aggregate of MCP/BCE calls. Units are
 // endpoint-specific: retrieval = estimated context tokens served, upload =
 // blobs uploaded, enhance = estimated tokens generated.
 type BCEUsage struct {
@@ -321,10 +321,10 @@ type BCEUsage struct {
 	LastDay  time.Time `json:"last_day"`
 }
 
-// ACEUsageDay is one day of MCP/ACE traffic for one endpoint; the console
+// BCEUsageDay is one day of MCP/BCE traffic for one endpoint; the console
 // renders these as usage trend series (per user, or deployment-wide when
 // aggregated without a user filter).
-type ACEUsageDay struct {
+type BCEUsageDay struct {
 	Day      time.Time `json:"day"`
 	Endpoint string    `json:"endpoint"`
 	Calls    int64     `json:"calls"`
@@ -360,7 +360,7 @@ type BCEProject struct {
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-// BCEProjectRef is the identity + checkpoint pointer of one archived ACE
+// BCEProjectRef is the identity + checkpoint pointer of one archived BCE
 // project row without the derived stats: (Name, Branch) is the per-user key.
 type BCEProjectRef struct {
 	Name       string
@@ -454,4 +454,79 @@ type RetrievalSettings struct {
 	RerankerAPIKeyMasked  string    `json:"reranker_api_key_masked,omitempty"`
 	EnhancerAPIKeyMasked  string    `json:"enhancer_api_key_masked,omitempty"`
 	UpdatedAt             time.Time `json:"updated_at"`
+}
+
+// Scopes a restricted API token may carry. Personal BCE tokens hold every
+// scope implicitly; a restricted token only what it was minted with.
+const (
+	ScopeSearch = "search" // retrieval and prompt enhancement over managed projects
+	ScopeIngest = "ingest" // blob upload, missing-blob probe and publishing
+)
+
+// APIToken is a restricted, revocable "bcek_" token. Only the sha256 of the
+// plaintext is stored; the plaintext is returned once, at creation. An empty
+// ProjectIDs list grants every managed project of the owner.
+type APIToken struct {
+	ID          string     `json:"id"`
+	OwnerID     string     `json:"-"`
+	Name        string     `json:"name"`
+	TokenPrefix string     `json:"token_prefix"`
+	TokenHash   string     `json:"-"`
+	Scopes      []string   `json:"scopes"`
+	ProjectIDs  []string   `json:"project_ids"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// HasScope reports whether the token was minted with the scope.
+func (t APIToken) HasScope(scope string) bool {
+	for _, s := range t.Scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	GitAuthNone = "none"
+	GitAuthPAT  = "pat"
+
+	GitSyncIdle    = "idle"
+	GitSyncQueued  = "queued"
+	GitSyncRunning = "syncing"
+	GitSyncError   = "error"
+)
+
+// ManagedProjectGit attaches a remote Git sync source to a ManagedProject.
+// Credentials and webhook secrets are encrypted at rest and never serialized.
+type ManagedProjectGit struct {
+	ProjectID       string     `json:"-"`
+	RemoteURL       string     `json:"remote_url"`
+	AuthType        string     `json:"auth_type"`
+	Credential      string     `json:"-"`
+	HasCredential   bool       `json:"has_credential"`
+	WebhookSecret   string     `json:"-"`
+	HasWebhook      bool       `json:"has_webhook"`
+	SyncIntervalMin int        `json:"sync_interval_min"`
+	Status          string     `json:"status"`
+	LastError       string     `json:"last_error,omitempty"`
+	LastSyncAt      *time.Time `json:"last_sync_at,omitempty"`
+	NextSyncAt      *time.Time `json:"next_sync_at,omitempty"`
+	SyncRequestedAt *time.Time `json:"sync_requested_at,omitempty"`
+}
+
+// ManagedProject is a cloud project addressed by ID: either fed by CI/CLI push
+// (Git == nil) or pulled from a remote Git repository (Git != nil). Retrieval
+// reads the published snapshot identically regardless of source.
+type ManagedProject struct {
+	BCEProject
+	ID          string             `json:"id"`
+	Kind        string             `json:"kind"`
+	Commit      string             `json:"commit"`
+	PublishedAt *time.Time         `json:"published_at,omitempty"`
+	CreatedAt   time.Time          `json:"created_at"`
+	Git         *ManagedProjectGit `json:"git,omitempty"`
 }

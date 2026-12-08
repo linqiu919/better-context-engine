@@ -48,7 +48,7 @@ type Store interface {
 	UpdateUser(context.Context, domain.User) error
 	UserByUsername(context.Context, string) (domain.User, error)
 	UserByID(context.Context, string) (domain.User, error)
-	// UserByBCETokenHash resolves a personal ACE/MCP token (by sha256 hash)
+	// UserByBCETokenHash resolves a personal BCE/MCP token (by sha256 hash)
 	// to its owner; empty hashes never match.
 	UserByBCETokenHash(context.Context, string) (domain.User, error)
 	// UserByEmail matches the verified registration email; empty email never
@@ -80,7 +80,7 @@ type Store interface {
 	// PutBlobWithChunks atomically persists a blob together with its chunks and
 	// postings so a mid-upload failure cannot leave a chunk-less zombie blob.
 	PutBlobWithChunks(context.Context, domain.Blob, []domain.Chunk, []domain.ChunkPosting) error
-	// BlobsByNames fetches a blob set in one round trip; the ACE search path
+	// BlobsByNames fetches a blob set in one round trip; the BCE search path
 	// resolves whole workspaces at once, where per-name queries dominate
 	// latency. Missing names are silently absent from the result.
 	BlobsByNames(context.Context, []string) ([]domain.Blob, error)
@@ -166,14 +166,14 @@ type Store interface {
 	// lightweight identity list used by archival dedupe, and
 	// DeleteBCEProject removes one (name, branch) row superseded by a merge.
 	SaveBCEProject(context.Context, string, domain.BCEProjectRef) error
-	// EnsureACEProject inserts a placeholder project row (empty snapshot) so
+	// EnsureBCEProject inserts a placeholder project row (empty snapshot) so
 	// the console shows the project while its first upload is still running;
 	// it never touches an existing row. Returns whether a row was created.
-	EnsureACEProject(context.Context, string, domain.BCEProjectRef) (bool, error)
+	EnsureBCEProject(context.Context, string, domain.BCEProjectRef) (bool, error)
 	BCEProjectRefs(context.Context, string) ([]domain.BCEProjectRef, error)
 	DeleteBCEProject(context.Context, string, string, string) error
 	// DetachBCEProject is the fast first half of deleting a user's archived
-	// project row (name, branch): it removes the pointer row and its ACE
+	// project row (name, branch): it removes the pointer row and its BCE
 	// index-activity jobs and returns the snapshot ID the row pointed at
 	// (empty for a placeholder row). Returns ErrNotFound when the row does
 	// not exist. The project then no longer counts toward UserStorageBytes.
@@ -191,7 +191,7 @@ type Store interface {
 	// ExistingBlobNames that upload accounting and the missing-blob probe
 	// use, so content another user uploaded still counts against this one.
 	UserHeldBlobNames(context.Context, string, []string) (map[string]bool, error)
-	// RenameBCEJobs relabels the user's ACE index-activity jobs (no
+	// RenameBCEJobs relabels the user's BCE index-activity jobs (no
 	// repository row) from one project label to another, keeping activity
 	// history attached when a branch-less row is upgraded to (name, branch).
 	RenameBCEJobs(context.Context, string, string, string) error
@@ -209,6 +209,43 @@ type Store interface {
 	// whose stats are not cached yet adds zero bytes). It never triggers a
 	// stats refresh.
 	BCEProjectTotals(context.Context, string) (map[string]domain.BCEProjectTotals, error)
+
+	// Restricted API tokens ("bcek_"). ListAPITokens returns the owner's
+	// unrevoked tokens newest first; RevokeAPIToken returns ErrNotFound for a
+	// token the owner does not have; APITokenByHash ignores no state — the
+	// caller checks revocation, expiry and the owner. TouchAPIToken records
+	// last use (callers throttle).
+	CreateAPIToken(context.Context, domain.APIToken) error
+	ListAPITokens(context.Context, string) ([]domain.APIToken, error)
+	RevokeAPIToken(ctx context.Context, ownerID, id string) error
+	APITokenByHash(context.Context, string) (domain.APIToken, error)
+	TouchAPIToken(ctx context.Context, id string, at time.Time) error
+
+	// Managed projects: CI-published indexes addressed by ID. They count
+	// toward UserHeldBlobNames, UserStorageBytes and BCEProjectTotals, and
+	// their snapshots are protected from PurgeBCESnapshot and orphan GC, but
+	// they never take part in MCP archival dedupe or idle auto-purge.
+	// CreateManagedProject returns ErrConflict for a duplicate (name,
+	// branch); ManagedProjectByID returns ErrNotFound for another owner's
+	// project. PublishManagedProject atomically switches the published
+	// snapshot; DeleteManagedProject removes the row and returns the
+	// snapshot it pointed at (empty when never published).
+	CreateManagedProject(context.Context, domain.ManagedProject) error
+	CreateManagedProjectWithGit(context.Context, domain.ManagedProject, domain.ManagedProjectGit) error
+	UpdateManagedProjectGit(ctx context.Context, ownerID, projectID, branch string, g domain.ManagedProjectGit, updateCred, updateWebhook bool) (domain.ManagedProject, error)
+	ManagedProjectGitByID(ctx context.Context, projectID string) (domain.ManagedProject, domain.ManagedProjectGit, error)
+	RequestManagedGitSync(ctx context.Context, projectID string) error
+	ClaimNextManagedGitSync(ctx context.Context, lease time.Duration) (domain.ManagedProject, domain.ManagedProjectGit, bool, error)
+	FinishManagedGitSync(ctx context.Context, projectID, status, lastErr string, nextSyncAt *time.Time) error
+	ManagedProjectByID(ctx context.Context, ownerID, id string) (domain.ManagedProject, error)
+	ListManagedProjects(ctx context.Context, ownerID, modelID string) ([]domain.ManagedProject, error)
+	ListAllManagedProjects(ctx context.Context, modelID string) ([]domain.ManagedProject, error)
+	PublishManagedProject(ctx context.Context, ownerID, id, snapshotID, commit string) (prev domain.ManagedProject, updated domain.ManagedProject, err error)
+	// RestoreManagedProject conditionally reverts a managed project's pointer
+	// when a post-publish verification fails (e.g. a concurrent purge swept a
+	// blob), only if the row still points at expectedSnapID.
+	RestoreManagedProject(ctx context.Context, ownerID, id, expectedSnapID, prevSnapID, prevCommit string, prevPublishedAt *time.Time) error
+	DeleteManagedProject(ctx context.Context, ownerID, id string) (string, error)
 
 	CreateEvalCase(context.Context, domain.EvalCase) error
 	ListEvalCases(context.Context, string) ([]domain.EvalCase, error)
@@ -230,11 +267,11 @@ type Store interface {
 	// RecordBCEUsage increments today's (user, endpoint) aggregate by one call
 	// and the given units; empty user IDs bucket shared-token traffic.
 	RecordBCEUsage(context.Context, string, string, int64) error
-	// ListACEUsage aggregates per (user, endpoint) over the trailing N days.
-	ListACEUsage(context.Context, int) ([]domain.BCEUsage, error)
+	// ListBCEUsage aggregates per (user, endpoint) over the trailing N days.
+	ListBCEUsage(context.Context, int) ([]domain.BCEUsage, error)
 	// BCEUsageDaily returns the per-day, per-endpoint series over the trailing
 	// N days; an empty userID aggregates across all users (admin trend view).
-	BCEUsageDaily(context.Context, string, int) ([]domain.ACEUsageDay, error)
+	BCEUsageDaily(context.Context, string, int) ([]domain.BCEUsageDay, error)
 	// Quota counters are kept separate from ace_usage on purpose: an admin
 	// reset clears today's allowance without erasing usage statistics.
 	// IncQuotaUsage adds one to today's (user, kind) counter; kinds are

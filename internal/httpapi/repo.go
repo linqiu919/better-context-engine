@@ -185,7 +185,7 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	// ACE project mode: the console inspects a checkpoint snapshot instead of
+	// BCE project mode: the console inspects a checkpoint snapshot instead of
 	// a registered repository. Ownership is checked against the caller's own
 	// archived projects, mirroring authorizedRepo. Console retrieval debugging
 	// counts toward regular users' daily retrieval quota and RPM.
@@ -200,6 +200,20 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 			if p.SnapshotID == req.SnapshotID {
 				owned = true
 				break
+			}
+		}
+		if !owned {
+			// Published managed projects are debuggable the same way.
+			managed, err := s.indexer.ListManagedProjects(r.Context(), currentUser(r).ID)
+			if err != nil {
+				writeError(w, 500, err.Error())
+				return
+			}
+			for _, p := range managed {
+				if p.SnapshotID == req.SnapshotID {
+					owned = true
+					break
+				}
 			}
 		}
 		if !owned {
@@ -397,8 +411,8 @@ func (s *Server) authorizedRepo(w http.ResponseWriter, r *http.Request) (domain.
 // latencyUser, when set, limits the latency profile to that user's searches;
 // empty keeps the site-wide profile.
 func (s *Server) buildOverview(ctx context.Context, owner string, all bool, latencyUser string) (domain.Overview, error) {
-	// The console works in ACE projects, so the overview aggregates the same
-	// user_ace_projects rows the project pages show; the legacy repositories
+	// The console works in BCE projects, so the overview aggregates the same
+	// user_ace_projects and managed_projects rows the project pages show; the legacy repositories
 	// table stays empty when every index arrives through an ACE client.
 	var projects []domain.BCEProject
 	var err error
@@ -409,6 +423,19 @@ func (s *Server) buildOverview(ctx context.Context, owner string, all bool, late
 	}
 	if err != nil {
 		return domain.Overview{}, err
+	}
+	// Managed projects count alongside MCP projects.
+	var managed []domain.ManagedProject
+	if all {
+		managed, err = s.indexer.ListAllManagedProjects(ctx)
+	} else {
+		managed, err = s.indexer.ListManagedProjects(ctx, owner)
+	}
+	if err != nil {
+		return domain.Overview{}, err
+	}
+	for _, m := range managed {
+		projects = append(projects, m.BCEProject)
 	}
 	o := domain.Overview{}
 	for _, p := range projects {

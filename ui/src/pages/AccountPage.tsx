@@ -12,6 +12,7 @@ import { useCopy } from '../hooks/useCopy'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 import { bytes, formatDate, maskToken, projectLabel } from '../lib/format'
+import { ApiTokensPanel } from './ApiTokensPanel'
 
 export function AccountPage({user}:{user:User}){
   const {t,language}=useI18n()
@@ -19,7 +20,7 @@ export function AccountPage({user}:{user:User}){
   // An unknown token must not offer "Generate": generating revokes whatever
   // token the user's clients are already using.
   const token=useResource(()=>api<{token:string}>('/api/v1/me/ace-token').then(v=>v.token),[])
-  const aceToken=token.data??''
+  const bceToken=token.data??''
   const [busy,setBusy]=useState(false)
   const [genError,setGenError]=useState('')
   const [confirmRegen,setConfirmRegen]=useState(false)
@@ -53,15 +54,15 @@ export function AccountPage({user}:{user:User}){
         <p className="settings-intro">{t('Personal token for MCP / BCE clients. Generating a new token invalidates the previous one.')}</p>
         {token.data===null
           ?token.error?<LoadError error={token.error} onRetry={token.reload}/>:<Loading/>
-          :aceToken
+          :bceToken
           ?<div className="token-row">
-            <code className="inline-code">{maskToken(aceToken)}</code>
-            <button type="button" className="icon-button" onClick={()=>copy(aceToken)} aria-label={t('Copy token')} title={t(copied?'Copied':'Copy token')}>{copied?<Check size={14}/>:<Copy size={14}/>}</button>
+            <code className="inline-code">{maskToken(bceToken)}</code>
+            <button type="button" className="icon-button" onClick={()=>copy(bceToken)} aria-label={t('Copy token')} title={t(copied?'Copied':'Copy token')}>{copied?<Check size={14}/>:<Copy size={14}/>}</button>
             {copied&&<small className="token-copied">{t('Copied')}</small>}
           </div>
           :<p className="settings-intro">{t('No token generated yet.')}</p>}
         {genError&&!confirmRegen&&<p className="form-error">{genError}</p>}
-        {token.data!==null&&<div className="settings-actions"><Button auto loading={busy} onClick={()=>aceToken?setConfirmRegen(true):void generate()}>{t(aceToken?'Regenerate BCE token':'Generate BCE token')}</Button></div>}
+        {token.data!==null&&<div className="settings-actions"><Button auto loading={busy} onClick={()=>bceToken?setConfirmRegen(true):void generate()}>{t(bceToken?'Regenerate BCE token':'Generate BCE token')}</Button></div>}
         {confirmRegen&&<ConfirmModal
           title={t('Regenerate BCE token')}
           text={t('The current token stops working immediately; every MCP / BCE client using it must be updated with the new one.')}
@@ -83,6 +84,7 @@ export function AccountPage({user}:{user:User}){
         <AutoPurgeSection user={user}/>
       </Panel>
     </div>
+    <ApiTokensPanel/>
   </>
 }
 

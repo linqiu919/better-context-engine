@@ -10,11 +10,19 @@ export type SearchResponse = { formatted_retrieval:string; hits:SearchHit[]; dur
 export type BceUsage = { user_id:string; username:string; endpoint:string; calls:number; units:number; last_day:string }
 export type BceUsageDay = { day:string; endpoint:string; calls:number; units:number }
 export type BceProject = { name:string; branch?:string; worktree?:boolean; owner_id?:string; owner_username?:string; snapshot_id:string; file_count:number; chunk_count:number; embedded_count:number; storage_bytes:number; updated_at:string }
+export type ManagedProjectGit = { remote_url:string; auth_type:'none'|'pat'|string; has_credential:boolean; has_webhook:boolean; sync_interval_min:number; status:'idle'|'queued'|'syncing'|'error'|string; last_error?:string; last_sync_at?:string; next_sync_at?:string; sync_requested_at?:string }
+export type GitPolicy = { can_create_git:boolean; allow_http:boolean; allow_private_hosts:boolean; allowed_hosts:string[] }
+// ManagedProject: a cloud project (kind 'managed'), either push-synced (git absent) or remote Git synced (git present).
+export type ManagedProject = BceProject & { id:string; kind:'managed'; commit:string; published_at?:string; created_at:string; git?:ManagedProjectGit; webhook_secret?:string }
+// ProjectRow is one row of the merged project list: an MCP project, or a managed one.
+export type ProjectRow = BceProject & { id?:string; kind?:'managed'; commit?:string; published_at?:string; git?:ManagedProjectGit }
+export type ApiScope = 'search' | 'ingest'
+export type ApiToken = { id:string; name:string; token_prefix:string; scopes:ApiScope[]; project_ids:string[]; expires_at?:string; last_used_at?:string; created_at:string }
 export type GraphNode = { id:string; kind:string; path:string; line:number; refs:number; summary?:string }
 export type GraphEdge = { source:string; target:string; weight:number }
 export type ProjectGraph = { nodes:GraphNode[]; edges:GraphEdge[]; file_count:number; symbol_count:number }
 export type AuditEvent = { id:string; actor:string; action:string; target_type:string; target_id:string; result:string; metadata?:Record<string,unknown>; created_at:string }
-export type SystemSettings = { registration_enabled:boolean; smtp_configured:boolean }
+export type SystemSettings = { registration_enabled:boolean; smtp_configured:boolean; ci_projects_enabled:boolean }
 export type Announcement = { id:string; title:string; content:string; author:string; created_at:string }
 export type RetrievalSettings = { embedding_provider:string; embedding_url:string; embedding_model:string; embedding_dimensions:number; reranker_enabled:boolean; reranker_model:string; reranker_top_k:number; reranker_separate:boolean; reranker_url:string; reranker_api_key:string; reranker_api_key_masked?:string; enhancer_provider:string; enhancer_url:string; enhancer_model:string; summary_model:string; summary_budget:number; enhancer_providers:string[]; enhancer_reasoning_effort:string; enhancer_reasoning_tokens:number; embedding_api_key:string; enhancer_api_key:string; embedding_api_key_masked?:string; enhancer_api_key_masked?:string; updated_at:string }
 export type ModelCheck = { name:string; model:string; ok:boolean; ms:number; detail:string }

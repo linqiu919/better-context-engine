@@ -30,6 +30,10 @@ type WorkspaceMeta struct {
 	Branch   string
 	Worktree bool
 	Git      bool
+	// SnapshotID pins the context to a managed project's published snapshot
+	// (resolved and ownership-checked by the caller); name-based lookup and
+	// the latest-checkpoint fallback are skipped when it is set.
+	SnapshotID string
 }
 
 func clipName(v string) string {
@@ -62,7 +66,7 @@ func isAutoName(name string) bool {
 // the very next search. Failures are swallowed because archival must never
 // break retrieval. When the checkpoint actually changed (added/deleted
 // blobs), an index-activity job is recorded so the console's activity pages
-// reflect ACE uploads too.
+// reflect BCE uploads too.
 //
 // Rows that overlap this snapshot by most of their blobs are uploads of the
 // same repository (closest match first). Which row this upload lands in:
@@ -160,7 +164,7 @@ func (s *Service) EnsurePendingBCEProject(ctx context.Context, userID string, ws
 	if ws.Git {
 		ref.Branch = clipName(ws.Branch)
 	}
-	created, err := s.store.EnsureACEProject(ctx, userID, ref)
+	created, err := s.store.EnsureBCEProject(ctx, userID, ref)
 	if err == nil && created {
 		s.events.Publish("project.pending", map[string]any{"user_id": userID, "name": name, "branch": ref.Branch})
 	}
@@ -282,7 +286,7 @@ func (s *Service) PurgeBCESnapshot(ctx context.Context, userID, snapID string) e
 	return s.store.PurgeBCESnapshot(ctx, userID, snapID)
 }
 
-// ListBCEProjects returns the caller's archived ACE projects with embedding
+// ListBCEProjects returns the caller's archived BCE projects with embedding
 // coverage computed against the currently configured model.
 func (s *Service) ListBCEProjects(ctx context.Context, userID string) ([]domain.BCEProject, error) {
 	return s.store.ListBCEProjects(ctx, userID, s.embeddingConfig(ctx).Model)
@@ -297,4 +301,13 @@ func (s *Service) BCEProjectTotals(ctx context.Context) (map[string]domain.BCEPr
 // ListAllBCEProjects is the admin view across every user.
 func (s *Service) ListAllBCEProjects(ctx context.Context) ([]domain.BCEProject, error) {
 	return s.store.ListAllBCEProjects(ctx, s.embeddingConfig(ctx).Model)
+}
+
+// ListManagedProjects returns the caller's managed projects with stats
+// against the active embedding model; ListAllManagedProjects is the admin view.
+func (s *Service) ListManagedProjects(ctx context.Context, userID string) ([]domain.ManagedProject, error) {
+	return s.store.ListManagedProjects(ctx, userID, s.embeddingConfig(ctx).Model)
+}
+func (s *Service) ListAllManagedProjects(ctx context.Context) ([]domain.ManagedProject, error) {
+	return s.store.ListAllManagedProjects(ctx, s.embeddingConfig(ctx).Model)
 }

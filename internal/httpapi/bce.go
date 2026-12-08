@@ -17,13 +17,13 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// recordBCEUsage tallies an ACE/MCP call for the attributed user. Usage
+// recordBCEUsage tallies a BCE/MCP call for the attributed user. Usage
 // accounting is best-effort and never fails the request.
 func (s *Server) recordBCEUsage(r *http.Request, endpoint string, units int64) {
 	_ = s.store.RecordBCEUsage(r.Context(), currentUser(r).ID, endpoint, units)
 }
 
-// generateBCEToken (re)issues the caller's personal ACE/MCP token. Auth
+// generateBCEToken (re)issues the caller's personal BCE/MCP token. Auth
 // verifies the sha256 hash; the plaintext is also stored encrypted at rest so
 // the console can re-display it. Regeneration invalidates the previous token.
 func (s *Server) generateBCEToken(w http.ResponseWriter, r *http.Request) {
@@ -34,7 +34,7 @@ func (s *Server) generateBCEToken(w http.ResponseWriter, r *http.Request) {
 	}
 	token := "bce_" + identity.NewToken(24)
 	user.BCETokenHash = hashToken(token)
-	user.ACEToken = token
+	user.BCEToken = token
 	if err := s.store.UpdateUser(r.Context(), user); err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -51,7 +51,7 @@ func (s *Server) currentBCEToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"token": user.ACEToken})
+	writeJSON(w, 200, map[string]any{"token": user.BCEToken})
 }
 
 func (s *Server) myBCEProjects(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +96,13 @@ func (s *Server) myBCEProjectGraph(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "project is still uploading; try again once indexing starts")
 		return
 	}
-	key := graphCacheKey(project.SnapshotID)
+	s.serveSnapshotGraph(w, r, project.SnapshotID)
+}
+
+// serveSnapshotGraph answers the project graph of an ownership-checked
+// snapshot, shared by MCP and managed projects.
+func (s *Server) serveSnapshotGraph(w http.ResponseWriter, r *http.Request, snapshotID string) {
+	key := graphCacheKey(snapshotID)
 	if s.redisUsable() {
 		rctx, cancel := redisCtx(r.Context())
 		raw, err := s.redis.Get(rctx, key).Result()
@@ -110,10 +116,10 @@ func (s *Server) myBCEProjectGraph(w http.ResponseWriter, r *http.Request) {
 	}
 	// Collapse concurrent graph builds for the same snapshot so multiple open
 	// tabs never multiply peak memory on large workspaces.
-	val, err, _ := s.graphGroup.Do(project.SnapshotID, func() (any, error) {
+	val, err, _ := s.graphGroup.Do(snapshotID, func() (any, error) {
 		gctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 		defer cancel()
-		graph, err := s.indexer.BuildProjectGraph(gctx, project.SnapshotID)
+		graph, err := s.indexer.BuildProjectGraph(gctx, snapshotID)
 		if err != nil {
 			return nil, err
 		}
@@ -249,7 +255,11 @@ func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "ingest_blobs", Value: float64(len(req.Blobs)), Timestamp: now})
 	}
 	s.indexer.EnsureEmbeddingsAsync(names)
-	s.indexer.EnsurePendingBCEProject(r.Context(), currentUser(r).ID, workspaceMeta(req.ProjectName, req.Git))
+	// Restricted tokens push managed projects only; they never create the
+	// MCP placeholder row a project_name would otherwise announce.
+	if restrictedGrant(r) == nil {
+		s.indexer.EnsurePendingBCEProject(r.Context(), currentUser(r).ID, workspaceMeta(req.ProjectName, req.Git))
+	}
 	s.recordBCEUsage(r, "upload", int64(len(names)))
 	s.noteStoredBytes(r, incoming)
 	writeJSON(w, 200, map[string]any{"blob_names": names})
@@ -327,26 +337,50 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		Disable   bool  `json:"disable_codebase_retrieval"`
 		Commit    bool  `json:"enable_commit_retrieval"`
 		// ProjectName is a bce-tool-rs extension: the client's project folder
-		// name, sent with every retrieval so the archived ACE project carries
+		// name, sent with every retrieval so the archived BCE project carries
 		// (and follows renames of) the real workspace name. Git (branch +
 		// worktree flag) comes from git-aware builds and keys sibling
 		// branches/worktrees apart. Both absent from stock ACE clients.
 		ProjectName string   `json:"project_name"`
 		Git         *gitMeta `json:"git"`
+		// ProjectID selects a managed project's published snapshot instead
+		// of a client workspace (repository_id is accepted as an alias).
+		ProjectID    string `json:"project_id"`
+		RepositoryID string `json:"repository_id"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
 	checkpointID, _ := req.Blobs.CheckpointID.(string)
+	projectID, ok := managedProjectParam(w, r, req.ProjectID, req.RepositoryID,
+		checkpointID != "" || len(req.Blobs.Added) > 0 || len(req.Blobs.Deleted) > 0 || req.ProjectName != "" || req.Git != nil)
+	if !ok {
+		return
+	}
+	// ident names what was searched in every response: the checkpoint of a
+	// client workspace, or the managed project and its published snapshot.
+	ident := map[string]any{"checkpoint_id": checkpointID}
+	if projectID != "" {
+		ident = map[string]any{"project_id": projectID}
+	}
 	if req.Disable {
-		writeJSON(w, 200, map[string]any{"formatted_retrieval": "", "checkpoint_id": checkpointID})
+		writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": ""}))
 		return
 	}
 	refund, ok := s.reserveQuota(w, r, "retrieval", 0)
 	if !ok {
 		return
 	}
-	if checkpointID != "" {
+	var blobs []string
+	if projectID != "" {
+		project, snapshot, ok := s.managedSnapshot(w, r, projectID)
+		if !ok {
+			refund()
+			return
+		}
+		checkpointID, blobs = snapshot.ID, snapshot.BlobNames
+		ident = map[string]any{"project_id": project.ID, "snapshot_id": snapshot.ID, "commit": project.Commit}
+	} else if checkpointID != "" {
 		owned, err := s.store.UserOwnsSnapshot(r.Context(), currentUser(r).ID, checkpointID)
 		if err != nil {
 			refund()
@@ -359,22 +393,27 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	checkpointID, blobs, err := s.indexer.ResolveCheckpoint(r.Context(), checkpointID, req.Blobs.Added, req.Blobs.Deleted)
-	if err != nil {
-		refund()
-		if errors.Is(err, store.ErrNotFound) {
-			writeErrorCode(w, http.StatusGone, errCheckpointUnknown, "unknown checkpoint")
+	if projectID == "" {
+		var err error
+		checkpointID, blobs, err = s.indexer.ResolveCheckpoint(r.Context(), checkpointID, req.Blobs.Added, req.Blobs.Deleted)
+		if err != nil {
+			refund()
+			if errors.Is(err, store.ErrNotFound) {
+				writeErrorCode(w, http.StatusGone, errCheckpointUnknown, "unknown checkpoint")
+				return
+			}
+			writeError(w, 500, err.Error())
 			return
 		}
-		writeError(w, 500, err.Error())
-		return
+		ident["checkpoint_id"] = checkpointID
+		// The caller's latest workspace state is remembered so the prompt
+		// enhancer can pull context from *their* checkpoint, and the
+		// checkpoint archived as a named project for the console. Managed
+		// projects touch neither: their pointer only moves on publish.
+		userID := currentUser(r).ID
+		_ = s.store.SetUserCheckpoint(r.Context(), userID, checkpointID)
+		s.indexer.ArchiveBCEProject(r.Context(), userID, checkpointID, workspaceMeta(req.ProjectName, req.Git), len(req.Blobs.Added), len(req.Blobs.Deleted))
 	}
-	// The caller's latest workspace state is remembered so the prompt
-	// enhancer can pull context from *their* checkpoint, and the checkpoint
-	// archived as a named project for the console.
-	userID := currentUser(r).ID
-	_ = s.store.SetUserCheckpoint(r.Context(), userID, checkpointID)
-	s.indexer.ArchiveBCEProject(r.Context(), userID, checkpointID, workspaceMeta(req.ProjectName, req.Git), len(req.Blobs.Added), len(req.Blobs.Deleted))
 	// Same workspace content + same question + same output cap + same model
 	// settings = same answer: any file or model change misses naturally.
 	maxOutput := userMaxOutput(r, req.MaxOutput)
@@ -384,7 +423,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		// 1/0 sample is what the analytics hit-rate and QPS curves read.
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 1, Timestamp: time.Now()})
 		s.recordBCEUsage(r, "retrieval", entry.Tokens)
-		writeJSON(w, 200, map[string]any{"formatted_retrieval": entry.Formatted, "checkpoint_id": checkpointID, "retrieval_status": retrievalStatus{Cached: true}})
+		writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": entry.Formatted, "retrieval_status": retrievalStatus{Cached: true}}))
 		return
 	}
 	_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 0, Timestamp: time.Now()})
@@ -419,7 +458,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	merged := sfRes.Shared
 	result := sfRes.Val.(indexer.SearchResponse)
 	slog.Info("ace search",
-		"user", currentUser(r).Username, "project", req.ProjectName, "files", len(blobs),
+		"user", currentUser(r).Username, "project", req.ProjectName, "managed", projectID, "files", len(blobs),
 		"duration_ms", int(result.DurationMS), "prefilter_ms", int(result.PrefilterMS), "degraded", result.Degraded, "missing", result.MissingBlobs,
 		"merged", merged,
 		"embed_wait_ms", result.Stages.EmbedWaitMS, "expand_ready", result.Stages.ExpandReady,
@@ -428,11 +467,11 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		"bm25_ms", result.Stages.BM25MS, "vector_ms", result.Stages.VectorMS, "inline_ms", int(result.InlineEmbedMS),
 		"fuse_ms", result.Stages.FuseMS, "tail_ms", result.Stages.TailMS)
 	s.recordBCEUsage(r, "retrieval", int64(result.TokenEstimate))
-	writeJSON(w, 200, map[string]any{"formatted_retrieval": result.FormattedRetrieval, "checkpoint_id": checkpointID, "retrieval_status": newRetrievalStatus(result)})
+	writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": result.FormattedRetrieval, "retrieval_status": newRetrievalStatus(result)}))
 }
 
 // retrievalStatus is the machine-readable side of a retrieval answer, added
-// next to the ACE fields (stock clients ignore it). Each flag names a state
+// next to the BCE fields (stock clients ignore it). Each flag names a state
 // that used to reach only the server log, so an agent can tell "nothing
 // relevant exists" apart from "this answer is partial, retry shortly".
 type retrievalStatus struct {
@@ -477,8 +516,16 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 		// codebase context (see contextSnapshot); absent from stock clients.
 		ProjectName string   `json:"project_name"`
 		Git         *gitMeta `json:"git"`
+		// ProjectID takes the context from a managed project's published
+		// snapshot (repository_id is accepted as an alias).
+		ProjectID    string `json:"project_id"`
+		RepositoryID string `json:"repository_id"`
 	}
 	if !decode(w, r, &req) {
+		return
+	}
+	projectID, ok := managedProjectParam(w, r, req.ProjectID, req.RepositoryID, req.ProjectName != "" || req.Git != nil)
+	if !ok {
 		return
 	}
 	parts := make([]string, 0, len(req.Nodes))
@@ -504,7 +551,16 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	text, err := s.indexer.EnhancePrompt(r.Context(), currentUser(r).ID, workspaceMeta(req.ProjectName, req.Git), prompt, req.ChatHistory)
+	ws := workspaceMeta(req.ProjectName, req.Git)
+	if projectID != "" {
+		_, snapshot, ok := s.managedSnapshot(w, r, projectID)
+		if !ok {
+			refund()
+			return
+		}
+		ws = indexer.WorkspaceMeta{SnapshotID: snapshot.ID}
+	}
+	text, err := s.indexer.EnhancePrompt(r.Context(), currentUser(r).ID, ws, prompt, req.ChatHistory)
 	if err != nil {
 		refund()
 		if errors.Is(err, indexer.ErrEnhancerNotConfigured) {
@@ -518,7 +574,7 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"text": text, "enhanced": true})
 }
 
-// myBCEUsage reports the caller's own MCP/ACE traffic as a per-day,
+// myBCEUsage reports the caller's own MCP/BCE traffic as a per-day,
 // per-endpoint series for the trailing window (default 30 days); totals are
 // derived client-side.
 func (s *Server) myBCEUsage(w http.ResponseWriter, r *http.Request) {
@@ -531,12 +587,12 @@ func (s *Server) myBCEUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"daily": daily})
 }
 
-// adminBCEUsage reports per-user MCP/ACE usage aggregates plus the
+// adminBCEUsage reports per-user MCP/BCE usage aggregates plus the
 // deployment-wide daily series for the trailing window (default 30 days);
 // rows without a user are historical traffic of the removed shared token.
 func (s *Server) adminBCEUsage(w http.ResponseWriter, r *http.Request) {
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
-	rows, err := s.store.ListACEUsage(r.Context(), days)
+	rows, err := s.store.ListBCEUsage(r.Context(), days)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return

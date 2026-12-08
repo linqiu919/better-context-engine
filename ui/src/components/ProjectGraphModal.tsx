@@ -90,7 +90,7 @@ function GraphLoading() {
   </div>
 }
 
-export default function ProjectGraphModal({project, branch, onClose}: {project: string; branch?: string; onClose: () => void}) {
+export default function ProjectGraphModal({project, branch, path, onClose}: {project: string; branch?: string; path?: string; onClose: () => void}) {
   const {t} = useI18n()
   const [graph, setGraph] = useState<ProjectGraph|null>(null)
   const [error, setError] = useState('')
@@ -113,14 +113,14 @@ export default function ProjectGraphModal({project, branch, onClose}: {project: 
     setGraph(null)
     setError('')
     setFocusFile(null)
-    api<ProjectGraph>(`/api/v1/me/ace-projects/${encodeURIComponent(project)}/graph${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`, { signal: ac.signal })
+    api<ProjectGraph>(path ?? `/api/v1/me/ace-projects/${encodeURIComponent(project)}/graph${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`, { signal: ac.signal })
       .then(g => {if (!ac.signal.aborted) setGraph(g)})
       .catch(e => {
         if (ac.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return
         setError((e as Error).message)
       })
     return () => {ac.abort()}
-  }, [project, branch])
+  }, [project, branch, path])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -229,7 +229,7 @@ export default function ProjectGraphModal({project, branch, onClose}: {project: 
       </header>
       <div className="graph-body">
         {!graph && !error && <GraphLoading/>}
-        {error && <div className="graph-state"><p className="form-error">{t('Failed to build the graph.')} {error}</p></div>}
+        {error && <div className="graph-state"><p className="form-error">{t('Failed to build the graph.')} {t(error)}</p></div>}
         {graph && graph.nodes.length === 0 && <div className="graph-state"><p>{t('No core relations detected in this project.')}</p></div>}
         {graph && graph.nodes.length > 0 && canvas && <>
           <div ref={canvasRef} className="graph-canvas"/>

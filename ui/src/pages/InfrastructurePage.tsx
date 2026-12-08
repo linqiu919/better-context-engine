@@ -49,8 +49,8 @@ export function InfrastructurePage(){
   if(!settings)return loaded.error?<LoadError error={loaded.error} onRetry={loaded.reload}/>:<Loading/>
   return <>
     <PageHeader title={t('System settings')} description={t('Model endpoints for retrieval plus system-level switches.')}/>
-    <RegistrationPanel/>
-    <Panel title={t('Retrieval configuration')} meta="ADMIN ONLY">
+    <SystemSwitches/>
+    <Panel title={t('Retrieval configuration')}>
       <p className="settings-intro">{t('Only administrators can change these values. Changes are persisted and audited.')}</p>
       {/* Two symmetric provider blocks, same field order: provider → URL →
           keys → models. Each block owns its credentials; the old shared-key
@@ -152,35 +152,48 @@ export function InfrastructurePage(){
     </Panel>
   </>
 }
-// RegistrationPanel is the system-level registration switch: it persists to
-// system_settings immediately on toggle and gates both email signup and
-// first-time LinuxDo account creation.
-function RegistrationPanel(){
+// SystemSwitches holds the system-level switches, each persisted to
+// system_settings immediately on toggle: registration (gates email signup and
+// first-time LinuxDo account creation) and CI projects (gates creating them).
+type SwitchKey='registration_enabled'|'ci_projects_enabled'
+function SystemSwitches(){
   const {t}=useI18n()
   const [settings,setSettings]=useState<SystemSettings|null>(null)
   const [busy,setBusy]=useState(false)
-  const [saved,setSaved]=useState(false)
-  const [error,setError]=useState('')
-  useEffect(()=>{let alive=true;api<SystemSettings>('/api/v1/admin/settings/system').then(v=>{if(alive)setSettings(v)}).catch(e=>{if(alive)setError((e as Error).message)});return()=>{alive=false}},[])
-  const toggle=async(next:boolean)=>{
+  const [saved,setSaved]=useState<SwitchKey|null>(null)
+  const [error,setError]=useState<{key:SwitchKey|null;text:string}|null>(null)
+  const aliveRef=useRef(true)
+  useEffect(()=>{aliveRef.current=true;api<SystemSettings>('/api/v1/admin/settings/system').then(v=>{if(aliveRef.current)setSettings(v)}).catch(e=>{if(aliveRef.current)setError({key:null,text:(e as Error).message})});return()=>{aliveRef.current=false}},[])
+  const toggle=async(key:SwitchKey,next:boolean)=>{
     if(!settings||busy)return
     const previous=settings
     // Optimistic, but one PATCH at a time (the switch is disabled while it
     // runs) so a rollback can never undo a later toggle.
-    setSettings({...settings,registration_enabled:next});setSaved(false);setError('');setBusy(true)
-    try{setSettings(await api<SystemSettings>('/api/v1/admin/settings/system',{method:'PATCH',...jsonBody({registration_enabled:next})}));setSaved(true)}
-    catch(e){setError((e as Error).message);setSettings(previous)}
-    finally{setBusy(false)}
+    setSettings({...settings,[key]:next});setSaved(null);setError(null);setBusy(true)
+    try{
+      const updated=await api<SystemSettings>('/api/v1/admin/settings/system',{method:'PATCH',...jsonBody({[key]:next})})
+      if(aliveRef.current){setSettings(updated);setSaved(key)}
+    }catch(e){
+      if(aliveRef.current){setError({key,text:(e as Error).message});setSettings(previous)}
+    }finally{
+      if(aliveRef.current)setBusy(false)
+    }
   }
-  return <Panel title={t('Registration')} meta="ADMIN ONLY">
+  const feedback=(key:SwitchKey)=><>
+    {error&&(error.key===key||(error.key===null&&key==='registration_enabled'))&&<p className="form-error">{error.text}</p>}
+    {saved===key&&<div className="settings-actions"><span>{t('Configuration saved')}</span></div>}
+  </>
+  return <div className="account-columns"><Panel title={t('Registration')}>
     <p className="settings-intro">{t('Gates email signup and first-time LinuxDo account creation; existing accounts keep signing in.')}</p>
-    {settings?<div className="settings-grid">
-      <Setting label={t('Allow self-service signup')}><label className="toggle"><input type="checkbox" checked={settings.registration_enabled} disabled={busy} onChange={e=>toggle(e.target.checked)}/><span/></label></Setting>
-    </div>:!error&&<Loading/>}
+    {settings?<Setting label={t('Allow self-service signup')}><label className="toggle"><input type="checkbox" checked={settings.registration_enabled} disabled={busy} onChange={e=>toggle('registration_enabled',e.target.checked)}/><span/></label></Setting>:!error&&<Loading/>}
     {settings&&settings.registration_enabled&&!settings.smtp_configured&&<p className="form-error">{t('SMTP is not configured — the email signup entry stays hidden until it is.')}</p>}
-    {error&&<p className="form-error">{error}</p>}
-    {saved&&<div className="settings-actions"><span>{t('Configuration saved')}</span></div>}
+    {feedback('registration_enabled')}
   </Panel>
+  <Panel title={t('Cloud projects')} actions={<span className="exp-badge">{t('Experimental')}</span>}>
+    <p className="settings-intro">{t('Experimental feature: lets users create cloud projects (push sync and remote Git sync) for agents to query over HTTP. Turning it off only blocks creating new ones; existing projects keep syncing and serving retrieval.')}</p>
+    {settings?<Setting label={t('Allow creating cloud projects')}><label className="toggle"><input type="checkbox" checked={settings.ci_projects_enabled} disabled={busy} onChange={e=>toggle('ci_projects_enabled',e.target.checked)}/><span/></label></Setting>:!error&&<Loading/>}
+    {feedback('ci_projects_enabled')}
+  </Panel></div>
 }
 
 // ApiKeysField shows server-masked key previews when credentials are stored

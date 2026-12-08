@@ -36,8 +36,12 @@ type Memory struct {
 	annDismiss map[string]string // userID -> dismissed announcement ID
 	userCkpts  map[string]string
 	bceUsage   map[string]*domain.BCEUsage             // key: userID|day|endpoint
-	aceProjs   map[string]map[string]domain.BCEProject // userID -> aceKey(name, branch) -> archive
+	bceProjs   map[string]map[string]domain.BCEProject // userID -> bceKey(name, branch) -> archive
 	quotaUsage map[string]int64                        // key: userID|day|kind
+	apiTokens  map[string]domain.APIToken              // token ID -> token
+	managed    map[string]domain.ManagedProject        // project ID -> project (OwnerID set)
+	managedGit map[string]domain.ManagedProjectGit     // project ID -> remote Git sync config
+	gitLease   map[string]time.Time                    // project ID -> active worker lease
 }
 
 func NewMemory() *Memory {
@@ -48,8 +52,10 @@ func NewMemory() *Memory {
 		chunks: map[string][]domain.Chunk{}, postings: map[string]map[string]int{}, embeddings: map[string]map[string][]float32{}, snapshots: map[string]domain.Snapshot{},
 		hashEmb: map[string]map[string][]float32{}, chunkHash: map[string]string{},
 		evalCases: map[string]domain.EvalCase{}, userCkpts: map[string]string{}, bceUsage: map[string]*domain.BCEUsage{},
-		aceProjs: map[string]map[string]domain.BCEProject{}, quotaUsage: map[string]int64{},
+		bceProjs: map[string]map[string]domain.BCEProject{}, quotaUsage: map[string]int64{},
 		announces: map[string]domain.Announcement{}, annDismiss: map[string]string{},
+		apiTokens: map[string]domain.APIToken{}, managed: map[string]domain.ManagedProject{},
+		managedGit: map[string]domain.ManagedProjectGit{}, gitLease: map[string]time.Time{},
 	}
 }
 
@@ -653,21 +659,21 @@ func (m *Memory) UserOwnsSnapshot(_ context.Context, userID, snapshotID string) 
 	if m.userCkpts[userID] == snapshotID {
 		return true, nil
 	}
-	for _, pr := range m.aceProjs[userID] {
+	for _, pr := range m.bceProjs[userID] {
 		if pr.SnapshotID == snapshotID {
 			return true, nil
 		}
 	}
 	return false, nil
 }
-// aceKey is the per-user map key of one project row: (name, branch).
-func aceKey(name, branch string) string { return name + "\x00" + branch }
+// bceKey is the per-user map key of one project row: (name, branch).
+func bceKey(name, branch string) string { return name + "\x00" + branch }
 
 func (m *Memory) BCEProjectRefs(_ context.Context, userID string) ([]domain.BCEProjectRef, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	refs := []domain.BCEProjectRef{}
-	for _, pr := range m.aceProjs[userID] {
+	for _, pr := range m.bceProjs[userID] {
 		refs = append(refs, domain.BCEProjectRef{Name: pr.Name, Branch: pr.Branch, Worktree: pr.Worktree, SnapshotID: pr.SnapshotID})
 	}
 	sort.Slice(refs, func(i, j int) bool {
@@ -681,15 +687,15 @@ func (m *Memory) BCEProjectRefs(_ context.Context, userID string) ([]domain.BCEP
 func (m *Memory) DeleteBCEProject(_ context.Context, userID, name, branch string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.aceProjs[userID], aceKey(name, branch))
+	delete(m.bceProjs[userID], bceKey(name, branch))
 	return nil
 }
 func (m *Memory) UserHeldBlobNames(_ context.Context, userID string, names []string) (map[string]bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	held := map[string]bool{}
-	for _, pr := range m.aceProjs[userID] {
-		for _, name := range m.snapshots[pr.SnapshotID].BlobNames {
+	for _, snapID := range m.userSnapshotIDs(userID) {
+		for _, name := range m.snapshots[snapID].BlobNames {
 			held[name] = true
 		}
 	}
@@ -717,8 +723,8 @@ func (m *Memory) UserStorageBytes(_ context.Context, userID string) (int64, erro
 	defer m.mu.RUnlock()
 	seen := map[string]bool{}
 	var total int64
-	for _, pr := range m.aceProjs[userID] {
-		for _, name := range m.snapshots[pr.SnapshotID].BlobNames {
+	for _, snapID := range m.userSnapshotIDs(userID) {
+		for _, name := range m.snapshots[snapID].BlobNames {
 			if seen[name] {
 				continue
 			}
@@ -731,11 +737,11 @@ func (m *Memory) UserStorageBytes(_ context.Context, userID string) (int64, erro
 func (m *Memory) DetachBCEProject(_ context.Context, userID, name, branch string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	pr, ok := m.aceProjs[userID][aceKey(name, branch)]
+	pr, ok := m.bceProjs[userID][bceKey(name, branch)]
 	if !ok {
 		return "", ErrNotFound
 	}
-	delete(m.aceProjs[userID], aceKey(name, branch))
+	delete(m.bceProjs[userID], bceKey(name, branch))
 	label := domain.BCEProjectLabel(name, branch)
 	for id, j := range m.jobs {
 		if j.OwnerID == userID && j.Repository == label && j.RepositoryID == "" {
@@ -755,10 +761,13 @@ func (m *Memory) PurgeBCESnapshot(_ context.Context, userID, snapID string) erro
 	// Snapshots something else still needs: surviving project rows (the
 	// detached one is already gone) and other users' checkpoint pointers.
 	keep := map[string]bool{}
-	for _, projects := range m.aceProjs {
+	for _, projects := range m.bceProjs {
 		for _, p := range projects {
 			keep[p.SnapshotID] = true
 		}
+	}
+	for _, mp := range m.managed {
+		keep[mp.SnapshotID] = true
 	}
 	for uid, snap := range m.userCkpts {
 		if uid != userID || snap != snapID {
@@ -825,30 +834,30 @@ func (m *Memory) PurgeBCESnapshot(_ context.Context, userID, snapID string) erro
 func (m *Memory) SaveBCEProject(_ context.Context, userID string, ref domain.BCEProjectRef) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.aceProjs[userID] == nil {
-		m.aceProjs[userID] = map[string]domain.BCEProject{}
+	if m.bceProjs[userID] == nil {
+		m.bceProjs[userID] = map[string]domain.BCEProject{}
 	}
-	m.aceProjs[userID][aceKey(ref.Name, ref.Branch)] = domain.BCEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, SnapshotID: ref.SnapshotID, UpdatedAt: time.Now()}
+	m.bceProjs[userID][bceKey(ref.Name, ref.Branch)] = domain.BCEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, SnapshotID: ref.SnapshotID, UpdatedAt: time.Now()}
 	return nil
 }
-func (m *Memory) EnsureACEProject(_ context.Context, userID string, ref domain.BCEProjectRef) (bool, error) {
+func (m *Memory) EnsureBCEProject(_ context.Context, userID string, ref domain.BCEProjectRef) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.aceProjs[userID] == nil {
-		m.aceProjs[userID] = map[string]domain.BCEProject{}
+	if m.bceProjs[userID] == nil {
+		m.bceProjs[userID] = map[string]domain.BCEProject{}
 	}
-	if _, ok := m.aceProjs[userID][aceKey(ref.Name, ref.Branch)]; ok {
+	if _, ok := m.bceProjs[userID][bceKey(ref.Name, ref.Branch)]; ok {
 		return false, nil
 	}
-	m.aceProjs[userID][aceKey(ref.Name, ref.Branch)] = domain.BCEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, UpdatedAt: time.Now()}
+	m.bceProjs[userID][bceKey(ref.Name, ref.Branch)] = domain.BCEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, UpdatedAt: time.Now()}
 	return true, nil
 }
 func (m *Memory) ListBCEProjects(_ context.Context, userID, modelID string) ([]domain.BCEProject, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := []domain.BCEProject{}
-	for _, pr := range m.aceProjs[userID] {
-		out = append(out, m.aceProjectStats(pr, userID, modelID))
+	for _, pr := range m.bceProjs[userID] {
+		out = append(out, m.bceProjectStats(pr, userID, modelID))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
@@ -857,9 +866,9 @@ func (m *Memory) ListAllBCEProjects(_ context.Context, modelID string) ([]domain
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := []domain.BCEProject{}
-	for userID, projects := range m.aceProjs {
+	for userID, projects := range m.bceProjs {
 		for _, pr := range projects {
-			out = append(out, m.aceProjectStats(pr, userID, modelID))
+			out = append(out, m.bceProjectStats(pr, userID, modelID))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
@@ -868,6 +877,10 @@ func (m *Memory) ListAllBCEProjects(_ context.Context, modelID string) ([]domain
 
 func (m *Memory) BCEProjectTotals(ctx context.Context, modelID string) (map[string]domain.BCEProjectTotals, error) {
 	projects, _ := m.ListAllBCEProjects(ctx, modelID)
+	managed, _ := m.ListAllManagedProjects(ctx, modelID)
+	for _, mp := range managed {
+		projects = append(projects, mp.BCEProject)
+	}
 	out := map[string]domain.BCEProjectTotals{}
 	for _, p := range projects {
 		t := out[p.OwnerID]
@@ -878,8 +891,8 @@ func (m *Memory) BCEProjectTotals(ctx context.Context, modelID string) (map[stri
 	return out, nil
 }
 
-// aceProjectStats computes snapshot-derived stats; callers hold m.mu.
-func (m *Memory) aceProjectStats(pr domain.BCEProject, userID, modelID string) domain.BCEProject {
+// bceProjectStats computes snapshot-derived stats; callers hold m.mu.
+func (m *Memory) bceProjectStats(pr domain.BCEProject, userID, modelID string) domain.BCEProject {
 	pr.OwnerID = userID
 	pr.OwnerUsername = m.users[userID].Username
 	s := m.snapshots[pr.SnapshotID]
@@ -931,7 +944,7 @@ func (m *Memory) RecordBCEUsage(_ context.Context, userID, endpoint string, unit
 	row.Units += units
 	return nil
 }
-func (m *Memory) ListACEUsage(_ context.Context, days int) ([]domain.BCEUsage, error) {
+func (m *Memory) ListBCEUsage(_ context.Context, days int) ([]domain.BCEUsage, error) {
 	if days <= 0 {
 		days = 30
 	}
@@ -962,14 +975,14 @@ func (m *Memory) ListACEUsage(_ context.Context, days int) ([]domain.BCEUsage, e
 	sort.Slice(result, func(i, j int) bool { return result[i].Calls > result[j].Calls })
 	return result, nil
 }
-func (m *Memory) BCEUsageDaily(_ context.Context, userID string, days int) ([]domain.ACEUsageDay, error) {
+func (m *Memory) BCEUsageDaily(_ context.Context, userID string, days int) ([]domain.BCEUsageDay, error) {
 	if days <= 0 {
 		days = 30
 	}
 	cutoff := time.Now().AddDate(0, 0, -days)
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	agg := map[string]*domain.ACEUsageDay{}
+	agg := map[string]*domain.BCEUsageDay{}
 	for _, row := range m.bceUsage {
 		if row.LastDay.Before(cutoff) || (userID != "" && row.UserID != userID) {
 			continue
@@ -977,13 +990,13 @@ func (m *Memory) BCEUsageDaily(_ context.Context, userID string, days int) ([]do
 		key := row.LastDay.Format("2006-01-02") + "|" + row.Endpoint
 		out, ok := agg[key]
 		if !ok {
-			out = &domain.ACEUsageDay{Day: row.LastDay, Endpoint: row.Endpoint}
+			out = &domain.BCEUsageDay{Day: row.LastDay, Endpoint: row.Endpoint}
 			agg[key] = out
 		}
 		out.Calls += row.Calls
 		out.Units += row.Units
 	}
-	result := make([]domain.ACEUsageDay, 0, len(agg))
+	result := make([]domain.BCEUsageDay, 0, len(agg))
 	for _, row := range agg {
 		result = append(result, *row)
 	}
