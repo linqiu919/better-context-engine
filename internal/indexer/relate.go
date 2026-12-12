@@ -84,32 +84,19 @@ func expandRelations(candidates []*candidate, order []int, fused map[int]float64
 	if len(order) == 0 {
 		return order
 	}
+	lpaths := make([]string, len(candidates))
+	for i, c := range candidates {
+		lpaths[i] = logicalPath(c.path)
+	}
 	picked := make(map[int]bool, len(order))
 	pickedSyms := map[string]bool{}
 	pickedPaths := map[string]bool{}
 	for _, idx := range order {
 		picked[idx] = true
-		pickedPaths[logicalPath(candidates[idx].path)] = true
+		pickedPaths[lpaths[idx]] = true
 		if s := candidates[idx].chunk.Symbol; s != "" {
 			pickedSyms[s] = true
 		}
-	}
-	// fileFanout counts the distinct logical files that reference a symbol —
-	// the genericity signal both directions gate on. Memoized because it
-	// scans the whole candidate corpus per symbol.
-	fanoutCache := map[string]int{}
-	fileFanout := func(sym string) int {
-		if v, ok := fanoutCache[sym]; ok {
-			return v
-		}
-		files := map[string]bool{}
-		for _, c := range candidates {
-			if containsIdent(c.content, sym) {
-				files[logicalPath(c.path)] = true
-			}
-		}
-		fanoutCache[sym] = len(files)
-		return len(files)
 	}
 	// Tokens referenced anywhere in the picked head, counted once per chunk.
 	refTokens := map[string]int{}
@@ -123,9 +110,18 @@ func expandRelations(candidates []*candidate, order []int, fused map[int]float64
 	// budget.
 	typeDefs := map[string]int{}
 	funcDefs := map[string]int{}
+	implDefs := map[string]int{}
 	for i, c := range candidates {
 		sym := c.chunk.Symbol
-		if picked[i] || sym == "" || pickedSyms[sym] {
+		if picked[i] || sym == "" {
+			continue
+		}
+		if len(sym) > len("Impl") && strings.HasSuffix(sym, "Impl") {
+			if prev, ok := implDefs[sym]; !ok || spanLines(candidates[prev]) > spanLines(c) {
+				implDefs[sym] = i
+			}
+		}
+		if pickedSyms[sym] {
 			continue
 		}
 		var defs map[string]int
@@ -141,6 +137,130 @@ func expandRelations(candidates []*candidate, order []int, fused map[int]float64
 			defs[sym] = i
 		}
 	}
+
+	// Single-pass candidate scan for fileFanout and caller-direction seed
+	// matching: pre-collect the small set of pure-ASCII identifier symbols we
+	// will query, then scan every candidate's bytes once instead of re-scanning
+	// the entire candidate corpus per symbol.
+	watch := map[string]bool{}
+	for sym := range typeDefs {
+		if refTokens[sym] > 0 && isPureIdent(sym) {
+			watch[sym] = true
+		}
+	}
+	for sym := range funcDefs {
+		if refTokens[sym] > 0 && isPureIdent(sym) {
+			watch[sym] = true
+		}
+	}
+	for sym := range implDefs {
+		iface := strings.TrimSuffix(sym, "Impl")
+		if refTokens[iface] > 0 && isPureIdent(iface) {
+			watch[iface] = true
+		}
+	}
+	// Pre-collect Tier-2 `implements` tokens that match refTokens (only chunks
+	// containing "implements" are inspected).
+	for i, c := range candidates {
+		if picked[i] || !typeDefKinds[c.chunk.SymbolKind] || !strings.Contains(c.content, "implements") {
+			continue
+		}
+		for _, line := range strings.Split(c.content, "\n") {
+			pos := strings.Index(line, "implements")
+			if pos < 0 {
+				continue
+			}
+			for tok := range identTokens(line[pos+len("implements"):]) {
+				if len(tok) >= minSeedSymLen && tok != c.chunk.Symbol && refTokens[tok] > 0 && isPureIdent(tok) {
+					watch[tok] = true
+				}
+			}
+		}
+	}
+	// Pre-collect caller seeds from the initial head (when len(order) >=
+	// callerSeedLimit these are the exact final seeds; any extra late seed
+	// when len(order) < callerSeedLimit falls back safely below).
+	seedBit := map[string]uint64{}
+	seedList := make([]string, 0, callerSeedLimit)
+	for i, idx := range order {
+		if i >= callerSeedLimit || len(seedList) >= callerSeedLimit {
+			break
+		}
+		sym := candidates[idx].chunk.Symbol
+		if len(sym) >= minSeedSymLen && !typeDefKinds[candidates[idx].chunk.SymbolKind] && isPureIdent(sym) {
+			if _, ok := seedBit[sym]; !ok {
+				seedBit[sym] = uint64(1) << len(seedList)
+				seedList = append(seedList, sym)
+				watch[sym] = true
+			}
+		}
+	}
+
+	fanoutFiles := make(map[string]map[string]struct{}, len(watch))
+	preSeedMatches := map[int][]string{}
+	if len(watch) > 0 {
+		for ci, c := range candidates {
+			content := c.content
+			lp := lpaths[ci]
+			wantCaller := len(seedBit) > 0 && !picked[ci] && !pickedPaths[lp]
+			var seenSeed uint64
+			start := -1
+			n := len(content)
+			for j := 0; j <= n; j++ {
+				if j < n && isIdentByte(content[j]) {
+					if start < 0 {
+						start = j
+					}
+					continue
+				}
+				if start < 0 {
+					continue
+				}
+				if j-start >= minIdentLen && !(content[start] >= '0' && content[start] <= '9') {
+					tok := content[start:j]
+					if watch[tok] {
+						files := fanoutFiles[tok]
+						if files == nil {
+							files = map[string]struct{}{}
+							fanoutFiles[tok] = files
+						}
+						if len(files) <= callerFanoutMax {
+							files[lp] = struct{}{}
+						}
+						if wantCaller {
+							if b := seedBit[tok]; b != 0 && seenSeed&b == 0 {
+								seenSeed |= b
+								preSeedMatches[ci] = append(preSeedMatches[ci], tok)
+							}
+						}
+					}
+				}
+				start = -1
+			}
+		}
+	}
+
+	// fileFanout counts the distinct logical files that reference a symbol —
+	// served in O(1) from the single-pass index for watched pure identifiers,
+	// with exact containsIdent fallback for any unwatched/non-ident symbol.
+	fanoutCache := map[string]int{}
+	fileFanout := func(sym string) int {
+		if watch[sym] {
+			return len(fanoutFiles[sym])
+		}
+		if v, ok := fanoutCache[sym]; ok {
+			return v
+		}
+		files := map[string]bool{}
+		for i, c := range candidates {
+			if containsIdent(c.content, sym) {
+				files[lpaths[i]] = true
+			}
+		}
+		fanoutCache[sym] = len(files)
+		return len(files)
+	}
+
 	appendReferenced := func(defs map[string]int, limit int) {
 		syms := make([]string, 0, len(defs))
 		for sym := range defs {
@@ -184,16 +304,6 @@ func expandRelations(candidates []*candidate, order []int, fused map[int]float64
 	// `implements` clause names a referenced type.
 	implAdded := 0
 	bridged := map[string]bool{} // interfaces already bridged to an impl
-	implDefs := map[string]int{}
-	for i, c := range candidates {
-		sym := c.chunk.Symbol
-		if picked[i] || len(sym) <= len("Impl") || !strings.HasSuffix(sym, "Impl") {
-			continue
-		}
-		if prev, ok := implDefs[sym]; !ok || spanLines(candidates[prev]) > spanLines(c) {
-			implDefs[sym] = i
-		}
-	}
 	implSyms := make([]string, 0, len(implDefs))
 	for sym := range implDefs {
 		iface := strings.TrimSuffix(sym, "Impl")
@@ -281,14 +391,37 @@ func expandRelations(candidates []*candidate, order []int, fused map[int]float64
 	if len(seeds) == 0 {
 		return order
 	}
+	// Preserve duplicate seed multiplicity if two head picks share the same
+	// symbol name (matching the original per-seed loop).
+	seedCounts := map[string]int{}
+	fallbackSeeds := []string{}
+	for _, sym := range seeds {
+		if seedBit[sym] != 0 {
+			seedCounts[sym]++
+		} else {
+			fallbackSeeds = append(fallbackSeeds, sym)
+		}
+	}
 	matches := map[int][]string{}
-	for i, c := range candidates {
-		if picked[i] || pickedPaths[logicalPath(c.path)] {
+	for ci, syms := range preSeedMatches {
+		if picked[ci] {
 			continue
 		}
-		for _, sym := range seeds {
-			if containsIdent(c.content, sym) {
-				matches[i] = append(matches[i], sym)
+		for _, sym := range syms {
+			for k := 0; k < seedCounts[sym]; k++ {
+				matches[ci] = append(matches[ci], sym)
+			}
+		}
+	}
+	if len(fallbackSeeds) > 0 {
+		for i, c := range candidates {
+			if picked[i] || pickedPaths[lpaths[i]] {
+				continue
+			}
+			for _, sym := range fallbackSeeds {
+				if containsIdent(c.content, sym) {
+					matches[i] = append(matches[i], sym)
+				}
 			}
 		}
 	}
@@ -319,7 +452,7 @@ func expandRelations(candidates []*candidate, order []int, fused map[int]float64
 		if added >= maxPulledCallers {
 			break
 		}
-		path := logicalPath(candidates[c.idx].path)
+		path := lpaths[c.idx]
 		if usedPaths[path] {
 			continue
 		}
@@ -329,6 +462,18 @@ func expandRelations(candidates []*candidate, order []int, fused map[int]float64
 		added++
 	}
 	return order
+}
+
+func isPureIdent(s string) bool {
+	if len(s) < minIdentLen || (s[0] >= '0' && s[0] <= '9') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isIdentByte(s[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // containsIdent reports whether sym occurs in content as a whole identifier

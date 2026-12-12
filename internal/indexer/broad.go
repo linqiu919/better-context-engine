@@ -259,10 +259,21 @@ func rankByValues(candidates []*candidate, values []float64) []int {
 // fuseSubQueries scores each sub-query on the lexical and structural paths
 // (sub-queries are keyword-rich, so the dense path adds little over these)
 // and folds the rankings into the shared RRF map. Files matched by several
-// sub-queries accumulate reciprocal-rank mass and rise.
-func (s *Service) fuseSubQueries(ctx context.Context, candidates []*candidate, subs []string, fused map[int]float64) {
-	for _, sub := range subs {
-		lex := s.bm25Values(ctx, candidates, codeTokens(sub))
+// sub-queries accumulate reciprocal-rank mass and rise. All sub-queries share
+// one batched BM25 pass over the candidate corpus.
+func (s *Service) fuseSubQueries(ctx context.Context, candidates []*candidate, subs []string, fused map[int]float64) int {
+	if len(subs) == 0 {
+		return 0
+	}
+	termSets := make([][]string, len(subs))
+	for i, sub := range subs {
+		termSets[i] = codeTokens(sub)
+	}
+	bm25Start := time.Now()
+	lexBatch, _ := s.bm25Batch(ctx, candidates, termSets)
+	bm25MS := int(time.Since(bm25Start).Milliseconds())
+	for si, sub := range subs {
+		lex := lexBatch[si]
 		terms := tokens(sub)
 		structural := make([]float64, len(candidates))
 		for i, c := range candidates {
@@ -275,6 +286,7 @@ func (s *Service) fuseSubQueries(ctx context.Context, candidates []*candidate, s
 			}
 		}
 	}
+	return bm25MS
 }
 
 // skeletonize compresses a long excerpt for the broad-mode candidate list:

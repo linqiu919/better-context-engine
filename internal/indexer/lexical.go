@@ -1,11 +1,17 @@
 package indexer
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"math"
+	"runtime"
+	"slices"
+	"sort"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 
 	"github.com/linqiu919/better-context-engine/internal/domain"
@@ -17,16 +23,126 @@ import (
 // authentication) meet at a shared term without a stemmer.
 
 const (
-	bm25K1          = 1.2
-	bm25B           = 0.75
-	prefixTermMin   = 7
-	prefixTermChars = 6
-	tfCacheLimit    = 100_000
+	bm25K1             = 1.2
+	bm25B              = 0.75
+	prefixTermMin      = 7
+	prefixTermChars    = 6
+	tfCacheMaxBytes    = 64 << 20
+	tfEntryOverhead    = 128
+	tfTermEntryBytes   = 24
+	tfParallelMinMiss  = 128
+	tfParallelMaxWorks = 2
 )
 
+// tfTokSem bounds process-wide concurrent cold tokenization goroutines so a
+// burst of cold searches after restart does not saturate a 2-core host.
+// Separate from ingestSem to avoid any semaphore nesting.
+var tfTokSem = make(chan struct{}, max(1, runtime.GOMAXPROCS(0)))
+
+type termTF struct {
+	term string
+	tf   uint32
+}
+
 type chunkStats struct {
-	counts map[string]int
+	terms  []termTF // sorted by term; slices share one packed string
 	length int
+	bytes  int
+}
+
+func (cs *chunkStats) tf(term string) int {
+	if cs == nil || len(cs.terms) == 0 {
+		return 0
+	}
+	i, ok := slices.BinarySearchFunc(cs.terms, term, func(e termTF, target string) int {
+		return strings.Compare(e.term, target)
+	})
+	if !ok {
+		return 0
+	}
+	return int(cs.terms[i].tf)
+}
+
+// tfLRU is a byte-budgeted LRU cache of per-chunk token frequencies keyed by
+// content hash (or chunk ID for hash-less chunks). Content-addressed entries
+// are immutable, so no invalidation is needed across edits — unchanged chunks
+// keep hitting across checkpoints without touching the 23 GB chunk_postings table.
+type tfLRU struct {
+	mu      sync.Mutex
+	entries map[string]*list.Element
+	lru     *list.List
+	size    int
+}
+
+type tfLRUEntry struct {
+	key   string
+	stats *chunkStats
+	size  int
+}
+
+func (c *tfLRU) getBatch(keys []string) []*chunkStats {
+	out := make([]*chunkStats, len(keys))
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return out
+	}
+	for i, k := range keys {
+		if k == "" {
+			continue
+		}
+		if el, ok := c.entries[k]; ok {
+			c.lru.MoveToFront(el)
+			out[i] = el.Value.(*tfLRUEntry).stats
+		}
+	}
+	return out
+}
+
+func (c *tfLRU) putBatch(items []tfLRUEntry) {
+	if len(items) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]*list.Element{}
+		c.lru = list.New()
+	}
+	for _, item := range items {
+		if item.key == "" || item.stats == nil {
+			continue
+		}
+		sz := tfEntryOverhead + len(item.key) + item.stats.bytes
+		if sz > tfCacheMaxBytes {
+			continue
+		}
+		if el, ok := c.entries[item.key]; ok {
+			c.lru.MoveToFront(el)
+			continue
+		}
+		entry := &tfLRUEntry{key: item.key, stats: item.stats, size: sz}
+		c.entries[item.key] = c.lru.PushFront(entry)
+		c.size += sz
+		for c.size > tfCacheMaxBytes {
+			back := c.lru.Back()
+			if back == nil {
+				break
+			}
+			ev := back.Value.(*tfLRUEntry)
+			c.lru.Remove(back)
+			delete(c.entries, ev.key)
+			c.size -= ev.size
+		}
+	}
+}
+
+// bm25Stats reports cache and tokenization breakdown for structured logs.
+type bm25Stats struct {
+	Hits       int
+	Misses     int
+	TokenizeMS int
+	DBFallback bool
 }
 
 // literalTokens extracts route/URL-like literals as whole terms: runs of
@@ -156,33 +272,48 @@ func codeTokens(value string) []string {
 }
 
 func newChunkStats(text string) *chunkStats {
-	tokens := codeTokens(text)
-	counts := make(map[string]int, len(tokens))
-	for _, t := range tokens {
+	toks := codeTokens(text)
+	if len(toks) == 0 {
+		return &chunkStats{}
+	}
+	counts := make(map[string]int, len(toks)/2+1)
+	totalBytes := 0
+	for _, t := range toks {
+		if counts[t] == 0 {
+			totalBytes += len(t)
+		}
 		counts[t]++
 	}
-	return &chunkStats{counts: counts, length: len(tokens)}
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var buf strings.Builder
+	buf.Grow(totalBytes)
+	for _, k := range keys {
+		buf.WriteString(k)
+	}
+	packed := buf.String()
+	terms := make([]termTF, len(keys))
+	off := 0
+	for i, k := range keys {
+		end := off + len(k)
+		terms[i] = termTF{term: packed[off:end], tf: uint32(counts[k])}
+		off = end
+	}
+	return &chunkStats{
+		terms:  terms,
+		length: len(toks),
+		bytes:  len(terms)*tfTermEntryBytes + len(packed),
+	}
 }
 
-// chunkStatsFor tokenizes a candidate on the fly, memoized per chunk ID. This
-// is the fallback for chunks without persisted postings; the cache is dropped
-// wholesale past tfCacheLimit rather than evicted (chunk IDs are content-
-// addressed, so stale entries can only waste memory, never lie).
-func (s *Service) chunkStatsFor(c *candidate) *chunkStats {
-	s.tfMu.Lock()
-	if s.tfCache == nil || len(s.tfCache) > tfCacheLimit {
-		s.tfCache = map[string]*chunkStats{}
+func chunkStatsKey(c *candidate) string {
+	if c.chunk.ContentHash != "" {
+		return c.chunk.ContentHash
 	}
-	stats, ok := s.tfCache[c.chunk.ID]
-	s.tfMu.Unlock()
-	if ok {
-		return stats
-	}
-	stats = newChunkStats(c.content)
-	s.tfMu.Lock()
-	s.tfCache[c.chunk.ID] = stats
-	s.tfMu.Unlock()
-	return stats
+	return c.chunk.ID
 }
 
 // indexPostings computes the persisted inverted-index rows for freshly
@@ -198,8 +329,8 @@ func indexPostings(path, content string, chunks []domain.Chunk) ([]domain.Chunk,
 		chunks[i].ContentHash = chunkContentHash(path, text)
 		stats := newChunkStats(text)
 		chunks[i].TokenCount = stats.length
-		for term, tf := range stats.counts {
-			postings = append(postings, domain.ChunkPosting{ChunkID: chunks[i].ID, Term: term, TF: tf})
+		for _, entry := range stats.terms {
+			postings = append(postings, domain.ChunkPosting{ChunkID: chunks[i].ID, Term: entry.term, TF: int(entry.tf)})
 		}
 	}
 	return chunks, postings
@@ -215,96 +346,222 @@ func chunkContentHash(path, text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// bm25Score fills each candidate's lexical score for the query terms; the
-// value-returning core below serves sub-query scoring without clobbering the
-// primary query's per-candidate scores.
-func (s *Service) bm25Score(ctx context.Context, candidates []*candidate, queryTerms []string) {
-	for i, v := range s.bm25Values(ctx, candidates, queryTerms) {
-		candidates[i].lex = v
+// bm25Score fills each candidate's lexical score for the query terms and
+// returns cache/tokenization diagnostics for the server log.
+func (s *Service) bm25Score(ctx context.Context, candidates []*candidate, queryTerms []string) bm25Stats {
+	scores, stats := s.bm25Batch(ctx, candidates, [][]string{queryTerms})
+	if len(scores) > 0 {
+		for i, v := range scores[0] {
+			candidates[i].lex = v
+		}
 	}
+	return stats
 }
 
-// bm25Values computes BM25 scores for the query terms. The corpus is the
-// candidate set itself, so idf adapts to the searched snapshot. Term
-// frequencies come from the persisted inverted index; chunks that predate it
-// (TokenCount == 0) fall back to on-the-fly tokenization.
+// bm25Values computes BM25 scores for one query term slice without clobbering
+// candidate.lex.
 func (s *Service) bm25Values(ctx context.Context, candidates []*candidate, queryTerms []string) []float64 {
-	values := make([]float64, len(candidates))
+	scores, _ := s.bm25Batch(ctx, candidates, [][]string{queryTerms})
+	if len(scores) == 0 {
+		return make([]float64, len(candidates))
+	}
+	return scores[0]
+}
+
+// bm25Batch computes BM25 scores for one or more query term sets in a single
+// pass over the candidate corpus. Per-chunk term frequencies come from the
+// byte-budgeted in-process tfCache (keyed by content_hash/chunk_id and filled
+// via codeTokens on miss), eliminating search-time random I/O against the
+// multi-gigabyte chunk_postings table while remaining mathematically identical
+// to indexPostings. Candidates with empty content and TokenCount > 0 (e.g.
+// synthetic test fixtures) fall back to one batched ChunkPostings read.
+func (s *Service) bm25Batch(ctx context.Context, candidates []*candidate, termSets [][]string) ([][]float64, bm25Stats) {
+	var diag bm25Stats
+	if len(termSets) == 0 {
+		return nil, diag
+	}
+	results := make([][]float64, len(termSets))
+	for i := range termSets {
+		results[i] = make([]float64, len(candidates))
+	}
 	if len(candidates) == 0 {
-		return values
+		return results, diag
 	}
-	if len(queryTerms) == 0 {
-		for i := range values {
-			values[i] = .1
+	dedupSets := make([][]string, len(termSets))
+	allSeen := map[string]bool{}
+	allTerms := []string{}
+	anyNonEmpty := false
+	for si, raw := range termSets {
+		if len(raw) == 0 {
+			for i := range results[si] {
+				results[si][i] = .1
+			}
+			continue
 		}
-		return values
+		anyNonEmpty = true
+		seen := make(map[string]bool, len(raw))
+		list := make([]string, 0, len(raw))
+		for _, t := range raw {
+			if !seen[t] {
+				seen[t] = true
+				list = append(list, t)
+			}
+			if !allSeen[t] {
+				allSeen[t] = true
+				allTerms = append(allTerms, t)
+			}
+		}
+		dedupSets[si] = list
 	}
-	terms := map[string]bool{}
-	termList := []string{}
-	for _, t := range queryTerms {
-		if !terms[t] {
-			terms[t] = true
-			termList = append(termList, t)
+	if !anyNonEmpty {
+		return results, diag
+	}
+
+	keys := make([]string, len(candidates))
+	for i, c := range candidates {
+		if c.content != "" {
+			keys[i] = chunkStatsKey(c)
 		}
 	}
-	indexed := make([]domain.Chunk, 0, len(candidates))
-	for _, c := range candidates {
-		if c.chunk.TokenCount > 0 {
-			indexed = append(indexed, c.chunk)
+	cached := s.tfCache.getBatch(keys)
+
+	type missItem struct {
+		key     string
+		content string
+		stats   *chunkStats
+	}
+	misses := []missItem{}
+	missByKey := map[string]int{}
+	missIdx := make([]int, len(candidates))
+	dbFallbackChunks := []domain.Chunk{}
+	for i, c := range candidates {
+		missIdx[i] = -1
+		if cached[i] != nil {
+			diag.Hits++
+			continue
+		}
+		if c.content == "" && c.chunk.TokenCount > 0 {
+			dbFallbackChunks = append(dbFallbackChunks, c.chunk)
+			continue
+		}
+		diag.Misses++
+		k := keys[i]
+		if k != "" {
+			if idx, ok := missByKey[k]; ok {
+				missIdx[i] = idx
+				continue
+			}
+			idx := len(misses)
+			missByKey[k] = idx
+			missIdx[i] = idx
+			misses = append(misses, missItem{key: k, content: c.content})
+		} else {
+			idx := len(misses)
+			missIdx[i] = idx
+			misses = append(misses, missItem{content: c.content})
 		}
 	}
-	postings := map[string]map[string]int{}
-	usePostings := false
-	if len(indexed) > 0 {
-		if fetched, err := s.store.ChunkPostings(ctx, termList, indexed); err == nil {
-			postings, usePostings = fetched, true
+
+	if len(misses) > 0 {
+		tokStart := time.Now()
+		workers := min(runtime.GOMAXPROCS(0), tfParallelMaxWorks)
+		if len(misses) >= tfParallelMinMiss && workers > 1 {
+			var wg sync.WaitGroup
+			chunkSize := (len(misses) + workers - 1) / workers
+			for w := 0; w < workers; w++ {
+				start := w * chunkSize
+				if start >= len(misses) {
+					break
+				}
+				end := min(start+chunkSize, len(misses))
+				wg.Add(1)
+				go func(start, end int) {
+					defer wg.Done()
+					tfTokSem <- struct{}{}
+					defer func() { <-tfTokSem }()
+					for j := start; j < end; j++ {
+						misses[j].stats = newChunkStats(misses[j].content)
+					}
+				}(start, end)
+			}
+			wg.Wait()
+		} else {
+			for j := range misses {
+				misses[j].stats = newChunkStats(misses[j].content)
+			}
+		}
+		diag.TokenizeMS = int(time.Since(tokStart).Milliseconds())
+		putItems := make([]tfLRUEntry, 0, len(misses))
+		for j := range misses {
+			if misses[j].key != "" {
+				putItems = append(putItems, tfLRUEntry{key: misses[j].key, stats: misses[j].stats})
+			}
+		}
+		s.tfCache.putBatch(putItems)
+		for i := range candidates {
+			if missIdx[i] >= 0 {
+				cached[i] = misses[missIdx[i]].stats
+			}
 		}
 	}
-	type termSource struct {
-		counts map[string]int // nil when served by the inverted index
-		length int
+
+	var postings map[string]map[string]int
+	if len(dbFallbackChunks) > 0 {
+		if fetched, err := s.store.ChunkPostings(ctx, allTerms, dbFallbackChunks); err == nil {
+			postings = fetched
+			diag.DBFallback = true
+		}
 	}
-	sources := make([]termSource, len(candidates))
+
+	lengths := make([]int, len(candidates))
 	totalLength := 0
 	for i, c := range candidates {
-		if usePostings && c.chunk.TokenCount > 0 {
-			sources[i] = termSource{length: c.chunk.TokenCount}
-		} else {
-			st := s.chunkStatsFor(c)
-			sources[i] = termSource{counts: st.counts, length: st.length}
+		if cached[i] != nil {
+			lengths[i] = cached[i].length
+		} else if postings != nil && c.chunk.TokenCount > 0 {
+			lengths[i] = c.chunk.TokenCount
 		}
-		totalLength += sources[i].length
-	}
-	tfOf := func(i int, term string) int {
-		if sources[i].counts != nil {
-			return sources[i].counts[term]
-		}
-		return postings[term][candidates[i].chunk.ID]
+		totalLength += lengths[i]
 	}
 	avgLength := float64(totalLength) / float64(len(candidates))
 	if avgLength == 0 {
 		avgLength = 1
 	}
 	n := float64(len(candidates))
-	for _, term := range termList {
-		df := 0
-		for i := range candidates {
-			if tfOf(i, term) > 0 {
-				df++
-			}
+	tfOf := func(i int, term string) int {
+		if cached[i] != nil {
+			return cached[i].tf(term)
 		}
-		if df == 0 {
+		if postings != nil {
+			return postings[term][candidates[i].chunk.ID]
+		}
+		return 0
+	}
+	for si, termList := range dedupSets {
+		if len(termList) == 0 {
 			continue
 		}
-		idf := math.Log(1 + (n-float64(df)+0.5)/(float64(df)+0.5))
-		for i := range candidates {
-			tf := float64(tfOf(i, term))
-			if tf == 0 {
+		values := results[si]
+		for _, term := range termList {
+			df := 0
+			for i := range candidates {
+				if tfOf(i, term) > 0 {
+					df++
+				}
+			}
+			if df == 0 {
 				continue
 			}
-			norm := tf * (bm25K1 + 1) / (tf + bm25K1*(1-bm25B+bm25B*float64(sources[i].length)/avgLength))
-			values[i] += idf * norm
+			idf := math.Log(1 + (n-float64(df)+0.5)/(float64(df)+0.5))
+			for i := range candidates {
+				tf := float64(tfOf(i, term))
+				if tf == 0 {
+					continue
+				}
+				norm := tf * (bm25K1 + 1) / (tf + bm25K1*(1-bm25B+bm25B*float64(lengths[i])/avgLength))
+				values[i] += idf * norm
+			}
 		}
 	}
-	return values
+	return results, diag
 }

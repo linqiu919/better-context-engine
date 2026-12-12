@@ -205,16 +205,16 @@ func (s *Server) publishManagedProject(w http.ResponseWriter, r *http.Request) {
 	// the snapshot is referenced: recreate a swept snapshot row, and if any
 	// blobs were swept roll the project pointer back to the previous snapshot
 	// before returning 409 so retrieval keeps serving an intact version.
-	if _, err := s.store.SnapshotByID(ctx, snapID); errors.Is(err, store.ErrNotFound) {
+	if exists, err := s.store.SnapshotExists(ctx, snapID); err != nil {
+		rollback()
+		writeError(w, 500, err.Error())
+		return
+	} else if !exists {
 		if _, err := s.indexer.PublishSnapshot(ctx, req.BlobNames); err != nil {
 			rollback()
 			writeError(w, 500, err.Error())
 			return
 		}
-	} else if err != nil {
-		rollback()
-		writeError(w, 500, err.Error())
-		return
 	}
 	if missing, err = s.missingBlobs(ctx, req.BlobNames); err != nil {
 		rollback()

@@ -121,6 +121,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	// restricted API token needs; personal BCE tokens hold every scope.
 	mux.Handle("POST /batch-upload", s.bceRoute(domain.ScopeIngest, s.batchUpload))
 	mux.Handle("POST /blobs/missing", s.bceRoute(domain.ScopeIngest, s.blobsMissing))
+	mux.Handle("POST /checkpoint-blobs", s.bceRoute(domain.ScopeIngest, s.checkpointBlobs))
 	mux.Handle("POST /projects/{id}/publish", s.bceRoute(domain.ScopeIngest, s.publishManagedProject))
 	mux.Handle("POST /agents/codebase-retrieval", s.bceRoute(domain.ScopeSearch, s.bceSearch))
 	mux.Handle("POST /prompt-enhancer", s.bceRoute(domain.ScopeSearch, s.promptEnhance))
