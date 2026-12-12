@@ -102,6 +102,19 @@ func (s *Service) shouldPrefilter(ctx context.Context, names []string) (map[stri
 	return counts, total > prefilterChunkThreshold
 }
 
+// prefilterDiag breaks down one prefilter pass for server log analysis.
+type prefilterDiag struct {
+	ProbeMS     int
+	PathsMS     int
+	SymbolsMS   int
+	CountsMS    int
+	EmbedWaitMS int
+	EmbedMS     int
+	EmbedCached bool
+	VectorMS    int
+	Used        bool
+}
+
 // prefilterBlobNames returns the selected subset (nil to keep the full set),
 // the count of names that actually exist in the store (the caller's
 // ghost-blob accounting can no longer compare against loaded blobs, because
@@ -112,8 +125,10 @@ func (s *Service) shouldPrefilter(ctx context.Context, names []string) (map[stri
 // fetch them here. embedIn is the query embed the caller already started; a
 // nil returned channel means it may have been consumed on an error path and
 // the pipeline must start its own.
-func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []string, counts map[string]int, embedIn <-chan queryEmbedResult) (subset []string, found int, embedCh <-chan queryEmbedResult) {
+func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []string, counts map[string]int, embedIn <-chan queryEmbedResult, deadline time.Time, probeMS int) (subset []string, found int, embedCh <-chan queryEmbedResult, diag prefilterDiag) {
 	started := time.Now()
+	diag.ProbeMS = probeMS
+	diag.Used = true
 	// The whole-workspace reads are independent, so all of them start now and
 	// overlap: run back to back (paths, symbols, embed wait, vector scan,
 	// chunk counts) they summed to ~5s on a 30k-file snapshot — longer than
@@ -121,28 +136,38 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	// goroutine; it settles `found` and whether there is anything to do.
 	embedCh = embedIn
 	symTokens := codeTokens(query)
-	symCh := make(chan map[string][]string, 1)
+	type symRes struct {
+		symbols map[string][]string
+		ms      int
+	}
+	symCh := make(chan symRes, 1)
 	if len(symTokens) > 0 {
 		go func() {
+			t0 := time.Now()
 			symbols, err := s.store.BlobSymbols(ctx, names)
 			if err != nil {
 				symbols = nil
 			}
-			symCh <- symbols
+			symCh <- symRes{symbols: symbols, ms: int(time.Since(t0).Milliseconds())}
 		}()
 	} else {
-		symCh <- nil
+		symCh <- symRes{}
 	}
-	countsCh := make(chan map[string]int, 1)
+	type countsRes struct {
+		counts map[string]int
+		ms     int
+	}
+	countsCh := make(chan countsRes, 1)
 	if counts != nil {
-		countsCh <- counts
+		countsCh <- countsRes{counts: counts}
 	} else {
 		go func() {
+			t0 := time.Now()
 			c, err := s.store.BlobChunkCounts(ctx, names)
 			if err != nil {
 				c = map[string]int{}
 			}
-			countsCh <- c
+			countsCh <- countsRes{counts: c, ms: int(time.Since(t0).Milliseconds())}
 		}()
 	}
 	// Semantic tier: the query vector earns the same bounded wait as in the
@@ -152,15 +177,39 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	queryEmbed := embedCh // the named return is rewritten below; read a copy
 	go func() {
 		var out semanticNomination
-		select {
-		case out.embed = <-queryEmbed:
-			out.received = true
-		case <-time.After(queryEmbedWait):
+		waitStart := time.Now()
+		waitCap := queryEmbedWait
+		if !deadline.IsZero() {
+			if rem := time.Until(deadline) - rerankRoom - finishReserve; rem < waitCap {
+				waitCap = max(0, rem)
+			}
 		}
+		if waitCap > 0 {
+			select {
+			case out.embed = <-queryEmbed:
+				out.received = true
+			case <-time.After(waitCap):
+			}
+		} else {
+			select {
+			case out.embed = <-queryEmbed:
+				out.received = true
+			default:
+			}
+		}
+		out.waitMS = int(time.Since(waitStart).Milliseconds())
 		if out.received && out.embed.ok {
-			vctx, cancel := context.WithTimeout(ctx, prefilterVectorTTL)
+			vTTL := prefilterVectorTTL
+			if !deadline.IsZero() {
+				if rem := time.Until(deadline) - rerankRoom - finishReserve; rem < vTTL {
+					vTTL = max(500*time.Millisecond, rem)
+				}
+			}
+			vStart := time.Now()
+			vctx, cancel := context.WithTimeout(ctx, vTTL)
 			top, err := s.store.TopVectorBlobs(vctx, names, out.embed.cfg.Model, out.embed.vec, prefilterVectorFiles)
 			cancel()
+			out.vectorMS = int(time.Since(vStart).Milliseconds())
 			if err == nil {
 				out.top = top
 			} else {
@@ -170,17 +219,20 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 				// (parallel hash join exhausting the container's 64MB /dev/shm)
 				// while every prefiltered search silently ran without semantics.
 				slog.Warn("search prefilter: vector signal failed", "err", err,
-					"files", len(names), "elapsed_ms", time.Since(started).Milliseconds())
+					"files", len(names), "ttl_ms", vTTL.Milliseconds(), "vector_ms", out.vectorMS,
+					"elapsed_ms", time.Since(started).Milliseconds())
 			}
 		}
 		semCh <- out
 	}()
 
+	pathsStart := time.Now()
 	paths, err := s.store.BlobPaths(ctx, names)
+	diag.PathsMS = int(time.Since(pathsStart).Milliseconds())
 	if err != nil {
 		// The pipeline starts its own embed when handed no channel; the one
 		// started above is simply wasted on this (rare) path.
-		return nil, 0, nil
+		return nil, 0, nil, diag
 	}
 	found = len(paths)
 
@@ -194,6 +246,9 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	pathScored := make([]fileScore, 0, 256)
 	manifestTier := []string{}
 	for n, p := range paths {
+		if toolPathExcluded(p) {
+			continue
+		}
 		lp := strings.ToLower(logicalPath(p))
 		hits := 0
 		for _, t := range ptoks {
@@ -214,7 +269,9 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	// This is what keeps "where is renderAnnouncement handled" selecting the
 	// right file even when neither its path nor its head chunks match.
 	symbolTier := []string{}
-	if symbols := <-symCh; symbols != nil {
+	symOut := <-symCh
+	diag.SymbolsMS = symOut.ms
+	if symbols := symOut.symbols; symbols != nil {
 		symScored := make([]fileScore, 0, 256)
 		for n, syms := range symbols {
 			hits := 0
@@ -237,8 +294,12 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	// its value; on timeout the original channel passes through and the
 	// pipeline's own wait picks up whatever arrives later.
 	sem := <-semCh
+	diag.EmbedWaitMS = sem.waitMS
+	diag.VectorMS = sem.vectorMS
 	received, pre := sem.received, sem.embed
 	if received {
+		diag.EmbedMS = pre.durMS
+		diag.EmbedCached = pre.cached
 		re := make(chan queryEmbedResult, 1)
 		re <- pre
 		embedCh = re
@@ -258,14 +319,18 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	if len(vectorTier) == 0 && len(symbolTier) == 0 && len(pathTier) == 0 {
 		slog.Info("search prefilter declined: no grounded signal",
 			"files", len(names), "embed_received", received, "embed_ok", received && pre.ok,
+			"embed_cached", diag.EmbedCached, "probe_ms", diag.ProbeMS, "paths_ms", diag.PathsMS,
+			"symbols_ms", diag.SymbolsMS, "embed_wait_ms", diag.EmbedWaitMS, "vector_ms", diag.VectorMS,
 			"duration_ms", time.Since(started).Milliseconds())
-		return nil, found, embedCh
+		return nil, found, embedCh, diag
 	}
 
 	// Round-robin drain against the chunk budget. The tiers are
 	// relevance-ordered, so interleaving keeps each signal's best files even
 	// when chunk-heavy documentation would exhaust the budget in one tier.
-	counts = <-countsCh
+	cOut := <-countsCh
+	counts = cOut.counts
+	diag.CountsMS = cOut.ms
 	keep := map[string]bool{}
 	kept, chunks := 0, 0
 	tiers := [][]string{vectorTier, symbolTier, pathTier, manifestTier}
@@ -277,6 +342,9 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 				n := tiers[t][idx[t]]
 				idx[t]++
 				if keep[n] {
+					continue
+				}
+				if p, ok := paths[n]; ok && toolPathExcluded(p) {
 					continue
 				}
 				c := counts[n]
@@ -299,8 +367,10 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	}
 	if kept == 0 {
 		slog.Info("search prefilter declined: nothing fit the chunk budget",
-			"files", len(names), "duration_ms", time.Since(started).Milliseconds())
-		return nil, found, embedCh
+			"files", len(names), "probe_ms", diag.ProbeMS, "paths_ms", diag.PathsMS,
+			"symbols_ms", diag.SymbolsMS, "counts_ms", diag.CountsMS, "vector_ms", diag.VectorMS,
+			"duration_ms", time.Since(started).Milliseconds())
+		return nil, found, embedCh, diag
 	}
 	subset = make([]string, 0, kept)
 	for _, n := range names {
@@ -311,8 +381,10 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	slog.Info("search prefilter",
 		"files", len(names), "found", found, "kept", kept, "chunks", chunks,
 		"vector", len(vectorTier), "symbol", len(symbolTier), "path", len(pathTier), "manifest", len(manifestTier),
+		"probe_ms", diag.ProbeMS, "paths_ms", diag.PathsMS, "symbols_ms", diag.SymbolsMS, "counts_ms", diag.CountsMS,
+		"embed_wait_ms", diag.EmbedWaitMS, "embed_ms", diag.EmbedMS, "embed_cached", diag.EmbedCached, "vector_ms", diag.VectorMS,
 		"duration_ms", time.Since(started).Milliseconds())
-	return subset, found, embedCh
+	return subset, found, embedCh, diag
 }
 
 // semanticNomination is the semantic tier's result: the query embedding (if
@@ -321,6 +393,8 @@ type semanticNomination struct {
 	embed    queryEmbedResult
 	received bool
 	top      []string
+	waitMS   int
+	vectorMS int
 }
 
 type fileScore struct {

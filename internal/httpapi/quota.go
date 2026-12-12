@@ -51,9 +51,7 @@ func (s *Server) reserveQuota(w http.ResponseWriter, r *http.Request, kind strin
 	case "upload":
 		rpm, daily = q.RPMUpload, q.DailyUpload
 	}
-	if !s.allowRPM(r.Context(), user.ID, kind, rpm) {
-		setRetryAfter(w, s.rpmRetryAfter(time.Now()))
-		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("rate limit exceeded: at most %d %s requests per minute, please retry later", rpm, kind))
+	if !s.enforceRPM(w, r, kind, rpm, kind) {
 		return noop, false
 	}
 	allowed, _, err := s.store.TryConsumeQuota(r.Context(), user.ID, kind, 1, int64(daily))
@@ -106,6 +104,21 @@ func (s *Server) reserveQuota(w http.ResponseWriter, r *http.Request, kind strin
 		}, true
 	}
 	return refundCount, true
+}
+
+// enforceRPM checks the caller's per-minute window (admin exempt) and writes
+// a 429 response with Retry-After when exceeded.
+func (s *Server) enforceRPM(w http.ResponseWriter, r *http.Request, kind string, limit int, label string) bool {
+	user := currentUser(r)
+	if user.ID == "" || user.Role == domain.RoleAdmin {
+		return true
+	}
+	if !s.allowRPM(r.Context(), user.ID, kind, limit) {
+		setRetryAfter(w, s.rpmRetryAfter(time.Now()))
+		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("rate limit exceeded: at most %d %s requests per minute, please retry later", limit, label))
+		return false
+	}
+	return true
 }
 
 // allowRPM consumes one slot of the caller's fixed 60-second window, in

@@ -725,16 +725,16 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 		}
 	}
 	// Guard against a concurrent project deletion sweeping overlapping blobs.
-	if _, err := s.store.SnapshotByID(ctx, snapID); errors.Is(err, store.ErrNotFound) {
+	if exists, err := s.store.SnapshotExists(ctx, snapID); err != nil {
+		rollback()
+		fail(err)
+		return
+	} else if !exists {
 		if _, err := s.indexer.PublishSnapshot(ctx, names); err != nil {
 			rollback()
 			fail(err)
 			return
 		}
-	} else if err != nil {
-		rollback()
-		fail(err)
-		return
 	}
 	if stillMissing, err := s.missingBlobs(ctx, names); err != nil || len(stillMissing) > 0 {
 		rollback()

@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -236,6 +237,88 @@ func embedQuery(ctx context.Context, cfg EmbeddingConfig, query string) ([]float
 		return nil, err
 	}
 	return vectors[0], nil
+}
+
+const (
+	queryEmbedCacheMax = 2048
+	queryEmbedCacheTTL = 6 * time.Hour
+)
+
+type queryEmbedCacheEntry struct {
+	key string
+	vec []float32
+	exp time.Time
+}
+
+// queryEmbedLRU caches normalized query vectors across snapshots so repeated
+// questions (or follow-up searches after a file edit mints a new checkpoint)
+// skip the external embedding round trip and unblock TopVectorBlobs immediately.
+type queryEmbedLRU struct {
+	mu      sync.Mutex
+	entries map[string]*list.Element
+	lru     *list.List
+}
+
+func queryEmbedCacheKey(cfg EmbeddingConfig, query string) string {
+	return fmt.Sprintf("%s|%s|%s|%d|%s", cfg.Provider, cfg.URL, cfg.Model, cfg.requestDimensions(), query)
+}
+
+func (c *queryEmbedLRU) get(key string) ([]float32, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		return nil, false
+	}
+	el, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	e := el.Value.(*queryEmbedCacheEntry)
+	if time.Now().After(e.exp) {
+		c.lru.Remove(el)
+		delete(c.entries, key)
+		return nil, false
+	}
+	c.lru.MoveToFront(el)
+	return e.vec, true
+}
+
+func (c *queryEmbedLRU) put(key string, vec []float32) {
+	if key == "" || len(vec) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]*list.Element{}
+		c.lru = list.New()
+	}
+	exp := time.Now().Add(queryEmbedCacheTTL)
+	if el, ok := c.entries[key]; ok {
+		e := el.Value.(*queryEmbedCacheEntry)
+		e.vec = vec
+		e.exp = exp
+		c.lru.MoveToFront(el)
+		return
+	}
+	el := c.lru.PushFront(&queryEmbedCacheEntry{key: key, vec: vec, exp: exp})
+	c.entries[key] = el
+	for len(c.entries) > queryEmbedCacheMax {
+		back := c.lru.Back()
+		if back == nil {
+			break
+		}
+		ev := back.Value.(*queryEmbedCacheEntry)
+		c.lru.Remove(back)
+		delete(c.entries, ev.key)
+	}
+}
+
+func (c *queryEmbedLRU) flush() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = nil
+	c.lru = nil
 }
 
 func embedBatch(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, error) {

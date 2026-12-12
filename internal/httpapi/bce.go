@@ -324,18 +324,111 @@ func (s *Server) blobsMissing(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"missing": missing})
 }
 
+type blobsDelta struct {
+	CheckpointID any      `json:"checkpoint_id"`
+	Added        []string `json:"added_blobs"`
+	Deleted      []string `json:"deleted_blobs"`
+}
+
+// advanceCheckpoint verifies ownership of any claimed base checkpoint, applies
+// the blob delta to obtain the resulting snapshot, and updates the caller's
+// latest checkpoint and archived BCE project. On failure it writes the HTTP
+// error response and returns ok=false.
+func (s *Server) advanceCheckpoint(w http.ResponseWriter, r *http.Request, baseCheckpoint string, blobs blobsDelta, ws indexer.WorkspaceMeta) (checkpointID string, blobNames []string, resolveMS, archiveMS int64, ok bool) {
+	ctx := r.Context()
+	userID := currentUser(r).ID
+	if baseCheckpoint != "" {
+		owned, err := s.store.UserOwnsSnapshot(ctx, userID, baseCheckpoint)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return "", nil, 0, 0, false
+		}
+		if !owned {
+			writeErrorCode(w, http.StatusGone, errCheckpointUnknown, "unknown checkpoint")
+			return "", nil, 0, 0, false
+		}
+	}
+	resolveStart := time.Now()
+	checkpointID, blobNames, err := s.indexer.ResolveCheckpoint(ctx, baseCheckpoint, blobs.Added, blobs.Deleted)
+	resolveMS = time.Since(resolveStart).Milliseconds()
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErrorCode(w, http.StatusGone, errCheckpointUnknown, "unknown checkpoint")
+			return "", nil, 0, 0, false
+		}
+		writeError(w, 500, err.Error())
+		return "", nil, 0, 0, false
+	}
+	// The caller's latest workspace state is remembered so the prompt
+	// enhancer can pull context from *their* checkpoint, and the
+	// checkpoint archived as a named project for the console. Managed
+	// projects touch neither: their pointer only moves on publish.
+	archiveStart := time.Now()
+	_ = s.store.SetUserCheckpoint(ctx, userID, checkpointID)
+	s.indexer.ArchiveBCEProject(ctx, userID, checkpointID, ws, len(blobs.Added), len(blobs.Deleted))
+	archiveMS = time.Since(archiveStart).Milliseconds()
+	return checkpointID, blobNames, resolveMS, archiveMS, true
+}
+
+func parseCheckpointID(raw any) (string, bool) {
+	if raw == nil {
+		return "", true
+	}
+	s, ok := raw.(string)
+	return s, ok
+}
+
+// checkpointBlobs advances a client workspace's checkpoint snapshot after
+// incremental background batch-upload calls without running retrieval or
+// deducting daily retrieval quota.
+func (s *Server) checkpointBlobs(w http.ResponseWriter, r *http.Request) {
+	if restrictedGrant(r) != nil {
+		writeErrorCode(w, http.StatusForbidden, errTokenScope, "restricted API tokens cannot update client checkpoints")
+		return
+	}
+	var req struct {
+		Blobs       blobsDelta `json:"blobs"`
+		ProjectName string     `json:"project_name"`
+		Git         *gitMeta   `json:"git"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	checkpointID, ok := parseCheckpointID(req.Blobs.CheckpointID)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "checkpoint_id must be a string")
+		return
+	}
+	if len(req.Blobs.Added)+len(req.Blobs.Deleted) > maxMissingProbe {
+		writeError(w, http.StatusRequestEntityTooLarge, "too many blob changes in one checkpoint request")
+		return
+	}
+	if checkpointID == "" && len(req.Blobs.Added) == 0 && len(req.Blobs.Deleted) == 0 {
+		writeError(w, http.StatusBadRequest, "checkpoint_id or blob changes required")
+		return
+	}
+	if !s.enforceRPM(w, r, "checkpoint", s.quotaSettings(r.Context()).RPMUpload, "checkpoint") {
+		return
+	}
+	newCheckpointID, blobNames, resolveMS, archiveMS, ok := s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(req.ProjectName, req.Git))
+	if !ok {
+		return
+	}
+	slog.Info("ace checkpoint",
+		"user", currentUser(r).Username, "project", req.ProjectName,
+		"added", len(req.Blobs.Added), "deleted", len(req.Blobs.Deleted), "files", len(blobNames),
+		"resolve_ms", resolveMS, "archive_ms", archiveMS)
+	writeJSON(w, http.StatusOK, map[string]any{"checkpoint_id": newCheckpointID})
+}
+
 func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		InformationRequest string `json:"information_request"`
-		Blobs              struct {
-			CheckpointID any      `json:"checkpoint_id"`
-			Added        []string `json:"added_blobs"`
-			Deleted      []string `json:"deleted_blobs"`
-		} `json:"blobs"`
-		Dialog    []any `json:"dialog"`
-		MaxOutput int   `json:"max_output_length"`
-		Disable   bool  `json:"disable_codebase_retrieval"`
-		Commit    bool  `json:"enable_commit_retrieval"`
+		InformationRequest string     `json:"information_request"`
+		Blobs              blobsDelta `json:"blobs"`
+		Dialog             []any      `json:"dialog"`
+		MaxOutput          int        `json:"max_output_length"`
+		Disable            bool       `json:"disable_codebase_retrieval"`
+		Commit             bool       `json:"enable_commit_retrieval"`
 		// ProjectName is a bce-tool-rs extension: the client's project folder
 		// name, sent with every retrieval so the archived BCE project carries
 		// (and follows renames of) the real workspace name. Git (branch +
@@ -351,7 +444,11 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	checkpointID, _ := req.Blobs.CheckpointID.(string)
+	checkpointID, ok := parseCheckpointID(req.Blobs.CheckpointID)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "checkpoint_id must be a string")
+		return
+	}
 	projectID, ok := managedProjectParam(w, r, req.ProjectID, req.RepositoryID,
 		checkpointID != "" || len(req.Blobs.Added) > 0 || len(req.Blobs.Deleted) > 0 || req.ProjectName != "" || req.Git != nil)
 	if !ok {
@@ -372,6 +469,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var blobs []string
+	var resolveMS, archiveMS int64
 	if projectID != "" {
 		project, snapshot, ok := s.managedSnapshot(w, r, projectID)
 		if !ok {
@@ -380,39 +478,14 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		checkpointID, blobs = snapshot.ID, snapshot.BlobNames
 		ident = map[string]any{"project_id": project.ID, "snapshot_id": snapshot.ID, "commit": project.Commit}
-	} else if checkpointID != "" {
-		owned, err := s.store.UserOwnsSnapshot(r.Context(), currentUser(r).ID, checkpointID)
-		if err != nil {
+	} else {
+		var ok bool
+		checkpointID, blobs, resolveMS, archiveMS, ok = s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(req.ProjectName, req.Git))
+		if !ok {
 			refund()
-			writeError(w, 500, err.Error())
-			return
-		}
-		if !owned {
-			refund()
-			writeErrorCode(w, http.StatusGone, errCheckpointUnknown, "unknown checkpoint")
-			return
-		}
-	}
-	if projectID == "" {
-		var err error
-		checkpointID, blobs, err = s.indexer.ResolveCheckpoint(r.Context(), checkpointID, req.Blobs.Added, req.Blobs.Deleted)
-		if err != nil {
-			refund()
-			if errors.Is(err, store.ErrNotFound) {
-				writeErrorCode(w, http.StatusGone, errCheckpointUnknown, "unknown checkpoint")
-				return
-			}
-			writeError(w, 500, err.Error())
 			return
 		}
 		ident["checkpoint_id"] = checkpointID
-		// The caller's latest workspace state is remembered so the prompt
-		// enhancer can pull context from *their* checkpoint, and the
-		// checkpoint archived as a named project for the console. Managed
-		// projects touch neither: their pointer only moves on publish.
-		userID := currentUser(r).ID
-		_ = s.store.SetUserCheckpoint(r.Context(), userID, checkpointID)
-		s.indexer.ArchiveBCEProject(r.Context(), userID, checkpointID, workspaceMeta(req.ProjectName, req.Git), len(req.Blobs.Added), len(req.Blobs.Deleted))
 	}
 	// Same workspace content + same question + same output cap + same model
 	// settings = same answer: any file or model change misses naturally.
@@ -459,13 +532,20 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	result := sfRes.Val.(indexer.SearchResponse)
 	slog.Info("ace search",
 		"user", currentUser(r).Username, "project", req.ProjectName, "managed", projectID, "files", len(blobs),
-		"duration_ms", int(result.DurationMS), "prefilter_ms", int(result.PrefilterMS), "degraded", result.Degraded, "missing", result.MissingBlobs,
-		"merged", merged,
-		"embed_wait_ms", result.Stages.EmbedWaitMS, "expand_ready", result.Stages.ExpandReady,
+		"resolve_ms", resolveMS, "archive_ms", archiveMS,
+		"duration_ms", int(result.DurationMS), "prefilter_ms", int(result.PrefilterMS),
+		"pf_probe_ms", result.Stages.PrefilterProbeMS, "pf_paths_ms", result.Stages.PrefilterPathsMS,
+		"pf_symbols_ms", result.Stages.PrefilterSymbolsMS, "pf_vector_ms", result.Stages.PrefilterVectorMS,
+		"degraded", result.Degraded, "missing", result.MissingBlobs, "merged", merged,
+		"embed_wait_ms", result.Stages.EmbedWaitMS, "embed_ms", result.Stages.EmbedMS, "embed_cached", result.Stages.EmbedCached,
+		"expand_ready", result.Stages.ExpandReady,
 		"rerank_ms", result.Stages.RerankMS, "rerank_budget_ms", result.Stages.RerankBudgetMS, "reranked", result.Stages.Reranked,
-		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS, "load_ms", result.Stages.LoadMS,
-		"bm25_ms", result.Stages.BM25MS, "vector_ms", result.Stages.VectorMS, "inline_ms", int(result.InlineEmbedMS),
-		"fuse_ms", result.Stages.FuseMS, "tail_ms", result.Stages.TailMS)
+		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS, "broad_subs", result.Stages.BroadSubs, "broad_bm25_ms", result.Stages.BroadBM25MS,
+		"load_ms", result.Stages.LoadMS,
+		"bm25_ms", result.Stages.BM25MS, "bm25_hits", result.Stages.BM25Hits, "bm25_misses", result.Stages.BM25Misses, "bm25_tok_ms", result.Stages.BM25TokMS, "bm25_db_fallback", result.Stages.BM25DBFallback,
+		"vector_ms", result.Stages.VectorMS, "inline_ms", int(result.InlineEmbedMS),
+		"fuse_ms", result.Stages.FuseMS, "relate_ms", result.Stages.RelateMS, "tail_ms", result.Stages.TailMS,
+		"budget_left_ms", result.Stages.BudgetLeftMS)
 	s.recordBCEUsage(r, "retrieval", int64(result.TokenEstimate))
 	writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": result.FormattedRetrieval, "retrieval_status": newRetrievalStatus(result)}))
 }

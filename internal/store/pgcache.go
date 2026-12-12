@@ -31,6 +31,10 @@ type blobCache struct {
 	light     map[string]*list.Element
 	lightLRU  *list.List
 	lightSize int
+	snaps     map[string]*list.Element
+	snapLRU   *list.List
+	snapSize  int
+	snapGen   uint64
 }
 
 type cacheSnap struct {
@@ -56,13 +60,20 @@ type lightEntry struct {
 	size       int
 }
 
+type snapEntry struct {
+	snap domain.Snapshot
+	size int
+}
+
 const (
 	blobCacheShards        = 64
 	blobCacheMaxBytes      = 256 << 20
 	blobCacheMaxLightBytes = 64 << 20
+	snapshotCacheMaxBytes  = 32 << 20
 	chunkOverheadBytes     = 192
 	blobOverheadBytes      = 128
 	lightOverheadBytes     = 128
+	snapOverheadBytes      = 128
 )
 
 func newBlobCache() *blobCache {
@@ -71,6 +82,8 @@ func newBlobCache() *blobCache {
 		lru:      list.New(),
 		light:    map[string]*list.Element{},
 		lightLRU: list.New(),
+		snaps:    map[string]*list.Element{},
+		snapLRU:  list.New(),
 	}
 }
 
@@ -275,16 +288,98 @@ func (c *blobCache) invalidateChunkIDs(ids []string) {
 	c.invalidate(names...)
 }
 
+func (c *blobCache) snapshotGen() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.snapGen
+}
+
+func (c *blobCache) snapshot(id string) (domain.Snapshot, bool, uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	gen := c.snapGen
+	el, ok := c.snaps[id]
+	if !ok {
+		return domain.Snapshot{}, false, gen
+	}
+	c.snapLRU.MoveToFront(el)
+	s := el.Value.(*snapEntry).snap
+	s.BlobNames = slices.Clone(s.BlobNames)
+	return s, true, gen
+}
+
+func (c *blobCache) putSnapshot(gen uint64, s domain.Snapshot) {
+	if s.ID == "" {
+		return
+	}
+	size := snapOverheadBytes + len(s.ID) + len(s.RepositoryID) + len(s.ParentID) + len(s.BlobNames)*16
+	for _, n := range s.BlobNames {
+		size += len(n)
+	}
+	if size > snapshotCacheMaxBytes {
+		return
+	}
+	copied := s
+	copied.BlobNames = slices.Clone(s.BlobNames)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if gen != c.snapGen {
+		return
+	}
+	if el, ok := c.snaps[s.ID]; ok {
+		e := el.Value.(*snapEntry)
+		c.snapSize += size - e.size
+		e.snap = copied
+		e.size = size
+		c.snapLRU.MoveToFront(el)
+	} else {
+		e := &snapEntry{snap: copied, size: size}
+		c.snaps[s.ID] = c.snapLRU.PushFront(e)
+		c.snapSize += size
+	}
+	for c.snapSize > snapshotCacheMaxBytes {
+		el := c.snapLRU.Back()
+		if el == nil {
+			break
+		}
+		e := el.Value.(*snapEntry)
+		c.snapLRU.Remove(el)
+		delete(c.snaps, e.snap.ID)
+		c.snapSize -= e.size
+	}
+}
+
+func (c *blobCache) invalidateSnapshots(ids ...string) {
+	if len(ids) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.snapGen++
+	for _, id := range ids {
+		if el, ok := c.snaps[id]; ok {
+			e := el.Value.(*snapEntry)
+			c.snapLRU.Remove(el)
+			delete(c.snaps, id)
+			c.snapSize -= e.size
+		}
+	}
+}
+
 func (c *blobCache) flush() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.flushGen++
+	c.snapGen++
 	c.heavy = map[string]*list.Element{}
 	c.lru.Init()
 	c.heavySize = 0
 	c.light = map[string]*list.Element{}
 	c.lightLRU.Init()
 	c.lightSize = 0
+	c.snaps = map[string]*list.Element{}
+	c.snapLRU.Init()
+	c.snapSize = 0
 }
 
 func (c *blobCache) heavyEntryLocked(name string) *heavyEntry {

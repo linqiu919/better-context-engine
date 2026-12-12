@@ -349,10 +349,13 @@ func (p *Postgres) migrate(ctx context.Context) error {
 // backgroundIndexes are built after startup with CREATE INDEX CONCURRENTLY so
 // a large existing table never blocks writes (or the boot) while it builds:
 // snapshot_blobs(blob_name) serves the purge/orphan-GC "still referenced?"
-// probes, metrics(recorded_at) the 30-day telemetry TTL sweep.
+// probes, metrics(recorded_at) the 30-day telemetry TTL sweep, and
+// chunks_head_blob_idx covers TopVectorBlobs (seq < 4) as an index-only scan
+// without heap-fetching the full chunks table.
 var backgroundIndexes = []struct{ name, ddl string }{
 	{"snapshot_blobs_blob_idx", `CREATE INDEX CONCURRENTLY IF NOT EXISTS snapshot_blobs_blob_idx ON snapshot_blobs(blob_name)`},
 	{"metrics_recorded_at_idx", `CREATE INDEX CONCURRENTLY IF NOT EXISTS metrics_recorded_at_idx ON metrics(recorded_at)`},
+	{"chunks_head_blob_idx", `CREATE INDEX CONCURRENTLY IF NOT EXISTS chunks_head_blob_idx ON chunks(blob_name, seq) INCLUDE (content_hash, id) WHERE seq < 4`},
 }
 
 func (p *Postgres) ensureBackgroundIndexes() {
@@ -1511,7 +1514,17 @@ func (p *Postgres) DeleteEvalCase(ctx context.Context, id string) error {
 func (p *Postgres) EvalCaseByID(ctx context.Context, id string) (domain.EvalCase, error) {
 	return scanEvalCase(p.db.QueryRowContext(ctx, `SELECT id,repository_id,query,expected_paths,expected_keywords,created_at FROM eval_cases WHERE id=$1`, id))
 }
+func strictlySortedStrings(names []string) bool {
+	for i := 1; i < len(names); i++ {
+		if names[i] <= names[i-1] {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Postgres) CreateSnapshot(ctx context.Context, s domain.Snapshot) error {
+	gen := p.cache.snapshotGen()
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -1532,9 +1545,19 @@ func (p *Postgres) CreateSnapshot(ctx context.Context, s domain.Snapshot) error 
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if strictlySortedStrings(s.BlobNames) {
+		p.cache.putSnapshot(gen, s)
+	}
+	return nil
 }
 func (p *Postgres) SnapshotByID(ctx context.Context, id string) (domain.Snapshot, error) {
+	cached, ok, gen := p.cache.snapshot(id)
+	if ok {
+		return cached, nil
+	}
 	var s domain.Snapshot
 	var repoID, parentID sql.NullString
 	err := p.db.QueryRowContext(ctx, `SELECT id,repository_id,parent_id,created_at FROM snapshots WHERE id=$1`, id).Scan(&s.ID, &repoID, &parentID, &s.CreatedAt)
@@ -1554,7 +1577,18 @@ func (p *Postgres) SnapshotByID(ctx context.Context, id string) (domain.Snapshot
 		}
 		s.BlobNames = append(s.BlobNames, name)
 	}
-	return s, rows.Err()
+	if err := rows.Err(); err != nil {
+		return s, err
+	}
+	p.cache.putSnapshot(gen, s)
+	return s, nil
+}
+func (p *Postgres) SnapshotExists(ctx context.Context, id string) (bool, error) {
+	var exists bool
+	if err := p.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM snapshots WHERE id=$1)`, id).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
 }
 func (p *Postgres) SetUserCheckpoint(ctx context.Context, userID, snapshotID string) error {
 	_, err := p.db.ExecContext(ctx, `INSERT INTO user_checkpoints(user_id,snapshot_id,updated_at) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET snapshot_id=EXCLUDED.snapshot_id, updated_at=EXCLUDED.updated_at`, userID, snapshotID, time.Now())
@@ -1776,7 +1810,9 @@ WHERE coalesce(s.repository_id,'')=''
 		AND coalesce(s.repository_id,'')=''
 		AND NOT EXISTS (SELECT 1 FROM user_ace_projects up WHERE up.snapshot_id=s.id)
 		AND NOT EXISTS (SELECT 1 FROM managed_projects mp WHERE mp.snapshot_id=s.id)
-		AND NOT EXISTS (SELECT 1 FROM user_checkpoints uc WHERE uc.snapshot_id=s.id)`, nil, nil); err != nil {
+		AND NOT EXISTS (SELECT 1 FROM user_checkpoints uc WHERE uc.snapshot_id=s.id)`, nil, func(batch []string) {
+		p.cache.invalidateSnapshots(batch...)
+	}); err != nil {
 		return err
 	}
 	if len(candidates) == 0 {
@@ -1816,17 +1852,34 @@ func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (Orp
 	var out OrphanCounts
 	cutoff := time.Now().Add(-grace)
 	for {
-		res, err := p.bgDB.ExecContext(ctx, `DELETE FROM snapshots WHERE id IN (
+		rows, err := p.bgDB.QueryContext(ctx, `DELETE FROM snapshots WHERE id IN (
 			SELECT s.id FROM snapshots s
 			WHERE coalesce(s.repository_id,'')='' AND s.created_at < $1
 			  AND NOT EXISTS (SELECT 1 FROM user_ace_projects p WHERE p.snapshot_id=s.id)
 			  AND NOT EXISTS (SELECT 1 FROM managed_projects mp WHERE mp.snapshot_id=s.id)
 			  AND NOT EXISTS (SELECT 1 FROM user_checkpoints u WHERE u.snapshot_id=s.id)
-			LIMIT $2)`, cutoff, orphanSnapshotBatch)
+			LIMIT $2) RETURNING id`, cutoff, orphanSnapshotBatch)
 		if err != nil {
 			return out, err
 		}
-		n, _ := res.RowsAffected()
+		deleted := make([]string, 0, orphanSnapshotBatch)
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return out, err
+			}
+			deleted = append(deleted, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return out, err
+		}
+		rows.Close()
+		if len(deleted) > 0 {
+			p.cache.invalidateSnapshots(deleted...)
+		}
+		n := int64(len(deleted))
 		out.Snapshots += n
 		if n < orphanSnapshotBatch {
 			break

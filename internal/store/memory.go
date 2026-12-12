@@ -637,6 +637,12 @@ func (m *Memory) SnapshotByID(_ context.Context, id string) (domain.Snapshot, er
 	s.BlobNames = append([]string(nil), s.BlobNames...)
 	return s, nil
 }
+func (m *Memory) SnapshotExists(_ context.Context, id string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	_, ok := m.snapshots[id]
+	return ok, nil
+}
 
 func (m *Memory) SetUserCheckpoint(_ context.Context, userID, snapshotID string) error {
 	m.mu.Lock()

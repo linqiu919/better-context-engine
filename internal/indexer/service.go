@@ -78,18 +78,32 @@ type SearchResponse struct {
 // silent by design (no cooldown, no warning), so without these a search that
 // lost its rerank round looks identical to a slow one.
 type SearchStages struct {
-	EmbedWaitMS    int  // blocked on the query vector
-	ExpandReady    bool // expansion was in hand for the first rerank
-	RerankBudgetMS int  // budget the first rerank round was given
-	RerankMS       int  // first rerank round, including a skip (≈0) or a truncation (≈budget)
-	Reranked       bool // the first round produced scores
-	Broad          bool
-	BroadMS        int // whole broad stage: decompose wait plus the second rerank
-	LoadMS         int // blob loading plus candidate collection (chunk reads, line splitting)
-	BM25MS         int // BM25 postings read and scoring (runs alongside the embed wait and vector scoring)
-	VectorMS       int // VectorScores database read, excluding inline embedding
-	FuseMS         int // first-pass expansion-term fusion (a second postings read)
-	TailMS         int // curation, relation expansion, budget selection and formatting
+	EmbedWaitMS        int  // blocked on the query vector
+	EmbedMS            int  // query embedding API wall clock (0 on cache hit)
+	EmbedCached        bool // query embedding served from in-process cache
+	ExpandReady        bool // expansion was in hand for the first rerank
+	RerankBudgetMS     int  // budget the first rerank round was given
+	RerankMS           int  // first rerank round, including a skip (≈0) or a truncation (≈budget)
+	Reranked           bool // the first round produced scores
+	Broad              bool
+	BroadMS            int  // whole broad stage: decompose wait plus the second rerank
+	BroadSubs          int  // number of sub-queries fused in broad mode
+	BroadBM25MS        int  // batched BM25 scoring across all broad sub-queries
+	LoadMS             int  // blob loading plus candidate collection (chunk reads, line splitting)
+	BM25MS             int  // BM25 scoring wall clock (runs alongside the embed wait and vector scoring)
+	BM25Hits           int  // candidates served from in-process tfCache
+	BM25Misses         int  // candidates tokenized on tfCache miss
+	BM25TokMS          int  // time spent tokenizing tfCache misses
+	BM25DBFallback     bool // true if empty-content candidates fell back to ChunkPostings
+	VectorMS           int  // VectorScores database read, excluding inline embedding
+	FuseMS             int  // first-pass expansion-term fusion
+	RelateMS           int  // one-hop structural relation expansion (expandRelations)
+	TailMS             int  // curation, relation expansion, budget selection and formatting
+	PrefilterProbeMS   int  // shouldPrefilter chunk-count probe
+	PrefilterPathsMS   int  // prefilter BlobPaths read
+	PrefilterSymbolsMS int  // prefilter BlobSymbols read
+	PrefilterVectorMS  int  // prefilter TopVectorBlobs read
+	BudgetLeftMS       int  // remaining unified 5s search budget at completion (negative = overrun)
 }
 
 // ModelDefaults carries environment-level model configuration; admin settings
@@ -121,8 +135,8 @@ type Service struct {
 	embedDownUntil  time.Time
 	rerankDownUntil time.Time
 
-	tfMu    sync.Mutex
-	tfCache map[string]*chunkStats
+	tfCache         tfLRU
+	queryEmbedCache queryEmbedLRU
 
 	purgeMu sync.Mutex
 
@@ -142,7 +156,7 @@ const settingsCacheTTL = 5 * time.Second
 
 func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, tfCache: map[string]*chunkStats{}, stopCtx: stopCtx, stopCancel: stopCancel}
+	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, stopCtx: stopCtx, stopCancel: stopCancel}
 }
 
 // Close stops the orphan GC loop and waits for an in-flight sweep until ctx
@@ -183,13 +197,14 @@ func (s *Service) cachedSettings(ctx context.Context) map[string]string {
 	return values
 }
 
-// InvalidateSettingsCache drops the cached model settings immediately after an
-// admin updates system_settings.
+// InvalidateSettingsCache drops the cached model settings (and cached query
+// embeddings) immediately after an admin updates system_settings.
 func (s *Service) InvalidateSettingsCache() {
 	s.settingsMu.Lock()
 	s.settingsCache = nil
 	s.settingsExp = time.Time{}
 	s.settingsMu.Unlock()
+	s.queryEmbedCache.flush()
 }
 
 // RetrievalConfigFingerprint summarizes active retrieval model settings so the
@@ -216,15 +231,18 @@ func BlobName(path, content string) string {
 // UploadBlobs stores content-addressed blobs together with their chunks and
 // inverted-index postings. Blob names are sha256(path+content), so re-uploads
 // of identical content are no-ops and chunk IDs (blobName:seq) stay stable.
-// toolDirSkip lists editor/AI-assistant private directories whose contents
-// (settings.local.json, caches, rule files) are never useful retrieval
-// context yet score deceptively well on config-flavored queries. Their blobs
-// still upload (checkpoint accounting needs every name) but are neither
-// chunked nor searchable.
+// toolDirSkip lists editor/AI-assistant private, VCS, dependency and cache
+// directories whose contents (settings.local.json, caches, rule files,
+// third-party packages) are never useful retrieval context yet burn indexing
+// budget and score deceptively well on config-flavored queries. Kept in sync
+// with bce-tool-rs SKIP_DIR_NAMES. Their blobs still upload (checkpoint
+// accounting needs every name) but are neither chunked nor searchable.
 var toolDirSkip = map[string]bool{
 	".claude": true, ".cursor": true, ".windsurf": true, ".trae": true, ".roo": true,
 	".idea": true, ".vscode": true, ".vs": true, ".fleet": true, ".zed": true,
 	".git": true, ".svn": true, ".hg": true,
+	"node_modules": true, "__pycache__": true, "site-packages": true,
+	".mypy_cache": true, ".pytest_cache": true, ".tox": true,
 }
 
 func toolPathExcluded(path string) bool {
@@ -734,6 +752,15 @@ func (s *Service) ReconcileInterruptedJobs(ctx context.Context) {
 // base checkpoint minus deleted blobs plus added blobs. When the set changes a
 // new checkpoint snapshot is persisted so the client can send deltas next time.
 func (s *Service) ResolveCheckpoint(ctx context.Context, checkpointID string, added, deleted []string) (string, []string, error) {
+	// Fast path: unchanged checkpoint reuses the cached sorted manifest
+	// directly without rebuilding the map or re-sorting thousands of names.
+	if checkpointID != "" && len(added) == 0 && len(deleted) == 0 {
+		snapshot, err := s.store.SnapshotByID(ctx, checkpointID)
+		if err != nil {
+			return "", nil, fmt.Errorf("checkpoint %s: %w", checkpointID, err)
+		}
+		return checkpointID, snapshot.BlobNames, nil
+	}
 	set := map[string]bool{}
 	if checkpointID != "" {
 		snapshot, err := s.store.SnapshotByID(ctx, checkpointID)
@@ -747,25 +774,27 @@ func (s *Service) ResolveCheckpoint(ctx context.Context, checkpointID string, ad
 		}
 	}
 	for _, name := range deleted {
-		delete(set, name)
+		if name != "" {
+			delete(set, name)
+		}
 	}
 	for _, name := range added {
-		set[name] = true
+		if name != "" {
+			set[name] = true
+		}
 	}
 	blobs := make([]string, 0, len(set))
 	for name := range set {
 		blobs = append(blobs, name)
 	}
 	sort.Strings(blobs)
-	if checkpointID != "" && len(added) == 0 && len(deleted) == 0 {
-		return checkpointID, blobs, nil
-	}
 	// The checkpoint ID is derived from the blob set, so clients that never
 	// adopt checkpoints (ace-tool-rs sends the full blob list every search)
 	// reuse one snapshot per workspace state instead of persisting a new one
-	// per query.
+	// per query. SnapshotExists checks the primary key without scanning
+	// snapshot_blobs.
 	id := checkpointName(blobs)
-	if _, err := s.store.SnapshotByID(ctx, id); err == nil {
+	if exists, err := s.store.SnapshotExists(ctx, id); err == nil && exists {
 		return id, blobs, nil
 	}
 	if err := s.store.CreateSnapshot(ctx, domain.Snapshot{ID: id, ParentID: checkpointID, BlobNames: blobs, CreatedAt: time.Now()}); err != nil {
@@ -820,6 +849,7 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	// most blobs is now intentional, and hands over the query-embed channel
 	// it started so the pipeline reuses the same embedding call.
 	begin := time.Now()
+	deadline := begin.Add(searchBudget)
 	requested := len(names)
 	missing := -1
 	// The query embedding (a network round trip) and the term expansion (an
@@ -831,8 +861,15 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	if needsTermExpansion(query) {
 		expandCh = s.startTermExpand(ctx, query)
 	}
-	if counts, heavy := s.shouldPrefilter(ctx, names); heavy {
-		subset, found, ch := s.prefilterBlobNames(ctx, query, names, counts, embedCh)
+	probeStart := time.Now()
+	counts, heavy := s.shouldPrefilter(ctx, names)
+	probeMS := int(time.Since(probeStart).Milliseconds())
+	var pfDiag prefilterDiag
+	if heavy {
+		var subset []string
+		var found int
+		var ch <-chan queryEmbedResult
+		subset, found, ch, pfDiag = s.prefilterBlobNames(ctx, query, names, counts, embedCh, deadline, probeMS)
 		embedCh = ch // nil on the prefilter's error path: the pipeline re-embeds
 		if ch != nil {
 			missing = requested - found
@@ -862,8 +899,14 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 		}
 		files = append(files, domain.RepositoryFile{BlobName: blob.Name, Path: blob.Path, Content: blob.Content})
 	}
-	result := s.searchWith(ctx, query, files, maxOutput, embedCh, expandCh)
+	result := s.searchWith(ctx, query, files, maxOutput, embedCh, expandCh, deadline)
 	result.Stages.LoadMS += blobLoadMS
+	result.Stages.PrefilterProbeMS = probeMS
+	if pfDiag.Used {
+		result.Stages.PrefilterPathsMS = pfDiag.PathsMS
+		result.Stages.PrefilterSymbolsMS = pfDiag.SymbolsMS
+		result.Stages.PrefilterVectorMS = pfDiag.VectorMS
+	}
 	// DurationMS covers this whole call, not just the pipeline: on a heavy
 	// workspace the prefilter and blob loading ran before it and used to be
 	// invisible to the latency metric — a 30k-file project answering in 10s
@@ -990,17 +1033,19 @@ const (
 // budget → XML context block. Every path degrades independently; a search
 // never fails outright because a model server is down.
 func (s *Service) search(ctx context.Context, query string, files []domain.RepositoryFile, maxOutput int) SearchResponse {
-	return s.searchWith(ctx, query, files, maxOutput, nil, nil)
+	return s.searchWith(ctx, query, files, maxOutput, nil, nil, time.Now().Add(searchBudget))
 }
 
-// searchWith is search with an optionally pre-started query embed and term
-// expansion: the large-workspace prefilter already needed the query vector for
-// its semantic signal, and handing the channel over means one embedding API
-// call per search instead of two; the expansion is started before the
-// prefilter so its LLM latency overlaps it.
-func (s *Service) searchWith(ctx context.Context, query string, files []domain.RepositoryFile, maxOutput int, embedCh <-chan queryEmbedResult, expandCh <-chan queryExpansion) SearchResponse {
+// searchWith is search with an optionally pre-started query embed, term
+// expansion, and unified end-to-end deadline: the large-workspace prefilter
+// already needed the query vector for its semantic signal, and handing the
+// channel and deadline over means one embedding API call per search and one
+// shared 5s budget covering prefilter, load, scoring, and reranking.
+func (s *Service) searchWith(ctx context.Context, query string, files []domain.RepositoryFile, maxOutput int, embedCh <-chan queryEmbedResult, expandCh <-chan queryExpansion, deadline time.Time) SearchResponse {
 	started := time.Now()
-	deadline := started.Add(searchBudget)
+	if deadline.IsZero() {
+		deadline = started.Add(searchBudget)
+	}
 	// The query embedding is a network round trip (hundreds of ms against a
 	// cloud model), so it runs concurrently with candidate collection and the
 	// lexical/structural scoring instead of serializing after them.
@@ -1026,17 +1071,16 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	candidates := s.collectCandidates(ctx, files)
 	collectMS := int(time.Since(collectStart).Milliseconds())
 	// Three retrieval paths fused with reciprocal rank fusion: BM25 over
-	// code-aware tokens, path/symbol structure, and dense vectors. BM25 and
-	// the vector scoring are each a database round trip over the whole
-	// candidate set and independent of each other, so BM25 runs in the
-	// background while the semantic path proceeds; each writes only its own
-	// candidate field (lex vs semantic).
+	// code-aware tokens, path/symbol structure, and dense vectors. BM25 runs
+	// concurrently with the semantic path; each writes only its own candidate
+	// field (lex vs semantic).
 	lexDone := make(chan struct{})
-	var bm25MS int // written before close(lexDone), read after <-lexDone
+	var bm25MS int       // written before close(lexDone), read after <-lexDone
+	var bm25Diag bm25Stats
 	go func() {
 		defer close(lexDone)
 		bm25Start := time.Now()
-		s.bm25Score(ctx, candidates, codeTokens(query))
+		bm25Diag = s.bm25Score(ctx, candidates, codeTokens(query))
 		bm25MS = int(time.Since(bm25Start).Milliseconds())
 	}()
 	structuralTerms := tokens(query)
@@ -1044,23 +1088,38 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 		scoreStructural(cand, structuralTerms)
 	}
 	structRank := rankBy(candidates, func(c *candidate) float64 { return c.structuralTotal() })
-	// The query vector earns a bounded wait, not an open-ended one: past
-	// queryEmbedWait the pipeline continues without the semantic path (the
-	// in-flight embed still lands in the buffered channel and is discarded;
-	// its own TTL and cooldown are untouched).
+	// The query vector earns a bounded wait drawn from the unified deadline:
+	// always drain an already-ready buffered result first, otherwise wait up to
+	// min(queryEmbedWait, remaining budget above rerankRoom + finishReserve).
 	stages := SearchStages{LoadMS: collectMS}
 	var embedRes queryEmbedResult
 	waitStart := time.Now()
 	select {
 	case embedRes = <-embedCh:
-	case <-time.After(queryEmbedWait):
+	default:
+		waitCap := queryEmbedWait
+		if rem := time.Until(deadline) - rerankRoom - finishReserve; rem < waitCap {
+			waitCap = max(0, rem)
+		}
+		if waitCap > 0 {
+			select {
+			case embedRes = <-embedCh:
+			case <-time.After(waitCap):
+			}
+		}
 	}
 	stages.EmbedWaitMS = int(time.Since(waitStart).Milliseconds())
+	stages.EmbedCached = embedRes.cached
+	stages.EmbedMS = embedRes.durMS
 	semStart := time.Now()
 	semRank, degraded, inlineEmbedMS := s.semanticRank(ctx, embedRes, candidates, deadline, lexDone)
 	stages.VectorMS = max(0, int(time.Since(semStart).Milliseconds())-int(inlineEmbedMS))
 	<-lexDone
 	stages.BM25MS = bm25MS
+	stages.BM25Hits = bm25Diag.Hits
+	stages.BM25Misses = bm25Diag.Misses
+	stages.BM25TokMS = bm25Diag.TokenizeMS
+	stages.BM25DBFallback = bm25Diag.DBFallback
 	lexRank := rankBy(candidates, func(c *candidate) float64 { return c.lex })
 
 	fused := map[int]float64{}
@@ -1211,7 +1270,8 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 		if !structuralIntent { // already folded into fused in the first pass
 			applyManifestPrior()
 		}
-		s.fuseSubQueries(ctx, candidates, subQueries, fused)
+		stages.BroadSubs = len(subQueries)
+		stages.BroadBM25MS = s.fuseSubQueries(ctx, candidates, subQueries, fused)
 		order = pinHead(buildOrder(candidates, fused), firstHead)
 		if o, top, _, ok := s.applyRerank(ctx, query, expandQueries(subQueries), candidates, order, true, time.Until(deadline)-finishReserve); ok {
 			order, rerankTop, reranked = o, top, ok
@@ -1229,7 +1289,9 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// One-hop structural expansion rides along at the tail: referenced
 	// type/behavioral definitions and cross-file callers rarely rank on
 	// their own relevance, but complete the call chain.
+	relateStart := time.Now()
 	order = expandRelations(candidates, order, fused)
+	stages.RelateMS = int(time.Since(relateStart).Milliseconds())
 	contentByBlob := map[string]string{}
 	for _, f := range files {
 		if _, ok := contentByBlob[f.BlobName]; !ok {
@@ -1287,6 +1349,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	}
 	formatted := format(selected, related, confidence == "low", broad, degraded)
 	stages.TailMS = int(time.Since(tailStart).Milliseconds())
+	stages.BudgetLeftMS = int(time.Until(deadline).Milliseconds())
 	return SearchResponse{FormattedRetrieval: formatted, Hits: selected, RelatedSymbols: related, Confidence: confidence, DurationMS: math.Round(time.Since(started).Seconds()*100000) / 100, InlineEmbedMS: math.Round(inlineEmbedMS*100) / 100, CandidateCount: len(candidates), TokenEstimate: used, Degraded: degraded, Stages: stages}
 }
 
@@ -1339,20 +1402,29 @@ func (s *Service) collectCandidates(ctx context.Context, files []domain.Reposito
 // into semanticRank; ok is false when the semantic path cannot contribute
 // (embeddings disabled, server on cooldown, or the embed call failed).
 type queryEmbedResult struct {
-	cfg EmbeddingConfig
-	vec []float32
-	ok  bool
+	cfg    EmbeddingConfig
+	vec    []float32
+	ok     bool
+	cached bool
+	durMS  int
 }
 
 // startQueryEmbed launches the query embedding concurrently with candidate
-// collection and lexical scoring. The channel is buffered so the goroutine
-// never blocks, and failures arm the same cooldown as before.
+// collection and lexical scoring, serving cross-snapshot repeat queries from
+// the in-process queryEmbedCache without hitting the embedding API. The
+// channel is buffered so the goroutine never blocks, and failures arm the
+// same cooldown as before.
 func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan queryEmbedResult {
 	ch := make(chan queryEmbedResult, 1)
 	go func() {
 		cfg := s.embeddingConfig(ctx)
 		if !cfg.enabled() {
 			ch <- queryEmbedResult{}
+			return
+		}
+		cacheKey := queryEmbedCacheKey(cfg, query)
+		if vec, ok := s.queryEmbedCache.get(cacheKey); ok {
+			ch <- queryEmbedResult{cfg: cfg, vec: vec, ok: true, cached: true}
 			return
 		}
 		// A dead embedding server must not add its timeout to every search:
@@ -1364,6 +1436,7 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 			ch <- queryEmbedResult{}
 			return
 		}
+		t0 := time.Now()
 		qctx, cancel := context.WithTimeout(ctx, queryEmbedTTL)
 		defer cancel()
 		vec, err := embedQuery(qctx, cfg, query)
@@ -1377,7 +1450,8 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 			ch <- queryEmbedResult{}
 			return
 		}
-		ch <- queryEmbedResult{cfg: cfg, vec: vec, ok: true}
+		s.queryEmbedCache.put(cacheKey, vec)
+		ch <- queryEmbedResult{cfg: cfg, vec: vec, ok: true, durMS: int(time.Since(t0).Milliseconds())}
 	}()
 	return ch
 }

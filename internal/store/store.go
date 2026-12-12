@@ -149,6 +149,9 @@ type Store interface {
 	BlobsMissingEmbeddings(ctx context.Context, modelID string, dims, limit int) ([]string, error)
 	CreateSnapshot(context.Context, domain.Snapshot) error
 	SnapshotByID(context.Context, string) (domain.Snapshot, error)
+	// SnapshotExists checks whether a snapshot header row exists without
+	// loading its snapshot_blobs manifest; authoritative against concurrent purges.
+	SnapshotExists(context.Context, string) (bool, error)
 	// SetUserCheckpoint records the checkpoint a user's ACE client last
 	// resolved; UserCheckpoint reads it back. Content-addressed checkpoints
 	// are shared between users, so ownership lives in this pointer, not on
