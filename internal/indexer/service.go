@@ -94,6 +94,8 @@ type SearchStages struct {
 	BM25Hits           int  // candidates served from in-process tfCache
 	BM25Misses         int  // candidates tokenized on tfCache miss
 	BM25TokMS          int  // time spent tokenizing tfCache misses
+	BM25ScoreMS        int  // pure BM25 scoring wall clock (excluding tokenization)
+	BM25Terms          int  // deduplicated query term count scored by BM25
 	BM25DBFallback     bool // true if empty-content candidates fell back to ChunkPostings
 	VectorMS           int  // VectorScores database read, excluding inline embedding
 	FuseMS             int  // first-pass expansion-term fusion
@@ -1019,11 +1021,12 @@ const DefaultMaxOutputTokens = 6400
 // stage runs exactly as before; only the tail-latency searches that used to
 // blow past the budget get trimmed.
 const (
-	searchBudget    = 5 * time.Second
-	queryEmbedWait  = 2 * time.Second         // cap on waiting for the query vector
-	rerankMinBudget = 800 * time.Millisecond  // below this a rerank round is not worth firing
-	rerankRoom      = 1800 * time.Millisecond // time other stages leave for a rerank round
-	finishReserve   = 200 * time.Millisecond  // local post-processing tail
+	searchBudget     = 5 * time.Second
+	queryEmbedWait   = 2 * time.Second         // cap on waiting for the query vector
+	rerankMinBudget  = 800 * time.Millisecond  // below this a rerank round is not worth firing
+	firstRerankFloor = 1200 * time.Millisecond // minimum budget preserved for first-pass rerank before reserving broad room
+	rerankRoom       = 1800 * time.Millisecond // time other stages leave for a rerank round
+	finishReserve    = 200 * time.Millisecond  // local post-processing tail
 )
 
 // search is the retrieval pipeline: chunk-level candidates → three ranking
@@ -1119,6 +1122,8 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	stages.BM25Hits = bm25Diag.Hits
 	stages.BM25Misses = bm25Diag.Misses
 	stages.BM25TokMS = bm25Diag.TokenizeMS
+	stages.BM25ScoreMS = bm25Diag.ScoreMS
+	stages.BM25Terms = bm25Diag.Terms
 	stages.BM25DBFallback = bm25Diag.DBFallback
 	lexRank := rankBy(candidates, func(c *candidate) float64 { return c.lex })
 
@@ -1206,9 +1211,17 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// pass holds room for the second rerank round; clearly focused queries get
 	// everything that is left — reserving for a stage that will not run would
 	// clip healthy first-pass rounds in the common case.
-	firstBudget := time.Until(deadline) - finishReserve
+	avail := time.Until(deadline) - finishReserve
+	firstBudget := avail
 	if decomposeCh != nil {
-		firstBudget -= rerankRoom
+		// Hold room for a potential broad-mode second rerank when budget is
+		// ample, but never let speculative reservation starve the first rerank
+		// below firstRerankFloor on heavy workspaces (otherwise skipping first
+		// rerank forces broad mode even for focused queries).
+		firstBudget = avail - rerankRoom
+		if avail >= rerankMinBudget && firstBudget < firstRerankFloor {
+			firstBudget = min(avail, firstRerankFloor)
+		}
 	}
 	rerankStart := time.Now()
 	order, rerankTop, steep, reranked := s.applyRerank(ctx, query, expandQueries(nil), candidates, order, false, firstBudget)

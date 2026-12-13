@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"math"
 	"runtime"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -27,7 +26,7 @@ const (
 	bm25B              = 0.75
 	prefixTermMin      = 7
 	prefixTermChars    = 6
-	tfCacheMaxBytes    = 64 << 20
+	tfCacheMaxBytes    = 192 << 20
 	tfEntryOverhead    = 128
 	tfTermEntryBytes   = 24
 	tfParallelMinMiss  = 128
@@ -48,19 +47,6 @@ type chunkStats struct {
 	terms  []termTF // sorted by term; slices share one packed string
 	length int
 	bytes  int
-}
-
-func (cs *chunkStats) tf(term string) int {
-	if cs == nil || len(cs.terms) == 0 {
-		return 0
-	}
-	i, ok := slices.BinarySearchFunc(cs.terms, term, func(e termTF, target string) int {
-		return strings.Compare(e.term, target)
-	})
-	if !ok {
-		return 0
-	}
-	return int(cs.terms[i].tf)
 }
 
 // tfLRU is a byte-budgeted LRU cache of per-chunk token frequencies keyed by
@@ -137,11 +123,13 @@ func (c *tfLRU) putBatch(items []tfLRUEntry) {
 	}
 }
 
-// bm25Stats reports cache and tokenization breakdown for structured logs.
+// bm25Stats reports cache, tokenization, and scoring breakdown for structured logs.
 type bm25Stats struct {
 	Hits       int
 	Misses     int
 	TokenizeMS int
+	ScoreMS    int
+	Terms      int
 	DBFallback bool
 }
 
@@ -416,6 +404,7 @@ func (s *Service) bm25Batch(ctx context.Context, candidates []*candidate, termSe
 	if !anyNonEmpty {
 		return results, diag
 	}
+	diag.Terms = len(allTerms)
 
 	keys := make([]string, len(candidates))
 	for i, c := range candidates {
@@ -513,6 +502,7 @@ func (s *Service) bm25Batch(ctx context.Context, candidates []*candidate, termSe
 		}
 	}
 
+	scoreStart := time.Now()
 	lengths := make([]int, len(candidates))
 	totalLength := 0
 	for i, c := range candidates {
@@ -528,40 +518,82 @@ func (s *Service) bm25Batch(ctx context.Context, candidates []*candidate, termSe
 		avgLength = 1
 	}
 	n := float64(len(candidates))
-	tfOf := func(i int, term string) int {
-		if cached[i] != nil {
-			return cached[i].tf(term)
-		}
-		if postings != nil {
-			return postings[term][candidates[i].chunk.ID]
-		}
-		return 0
+	k1Base := bm25K1 * (1 - bm25B)
+	k1LenScale := bm25K1 * bm25B / avgLength
+
+	type termHit struct {
+		idx int
+		tf  int
 	}
 	for si, termList := range dedupSets {
 		if len(termList) == 0 {
 			continue
 		}
-		values := results[si]
-		for _, term := range termList {
-			df := 0
-			for i := range candidates {
-				if tfOf(i, term) > 0 {
-					df++
+		sort.Strings(termList)
+		hitsByTerm := make([][]termHit, len(termList))
+		for i := range candidates {
+			if cs := cached[i]; cs != nil {
+				terms := cs.terms
+				m := len(terms)
+				if m == 0 {
+					continue
+				}
+				// Both terms and termList are sorted lexicographically, so each
+				// chunk's term slice enters L1 cache once and the lower bound
+				// advances monotonically across query terms.
+				lastTerm := terms[m-1].term
+				lo := 0
+				for ti, q := range termList {
+					if lo >= m || q > lastTerm {
+						break
+					}
+					if q < terms[lo].term {
+						continue
+					}
+					if terms[lo].term == q {
+						hitsByTerm[ti] = append(hitsByTerm[ti], termHit{idx: i, tf: int(terms[lo].tf)})
+						lo++
+						continue
+					}
+					l, r := lo+1, m
+					for l < r {
+						mid := int(uint(l+r) >> 1)
+						if terms[mid].term < q {
+							l = mid + 1
+						} else {
+							r = mid
+						}
+					}
+					lo = l
+					if lo < m && terms[lo].term == q {
+						hitsByTerm[ti] = append(hitsByTerm[ti], termHit{idx: i, tf: int(terms[lo].tf)})
+						lo++
+					}
+				}
+			} else if postings != nil {
+				cid := candidates[i].chunk.ID
+				for ti, q := range termList {
+					if tf := postings[q][cid]; tf > 0 {
+						hitsByTerm[ti] = append(hitsByTerm[ti], termHit{idx: i, tf: tf})
+					}
 				}
 			}
+		}
+		values := results[si]
+		for ti := range termList {
+			hits := hitsByTerm[ti]
+			df := len(hits)
 			if df == 0 {
 				continue
 			}
 			idf := math.Log(1 + (n-float64(df)+0.5)/(float64(df)+0.5))
-			for i := range candidates {
-				tf := float64(tfOf(i, term))
-				if tf == 0 {
-					continue
-				}
-				norm := tf * (bm25K1 + 1) / (tf + bm25K1*(1-bm25B+bm25B*float64(lengths[i])/avgLength))
-				values[i] += idf * norm
+			for _, h := range hits {
+				tf := float64(h.tf)
+				norm := tf * (bm25K1 + 1) / (tf + k1Base + k1LenScale*float64(lengths[h.idx]))
+				values[h.idx] += idf * norm
 			}
 		}
 	}
+	diag.ScoreMS = int(time.Since(scoreStart).Milliseconds())
 	return results, diag
 }
