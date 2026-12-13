@@ -180,7 +180,7 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 		waitStart := time.Now()
 		waitCap := queryEmbedWait
 		if !deadline.IsZero() {
-			if rem := time.Until(deadline) - rerankRoom - finishReserve; rem < waitCap {
+			if rem := time.Until(deadline) - firstRerankFloor - finishReserve; rem < waitCap {
 				waitCap = max(0, rem)
 			}
 		}
@@ -201,7 +201,7 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 		if out.received && out.embed.ok {
 			vTTL := prefilterVectorTTL
 			if !deadline.IsZero() {
-				if rem := time.Until(deadline) - rerankRoom - finishReserve; rem < vTTL {
+				if rem := time.Until(deadline) - firstRerankFloor - finishReserve; rem < vTTL {
 					vTTL = max(500*time.Millisecond, rem)
 				}
 			}
