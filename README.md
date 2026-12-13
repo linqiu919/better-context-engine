@@ -28,7 +28,7 @@ Better Context Engine (BCE) is written in Go. It indexes codebases in real time 
 > Uploaded source is encrypted at rest with AES-256-GCM. Blobs are content-addressed and deduplicated, so branches and worktrees of one repository only cost their diff.
 
 <div align="center">
-  <img src=".github/assets/bce-landing.png" alt="Landing page" width="100%" />
+  <img src=".github/assets/bce-banner-en.jpg" alt="Better Context Engine" width="100%" />
 </div>
 
 ## Features

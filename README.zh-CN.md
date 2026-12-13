@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src=".github/assets/bce-banner.png" alt="Better Context Engine" width="100%" />
+<img src=".github/assets/bce-logo.png" alt="Better Context Engine" width="128" />
 
 # Better Context Engine
 
@@ -26,6 +26,10 @@ Better Context Engine（BCE）以 Go 编写，实时索引代码库，在 5 秒�
 
 > [!NOTE]
 > 上传的源码以 AES-256-GCM 加密落库。blob 按内容寻址去重，同一仓库的分支与 worktree 只按差异占用存储。
+
+<div align="center">
+  <img src=".github/assets/bce-banner.png" alt="Better Context Engine" width="100%" />
+</div>
 
 ## 特性
 
@@ -94,12 +98,6 @@ sequenceDiagram
 > 每次检索受 5 秒总预算约束；会超预算的环节（词扩展、重排、内联补嵌）降级而不让请求失败。
 
 ## 界面预览
-
-**公开首页**
-
-<div align="center">
-  <img src=".github/assets/bce-landing.png" alt="首页" width="100%" />
-</div>
 
 **工作区**
 
