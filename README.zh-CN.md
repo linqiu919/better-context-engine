@@ -8,7 +8,7 @@
 
 可自部署的代码上下文引擎：实时索引，三路召回加重排，5 秒内把相关代码片段交给 AI 编程助手。
 
-[![Go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod) [![Docker](https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/bifang1199/better-context-engine) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](#快速开始) [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2)](#许可证) [![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?logo=telegram&logoColor=white)](https://t.me/+b4fj3lJZBuEyZjQ9)
+[![Go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod) [![Docker](https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/bifang1199/better-context-engine) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](#快速开始) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Canto--0.6B-FFD21E?logo=huggingface&logoColor=000)](https://huggingface.co/ModaLeap/Canto-0.6B) [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2)](#许可证) [![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?logo=telegram&logoColor=white)](https://t.me/+b4fj3lJZBuEyZjQ9)
 
 [English](README.md) · 简体中文
 
@@ -158,6 +158,20 @@ sequenceDiagram
 | 代码摘要 | `deepseek/deepseek-v4.1-flash-1017`（每轮预算 10 次） | OpenRouter |
 
 Voyage 的代码专用模型在代码检索场景表现更好。嵌入与重排共用 `https://api.voyageai.com/v1` 端点和 Key，query/document 非对称经 `input_type` 自动处理。增强与摘要走独立提供方，在 **系统设置 → 检索配置** 中配置。
+
+### 推荐自部署模型
+
+[![Hugging Face](https://img.shields.io/badge/Hugging%20Face-ModaLeap%2FCanto--0.6B-FFD21E?logo=huggingface&logoColor=000)](https://huggingface.co/ModaLeap/Canto-0.6B)
+
+如需本地或内网私有化部署、零云端嵌入/重排 API 费用，推荐使用 [**ModaLeap/Canto-0.6B**](https://huggingface.co/ModaLeap/Canto-0.6B)（Apache-2.0）——单份 0.6B 权重（BF16 约 1.3 GB / Apple Silicon MLX 8-bit 约 742 MB）同时提供 1024 维代码向量与单通 8K Listwise 重排，并自带源码 vs 文档/测试消歧。
+
+| 通路 | 模型 | 说明 |
+| :--- | :--- | :--- |
+| Embedding | `voyage-canto-0.6b`（1024 维） | 保留 `voyage-` 前缀，让 BCE 自动按 `input_type`（`query` / `document`）区分查询与文档 |
+| 重排 | `canto-0.6b`（Top-K 16–24） | 与嵌入共用同一权重和端点；也可开启 **独立重排服务** 混搭云端 `rerank-3`（Top-K 50），兼顾零向量成本与更低延迟、跨仓校准 |
+
+> [!TIP]
+> `Canto-0.6B` 使用自定义双向注意力与 Query Refiner（`modeling_canto.py`），需用轻量 PyTorch / MLX 服务封装暴露 `/v1/embeddings` 与 `/v1/rerank`（暂不支持原生 Ollama/vLLM 直接加载）。开启 Flash/cuDNN SDPA 后单卡 8K 实占显存仅约 2.7 GB，亦可通过 MLX 原生运行在 Apple Silicon 上。
 
 <details>
 <summary><b>增强模型选型建议</b></summary>

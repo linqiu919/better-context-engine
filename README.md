@@ -8,7 +8,7 @@
 
 A self-hostable code context engine — real-time indexing, three-way recall and reranking, relevant fragments to your coding agent within five seconds.
 
-[![Go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod) [![Docker](https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/bifang1199/better-context-engine) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](#quick-start) [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2)](#license) [![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?logo=telegram&logoColor=white)](https://t.me/+b4fj3lJZBuEyZjQ9)
+[![Go](https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white)](go.mod) [![Docker](https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white)](https://hub.docker.com/r/bifang1199/better-context-engine) [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white)](#quick-start) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Canto--0.6B-FFD21E?logo=huggingface&logoColor=000)](https://huggingface.co/ModaLeap/Canto-0.6B) [![License](https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2)](#license) [![Telegram](https://img.shields.io/badge/Telegram-group-26A5E4?logo=telegram&logoColor=white)](https://t.me/+b4fj3lJZBuEyZjQ9)
 
 English · [简体中文](README.zh-CN.md)
 
@@ -158,6 +158,20 @@ The default endpoint is SiliconFlow (`api.siliconflow.cn/v1`); a single `MODEL_A
 | Chunk summaries | `deepseek/deepseek-v4.1-flash-1017` (budget 10 per round) | OpenRouter |
 
 Voyage's code-specialized models perform noticeably better for code retrieval. Embedding and reranker share the `https://api.voyageai.com/v1` endpoint and key, and the query/document asymmetry is handled automatically via `input_type`. The enhancer/summary path uses its own provider, configured under **System settings → Retrieval configuration**.
+
+### Recommended self-hosted model
+
+[![Hugging Face](https://img.shields.io/badge/Hugging%20Face-ModaLeap%2FCanto--0.6B-FFD21E?logo=huggingface&logoColor=000)](https://huggingface.co/ModaLeap/Canto-0.6B)
+
+For local or private-network deployments without cloud embedding/rerank API costs, we recommend [**ModaLeap/Canto-0.6B**](https://huggingface.co/ModaLeap/Canto-0.6B) (Apache-2.0) — a single 0.6B checkpoint (~1.3 GB BF16 / ~742 MB Apple Silicon MLX 8-bit) providing both 1024-d code embeddings and single-pass 8K listwise reranking, with built-in source-vs-docs/tests disambiguation.
+
+| Path | Model | Notes |
+| :--- | :--- | :--- |
+| Embedding | `voyage-canto-0.6b` (1024 dims) | Keep the `voyage-` prefix so BCE automatically passes `input_type` (`query` / `document`) |
+| Reranker | `canto-0.6b` (Top-K 16–24) | Shares the same checkpoint and endpoint; or enable **Separate reranker service** to pair local `Canto-0.6B` embeddings with cloud `rerank-3` (Top-K 50) for lower latency and cross-repo calibration |
+
+> [!TIP]
+> `Canto-0.6B` uses custom bidirectional attention and a query refiner (`modeling_canto.py`), so expose it behind a lightweight PyTorch/MLX HTTP wrapper (`/v1/embeddings` + `/v1/rerank`) rather than stock Ollama/vLLM. With Flash/cuDNN SDPA enabled it uses ~2.7 GB VRAM on a single GPU (or runs natively on Apple Silicon via MLX).
 
 <details>
 <summary><b>Choosing the enhancer model</b></summary>
