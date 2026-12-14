@@ -1,6 +1,6 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { BookOpen, Box, Clock, GitBranch, Info, Plus, RefreshCw, Search, Settings, Share2, Trash2 } from '@geist-ui/icons'
+import { BookOpen, Box, Clock, Folder, GitBranch, Info, Plus, RefreshCw, Search, Settings, Trash2 } from '@geist-ui/icons'
 import { ApiError, api, jsonBody } from '../api'
 import type { BceProject, GitPolicy, ManagedProject, ProjectRow } from '../types'
 import { useI18n } from '../i18n'
@@ -13,15 +13,12 @@ import { useLeaving } from '../hooks/useLeaving'
 import { useFitRows } from '../hooks/useFitRows'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
-import { ErrorBoundary } from '../components/ErrorBoundary'
 import { indexState } from '../lib/indexState'
 import { useGlide } from '../hooks/useGlide'
 import { ProjectGuideModal } from '../components/ProjectGuideModal'
+import { ProjectFilesDrawer } from '../components/ProjectFilesDrawer'
 import { BranchField, GitProbeBar, GitSyncModal, SYNC_INTERVALS, WebhookRevealModal, gitPolicyHint, syncIntervalLabel, useGitProbe } from '../components/GitSyncModal'
 import { bytes, compact, formatDate, projectLabel } from '../lib/format'
-
-// Lazy: force-graph (canvas + d3 modules) only downloads when a graph opens.
-const ProjectGraphModal = lazy(() => import('../components/ProjectGraphModal'))
 
 type Source='all'|'mcp'|'managed'
 const isManaged=(p:ProjectRow)=>p.kind==='managed'
@@ -61,7 +58,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
   // Page size follows the viewport height so the table fills the pane without a scrollbar.
   const fit=useFitRows(rows.ref,filtered.length)
   const {page,setPage,paged,total,size}=usePaged(filtered,fit)
-  const [graphProject,setGraphProject]=useState<ProjectRow|null>(null)
+  const [filesProject,setFilesProject]=useState<ProjectRow|null>(null)
   const [guideProject,setGuideProject]=useState<ProjectRow|null>(null)
   const [gitModal,setGitModal]=useState<{project:ProjectRow;tab:'settings'|'history'}|null>(null)
   const [webhookReveal,setWebhookReveal]=useState<{id:string;title:string;secret:string}|null>(null)
@@ -158,7 +155,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
             {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<Clock/>} onClick={()=>setGitModal({project:p,tab:'history'})}>{t('History')}</Button>}
             {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<Settings/>} onClick={()=>setGitModal({project:p,tab:'settings'})}>{t('Settings')}</Button>}
             {isManaged(p)&&<Button auto scale={.62} ghost icon={<BookOpen/>} onClick={()=>setGuideProject(p)}>{t('Connect')}</Button>}
-            <Button auto scale={.62} ghost className="btn-graph" icon={<Share2/>} disabled={!p.snapshot_id} onClick={()=>setGraphProject(p)}>{t('Graph')}</Button>
+            <Button auto scale={.62} ghost icon={<Folder/>} disabled={!p.snapshot_id} onClick={()=>setFilesProject(p)}>{t('Files')}</Button>
             <Button auto scale={.62} type="error" ghost icon={<Trash2/>} disabled={rows.leaving===rowKey(p)} onClick={()=>setPendingDelete(p)}>{t('Delete')}</Button>
           </div></td>}
         </tr>)}</tbody>
@@ -171,7 +168,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
           :<Empty title={t('No projects match.')} text={t('Try a different keyword.')}/>)}
     </div>
     <Pagination total={total} page={page} onChange={setPage} size={size}/>
-    {graphProject&&<ErrorBoundary resetKey={rowKey(graphProject)} fallback={(err,reset)=><div className="modal-backdrop" onClick={()=>setGraphProject(null)}><div className="modal-card" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><h3>{t('Relation graph')}</h3><p className="form-error">{t('Failed to build the graph.')} {err.message}</p><div className="modal-actions"><Button auto scale={.8} onClick={()=>setGraphProject(null)}>{t('Close')}</Button><Button auto scale={.8} type="secondary" onClick={reset}>{t('Retry')}</Button></div></div></div>}><Suspense fallback={null}><ProjectGraphModal project={graphProject.name} branch={graphProject.branch} path={isManaged(graphProject)?`/api/v1/me/managed-projects/${encodeURIComponent(graphProject.id||'')}/graph`:undefined} onClose={()=>setGraphProject(null)}/></Suspense></ErrorBoundary>}
+    {filesProject&&<ProjectFilesDrawer project={filesProject.name} branch={filesProject.branch} path={isManaged(filesProject)?`/api/v1/me/managed-projects/${encodeURIComponent(filesProject.id||'')}/files`:undefined} onClose={()=>setFilesProject(null)}/>}
     {guideProject&&<ProjectGuideModal project={guideProject} onClose={()=>setGuideProject(null)}/>}
     {gitModal&&<GitSyncModal key={`${gitModal.project.id}:${gitModal.tab}`} project={gitModal.project} policy={gitPolicy} initialTab={gitModal.tab} refresh={refresh} onClose={()=>setGitModal(null)} onSaved={updated=>{setGitModal(null);list.reload();if(updated.webhook_secret)setWebhookReveal({id:updated.id,title:projectLabel(updated.name,updated.branch),secret:updated.webhook_secret})}}/>}
     {webhookReveal&&<WebhookRevealModal projectID={webhookReveal.id} projectTitle={webhookReveal.title} secret={webhookReveal.secret} onClose={()=>setWebhookReveal(null)}/>}

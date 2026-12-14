@@ -924,7 +924,7 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	}
 	if missing > 0 {
 		result.MissingBlobs = missing
-		result.FormattedRetrieval = fmt.Sprintf("Note: %d file(s) in your workspace snapshot were never uploaded to the server (an earlier upload was likely rejected by a storage or rate quota), so their content is invisible to this and future searches. Clear the client's local index cache (.bce-tool/index.bin for bce-tool, .bce/mcp.json for bce-mcp) to force a full re-upload once the quota allows.\n", missing) + result.FormattedRetrieval
+		result.FormattedRetrieval = fmt.Sprintf("Note: %d file(s) referenced by your workspace snapshot are currently missing from the server (e.g. an earlier upload was rejected by a storage/rate quota, or a deleted project/branch reclaimed those blobs), so their content is invisible to this search. Re-run indexing with a current client to re-upload the missing files, or clear the client's local index cache (.bce-tool/index.bin for bce-tool, .bce/mcp.json for bce-mcp) to force a full re-upload.\n", missing) + result.FormattedRetrieval
 	}
 	// BCE searches are the only search traffic in MCP-only deployments;
 	// without this sample the overview latency profile sits at zero forever.

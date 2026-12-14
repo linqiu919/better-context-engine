@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -72,16 +71,7 @@ func (s *Server) adminBCEProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"projects": projects})
 }
 
-// Graph responses cache per snapshot ID: snapshots are content-addressed, so
-// the same snapshot always yields the same graph and never needs invalidation
-// — the TTL only bounds Redis memory. First build pays a full content scan.
-const graphCacheTTL = 72 * time.Hour
-
-func graphCacheKey(snapshotID string) string {
-	return redisKeyPrefix + "graph:v1:" + snapshotID
-}
-
-func (s *Server) myBCEProjectGraph(w http.ResponseWriter, r *http.Request) {
+func (s *Server) myBCEProjectFiles(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	project, err := s.indexer.BCEProjectByName(r.Context(), user.ID, r.PathValue("name"), r.URL.Query().Get("branch"))
 	if err != nil {
@@ -96,53 +86,24 @@ func (s *Server) myBCEProjectGraph(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "project is still uploading; try again once indexing starts")
 		return
 	}
-	s.serveSnapshotGraph(w, r, project.SnapshotID)
+	s.serveSnapshotFiles(w, r, project.SnapshotID)
 }
 
-// serveSnapshotGraph answers the project graph of an ownership-checked
-// snapshot, shared by MCP and managed projects.
-func (s *Server) serveSnapshotGraph(w http.ResponseWriter, r *http.Request, snapshotID string) {
-	key := graphCacheKey(snapshotID)
-	if s.redisUsable() {
-		rctx, cancel := redisCtx(r.Context())
-		raw, err := s.redis.Get(rctx, key).Result()
-		cancel()
-		if err == nil && raw != "" {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(200)
-			_, _ = w.Write([]byte(raw))
+// serveSnapshotFiles returns the per-directory and per-file index breakdown of
+// an ownership-checked snapshot, shared by MCP and managed projects.
+func (s *Server) serveSnapshotFiles(w http.ResponseWriter, r *http.Request, snapshotID string) {
+	fctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	inspect, err := s.indexer.InspectSnapshot(fctx, snapshotID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, 404, "snapshot not found")
 			return
 		}
-	}
-	// Collapse concurrent graph builds for the same snapshot so multiple open
-	// tabs never multiply peak memory on large workspaces.
-	val, err, _ := s.graphGroup.Do(snapshotID, func() (any, error) {
-		gctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
-		defer cancel()
-		graph, err := s.indexer.BuildProjectGraph(gctx, snapshotID)
-		if err != nil {
-			return nil, err
-		}
-		payload, err := json.Marshal(graph)
-		if err != nil {
-			return nil, err
-		}
-		if s.redisUsable() {
-			rctx, rcancel := redisCtx(gctx)
-			if err := s.redis.Set(rctx, key, payload, graphCacheTTL).Err(); err != nil {
-				s.noteRedisError(gctx, "graph-cache", err)
-			}
-			rcancel()
-		}
-		return payload, nil
-	})
-	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(200)
-	_, _ = w.Write(val.([]byte))
+	writeJSON(w, 200, inspect)
 }
 
 // deleteMyBCEProject purges one project row; ?branch= selects the row of a

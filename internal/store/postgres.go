@@ -1590,6 +1590,45 @@ func (p *Postgres) SnapshotExists(ctx context.Context, id string) (bool, error) 
 	}
 	return exists, nil
 }
+func (p *Postgres) SnapshotFiles(ctx context.Context, snapshotID, modelID string) ([]domain.SnapshotFileInfo, error) {
+	exists, err := p.SnapshotExists(ctx, snapshotID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	out := []domain.SnapshotFileInfo{}
+	err = p.queryIndexed(ctx, `WITH sb AS (
+		SELECT blob_name FROM snapshot_blobs WHERE snapshot_id = $2
+	), cs AS (
+		SELECT c.blob_name,
+			count(*) AS chunks,
+			count(*) FILTER (WHERE cv.chunk_id IS NOT NULL OR hv.content_hash IS NOT NULL) AS embedded
+		FROM sb
+		JOIN chunks c ON c.blob_name = sb.blob_name
+		LEFT JOIN chunk_vectors cv ON cv.chunk_id = c.id AND cv.model_id = $1
+		LEFT JOIN hash_vectors hv ON c.content_hash <> '' AND hv.content_hash = c.content_hash AND hv.model_id = $1
+		GROUP BY c.blob_name
+	)
+	SELECT split_part(b.path, '#', 1) AS lp,
+		coalesce(sum(octet_length(b.content)), 0) AS size_bytes,
+		coalesce(sum(cs.chunks), 0) AS chunks,
+		coalesce(sum(cs.embedded), 0) AS embedded
+	FROM sb
+	JOIN blobs b ON b.name = sb.blob_name
+	LEFT JOIN cs ON cs.blob_name = sb.blob_name
+	GROUP BY lp
+	ORDER BY size_bytes DESC, lp ASC`, []any{modelID, snapshotID}, func(rows *sql.Rows) error {
+		var f domain.SnapshotFileInfo
+		if err := rows.Scan(&f.Path, &f.SizeBytes, &f.ChunkCount, &f.EmbeddedCount); err != nil {
+			return err
+		}
+		out = append(out, f)
+		return nil
+	})
+	return out, err
+}
 func (p *Postgres) SetUserCheckpoint(ctx context.Context, userID, snapshotID string) error {
 	_, err := p.db.ExecContext(ctx, `INSERT INTO user_checkpoints(user_id,snapshot_id,updated_at) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET snapshot_id=EXCLUDED.snapshot_id, updated_at=EXCLUDED.updated_at`, userID, snapshotID, time.Now())
 	return err
@@ -1711,6 +1750,7 @@ func (p *Postgres) UserHeldBlobNames(ctx context.Context, userID string, names [
 	rows, err := p.db.QueryContext(ctx, `WITH snaps AS (`+userSnapshotsSQL+`)
 		SELECT DISTINCT sb.blob_name FROM snapshot_blobs sb
 		JOIN snaps ON snaps.snapshot_id=sb.snapshot_id
+		JOIN blobs b ON b.name=sb.blob_name
 		WHERE sb.blob_name = ANY($2)`, userID, names)
 	if err != nil {
 		return nil, err

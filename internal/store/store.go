@@ -152,6 +152,9 @@ type Store interface {
 	// SnapshotExists checks whether a snapshot header row exists without
 	// loading its snapshot_blobs manifest; authoritative against concurrent purges.
 	SnapshotExists(context.Context, string) (bool, error)
+	// SnapshotFiles returns per-logical-file size, chunk count and embedding
+	// coverage for one snapshot without decrypting blob contents.
+	SnapshotFiles(ctx context.Context, snapshotID, modelID string) ([]domain.SnapshotFileInfo, error)
 	// SetUserCheckpoint records the checkpoint a user's ACE client last
 	// resolved; UserCheckpoint reads it back. Content-addressed checkpoints
 	// are shared between users, so ownership lives in this pointer, not on
@@ -189,10 +192,12 @@ type Store interface {
 	// Sibling branch/worktree rows keep their snapshots and the blobs they
 	// share. Repository sync snapshots (repository_id set) are never touched.
 	PurgeBCESnapshot(ctx context.Context, userID, snapID string) error
-	// UserHeldBlobNames reports which of the names are already referenced by
-	// one of the user's own project snapshots — the per-user view of
-	// ExistingBlobNames that upload accounting and the missing-blob probe
-	// use, so content another user uploaded still counts against this one.
+	// UserHeldBlobNames reports which of the names are both referenced by one
+	// of the user's own project snapshots and still present in the blobs table
+	// — the per-user view of ExistingBlobNames that upload accounting and the
+	// missing-blob probe use, so content another user uploaded still counts
+	// against this one, while dangling references whose blob content was
+	// reclaimed are reported as missing for re-upload.
 	UserHeldBlobNames(context.Context, string, []string) (map[string]bool, error)
 	// RenameBCEJobs relabels the user's BCE index-activity jobs (no
 	// repository row) from one project label to another, keeping activity

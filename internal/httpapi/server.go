@@ -63,10 +63,8 @@ type Server struct {
 
 	// searchGroup collapses concurrent identical searches (same cache key:
 	// checkpoint + query + output cap + model fingerprint) into one pipeline
-	// run whose result all callers share. graphGroup collapses concurrent
-	// project-graph builds on the same snapshot so N tabs never OOM the host.
+	// run whose result all callers share.
 	searchGroup singleflight.Group
-	graphGroup  singleflight.Group
 
 	// deleteMu serializes project detach + storage-delta refund so concurrent
 	// deletes by one user cannot double-refund today's upload_bytes counter.
@@ -135,7 +133,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/me/ace-token", s.generateBCEToken)
 	api.HandleFunc("GET /api/v1/me/ace-token", s.currentBCEToken)
 	api.HandleFunc("GET /api/v1/me/ace-projects", s.myBCEProjects)
-	api.HandleFunc("GET /api/v1/me/ace-projects/{name}/graph", s.myBCEProjectGraph)
+	api.HandleFunc("GET /api/v1/me/ace-projects/{name}/files", s.myBCEProjectFiles)
 	api.HandleFunc("DELETE /api/v1/me/ace-projects/{name}", s.deleteMyBCEProject)
 	api.HandleFunc("GET /api/v1/me/api-tokens", s.myAPITokens)
 	api.HandleFunc("POST /api/v1/me/api-tokens", s.createAPIToken)
@@ -146,7 +144,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("PATCH /api/v1/me/managed-projects/{id}/git", s.updateManagedProjectGit)
 	api.HandleFunc("POST /api/v1/me/managed-projects/{id}/sync", s.syncManagedProject)
 	api.HandleFunc("GET /api/v1/me/managed-projects/{id}/sync-runs", s.managedGitSyncRuns)
-	api.HandleFunc("GET /api/v1/me/managed-projects/{id}/graph", s.managedProjectGraph)
+	api.HandleFunc("GET /api/v1/me/managed-projects/{id}/files", s.managedProjectFiles)
 	api.HandleFunc("DELETE /api/v1/me/managed-projects/{id}", s.deleteManagedProject)
 	api.HandleFunc("GET /api/v1/me/auto-purge/preview", s.autoPurgePreview)
 	api.HandleFunc("GET /api/v1/me/ace-usage", s.myBCEUsage)
