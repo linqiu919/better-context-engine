@@ -643,6 +643,48 @@ func (m *Memory) SnapshotExists(_ context.Context, id string) (bool, error) {
 	_, ok := m.snapshots[id]
 	return ok, nil
 }
+func (m *Memory) SnapshotFiles(_ context.Context, snapshotID, modelID string) ([]domain.SnapshotFileInfo, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.snapshots[snapshotID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	byPath := map[string]*domain.SnapshotFileInfo{}
+	for _, name := range s.BlobNames {
+		b, ok := m.blobs[name]
+		if !ok {
+			continue
+		}
+		lp := b.Path
+		if i := strings.IndexByte(lp, '#'); i >= 0 {
+			lp = lp[:i]
+		}
+		entry := byPath[lp]
+		if entry == nil {
+			entry = &domain.SnapshotFileInfo{Path: lp}
+			byPath[lp] = entry
+		}
+		entry.SizeBytes += int64(len(b.Content))
+		for _, c := range m.chunks[name] {
+			entry.ChunkCount++
+			if _, ok := m.vectorForChunk(c.ID, modelID); ok {
+				entry.EmbeddedCount++
+			}
+		}
+	}
+	out := make([]domain.SnapshotFileInfo, 0, len(byPath))
+	for _, f := range byPath {
+		out = append(out, *f)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].SizeBytes != out[j].SizeBytes {
+			return out[i].SizeBytes > out[j].SizeBytes
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out, nil
+}
 
 func (m *Memory) SetUserCheckpoint(_ context.Context, userID, snapshotID string) error {
 	m.mu.Lock()
@@ -704,7 +746,9 @@ func (m *Memory) UserHeldBlobNames(_ context.Context, userID string, names []str
 	held := map[string]bool{}
 	for _, snapID := range m.userSnapshotIDs(userID) {
 		for _, name := range m.snapshots[snapID].BlobNames {
-			held[name] = true
+			if _, exists := m.blobs[name]; exists {
+				held[name] = true
+			}
 		}
 	}
 	out := map[string]bool{}

@@ -300,7 +300,7 @@ func (s *Server) createManagedProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, project)
 }
 
-func (s *Server) managedProjectGraph(w http.ResponseWriter, r *http.Request) {
+func (s *Server) managedProjectFiles(w http.ResponseWriter, r *http.Request) {
 	project, err := s.store.ManagedProjectByID(r.Context(), currentUser(r).ID, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -314,7 +314,7 @@ func (s *Server) managedProjectGraph(w http.ResponseWriter, r *http.Request) {
 		writeErrorCode(w, http.StatusConflict, errProjectNotReady, "project has not been published yet")
 		return
 	}
-	s.serveSnapshotGraph(w, r, project.SnapshotID)
+	s.serveSnapshotFiles(w, r, project.SnapshotID)
 }
 
 // deleteManagedProject mirrors deleteMyBCEProject: the row goes in the

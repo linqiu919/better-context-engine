@@ -369,6 +369,15 @@ type BCEProjectRef struct {
 	SnapshotID string
 }
 
+// SnapshotFileInfo is one logical file's index summary within a snapshot
+// (path#chunkNofM pseudo-paths collapsed into a single row).
+type SnapshotFileInfo struct {
+	Path          string `json:"path"`
+	SizeBytes     int64  `json:"size_bytes"`
+	ChunkCount    int    `json:"chunk_count"`
+	EmbeddedCount int    `json:"embedded_count"`
+}
+
 // BCEProjectLabel is the human label of a project row: the bare name, or
 // "name (branch)" once a git-aware client reported the branch. Activity jobs
 // and audit entries carry this label.

@@ -320,3 +320,14 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 	}
 	return checks
 }
+
+func truncateRunes(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= limit {
+		return s
+	}
+	return string(r[:limit]) + "…"
+}
