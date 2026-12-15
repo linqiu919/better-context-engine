@@ -275,17 +275,6 @@ func (m *Memory) ListRepositories(_ context.Context, ownerID string, all bool) (
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
 	return out, nil
 }
-func (m *Memory) PutBlob(_ context.Context, b domain.Blob) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if existing, ok := m.blobs[b.Name]; !ok {
-		m.blobs[b.Name] = b
-	} else if b.CreatedAt.After(existing.CreatedAt) {
-		existing.CreatedAt = b.CreatedAt
-		m.blobs[b.Name] = existing
-	}
-	return nil
-}
 func (m *Memory) PutBlobWithChunks(_ context.Context, b domain.Blob, chunks []domain.Chunk, postings []domain.ChunkPosting) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1062,9 +1051,6 @@ func (m *Memory) BCEUsageDaily(_ context.Context, userID string, days int) ([]do
 }
 func quotaDayPrefix(userID string) string {
 	return userID + "|" + QuotaDay(time.Now()).Format("2006-01-02") + "|"
-}
-func (m *Memory) IncQuotaUsage(ctx context.Context, userID, kind string) error {
-	return m.AddQuotaUsage(ctx, userID, kind, 1)
 }
 func (m *Memory) AddQuotaUsage(_ context.Context, userID, kind string, n int64) error {
 	m.mu.Lock()

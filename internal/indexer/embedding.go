@@ -29,8 +29,26 @@ type EmbeddingConfig struct {
 	// spread across the accounts' separate TPM pools instead of exhausting one.
 	APIKeys    []string
 	// Dimensions is optional (0 = the model's default width). When set it is
-	// requested from OpenAI-compatible providers and enforced on the result.
-	Dimensions int
+	// requested from OpenAI-compatible providers using DimensionsField and
+	// enforced on the result.
+	Dimensions      int
+	InputType       bool
+	DimensionsField string
+}
+
+// EmbeddingDimensionsFields lists the accepted JSON field names for requesting
+// a custom embedding width from OpenAI-compatible endpoints.
+var EmbeddingDimensionsFields = []string{"dimensions", "output_dimension"}
+
+// NormalizeEmbeddingDimensionsField returns a valid dimensions parameter name,
+// defaulting to the standard OpenAI "dimensions" field.
+func NormalizeEmbeddingDimensionsField(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "output_dimension":
+		return "output_dimension"
+	default:
+		return "dimensions"
+	}
 }
 
 // requestDimensions is the width to ask for and enforce; 0 keeps the
@@ -100,6 +118,10 @@ func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
 	if dims, err := strconv.Atoi(strings.TrimSpace(values["embedding_dimensions"])); err == nil && dims >= 0 {
 		cfg.Dimensions = dims
 	}
+	if v := strings.TrimSpace(values["embedding_input_type"]); v != "" {
+		cfg.InputType, _ = strconv.ParseBool(v)
+	}
+	cfg.DimensionsField = NormalizeEmbeddingDimensionsField(values["embedding_dimensions_field"])
 	return cfg
 }
 
@@ -230,8 +252,8 @@ func embedQuery(ctx context.Context, cfg EmbeddingConfig, query string) ([]float
 	case strings.Contains(model, "nomic-embed-code") || strings.Contains(model, "coderankembed"):
 		query = "Represent this query for searching relevant code: " + query
 	}
-	// Voyage models take no text prefix; the query/document asymmetry rides
-	// the input_type field instead (see embedOpenAI).
+	// Providers using input_type for query/document asymmetry opt in via the
+	// embedding_input_type setting rather than a text prefix (see embedOpenAI).
 	vectors, err := embedTextsKind(ctx, cfg, []string{query}, "query")
 	if err != nil {
 		return nil, err
@@ -260,7 +282,7 @@ type queryEmbedLRU struct {
 }
 
 func queryEmbedCacheKey(cfg EmbeddingConfig, query string) string {
-	return fmt.Sprintf("%s|%s|%s|%d|%s", cfg.Provider, cfg.URL, cfg.Model, cfg.requestDimensions(), query)
+	return fmt.Sprintf("%s|%s|%s|%d|%t|%s|%s", cfg.Provider, cfg.URL, cfg.Model, cfg.requestDimensions(), cfg.InputType, NormalizeEmbeddingDimensionsField(cfg.DimensionsField), query)
 }
 
 func (c *queryEmbedLRU) get(key string) ([]float32, bool) {
@@ -351,21 +373,16 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 		url += "/v1"
 	}
 	body := map[string]any{"model": cfg.Model, "input": inputs}
-	// Voyage carries the query/document retrieval asymmetry in input_type
-	// rather than a text prefix. Gated on the model family: other
-	// OpenAI-compatible servers may reject unknown fields.
-	voyage := strings.HasPrefix(strings.ToLower(cfg.Model), "voyage")
-	if kind != "" && voyage {
+	// Asymmetric retrieval providers can opt in to receiving input_type
+	// ("query" / "document") via settings; off by default because strict
+	// OpenAI-compatible gateways may reject unknown fields.
+	if kind != "" && cfg.InputType {
 		body["input_type"] = kind
 	}
 	// Only when a width is configured: fixed-width models may reject the
-	// field. Voyage names it output_dimension; others use dimensions.
+	// field. Field name is configurable ("dimensions" or "output_dimension").
 	if d := cfg.requestDimensions(); d > 0 {
-		if voyage {
-			body["output_dimension"] = d
-		} else {
-			body["dimensions"] = d
-		}
+		body[NormalizeEmbeddingDimensionsField(cfg.DimensionsField)] = d
 	}
 	if err := postJSON(ctx, url+"/embeddings", cfg.apiKey(), body, &response); err != nil {
 		return nil, err

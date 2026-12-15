@@ -28,9 +28,12 @@ export function InfrastructurePage(){
   const save=async()=>{
     if(!settings)return
     if(settings.reranker_enabled&&settings.reranker_separate&&!settings.reranker_url.trim()){setSaved(false);setError(t('A separate reranker needs its own service URL.'));return}
+    const coarseMode=settings.vector_coarse_mode||'on'
+    if(coarseMode!=='off'&&(settings.vector_coarse_n<200||settings.vector_coarse_n>20000)){setSaved(false);setError(t('Coarse candidates (N) must be between 200 and 20000.'));return}
     setBusy(true);setSaved(false);setError('')
     try{
       const payload:Record<string,unknown>={...settings}
+      if(coarseMode==='off'&&(settings.vector_coarse_n<200||settings.vector_coarse_n>20000))delete payload.vector_coarse_n
       delete payload.embedding_api_key
       delete payload.enhancer_api_key
       delete payload.embedding_api_key_masked
@@ -80,6 +83,23 @@ export function InfrastructurePage(){
               <Setting label={t('Embedding model')}><input value={settings.embedding_model} onChange={e=>update('embedding_model',e.target.value)} placeholder="voyage-code-4"/></Setting>
               <Setting label={t('Dimensions')}><input type="number" min="128" max="8192" value={settings.embedding_dimensions||''} placeholder={t('Model default')} onChange={e=>update('embedding_dimensions',Number(e.target.value)||0)}/></Setting>
             </div>
+            {settings.embedding_provider!=='ollama'&&<div className="mc-feature">
+              <div className="mc-feature-head">
+                <div>
+                  <strong>{t('Distinguish query & document (input_type)')}</strong>
+                  <small>{t('Tell the model whether each input is a search query or code document. Enable for Voyage AI, Canto, etc.; keep off for standard OpenAI endpoints.')}</small>
+                </div>
+                <label className="toggle"><input type="checkbox" checked={settings.embedding_input_type} onChange={e=>update('embedding_input_type',e.target.checked)}/><span/></label>
+              </div>
+              {settings.embedding_dimensions>0&&<div className="mc-subfeature">
+                <Setting label={t('Dimensions field')}>
+                  <select value={settings.embedding_dimensions_field||'dimensions'} onChange={e=>update('embedding_dimensions_field',e.target.value)}>
+                    <option value="dimensions">dimensions ({t('Standard OpenAI')})</option>
+                    <option value="output_dimension">output_dimension ({t('Voyage AI')})</option>
+                  </select>
+                </Setting>
+              </div>}
+            </div>}
             <div className="mc-feature">
               <div className="mc-feature-head">
                 <div>
@@ -146,6 +166,26 @@ export function InfrastructurePage(){
           </div>
           <ModelTest target="language" settings={settings}/>
         </section>
+      </div>
+      <div className="mc-feature coarse-panel">
+        <div className="mc-feature-head coarse-head">
+          <div>
+            <strong>{t('Vector coarse search')}</strong>
+            <small>{t('Shortlist nearest chunks with 1-bit vector sketches before exact cosine scoring to speed up large repositories.')}</small>
+          </div>
+          <div className="coarse-controls">
+            <Setting label={t('Mode')}>
+              <select value={settings.vector_coarse_mode||'on'} onChange={e=>update('vector_coarse_mode',e.target.value)}>
+                <option value="on">{t('Enabled (default)')}</option>
+                <option value="shadow">{t('Shadow (log only)')}</option>
+                <option value="off">{t('Disabled')}</option>
+              </select>
+            </Setting>
+            {(settings.vector_coarse_mode||'on')!=='off'&&<Setting label={t('Coarse candidates (N)')}>
+              <input type="number" min="200" max="20000" value={settings.vector_coarse_n||''} placeholder="1000" onChange={e=>update('vector_coarse_n',Number(e.target.value)||0)}/>
+            </Setting>}
+          </div>
+        </div>
       </div>
       {error&&<p className="form-error">{error}</p>}
       <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto type="secondary" loading={busy} onClick={save}>{t('Save configuration')}</Button></div>

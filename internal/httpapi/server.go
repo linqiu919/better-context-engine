@@ -182,7 +182,6 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/admin/index-jobs", s.adminOnly(s.adminJobs))
 	api.HandleFunc("POST /api/v1/admin/index-jobs/{id}/retry", s.adminOnly(s.retryJob))
 	api.HandleFunc("POST /api/v1/admin/index-jobs/{id}/cancel", s.adminOnly(s.cancelJob))
-	api.HandleFunc("GET /api/v1/admin/infrastructure", s.adminOnly(s.infrastructure))
 	api.HandleFunc("GET /api/v1/admin/settings/retrieval", s.adminOnly(s.getRetrievalSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/retrieval", s.adminOnly(s.updateRetrievalSettings))
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/test", s.adminOnly(s.testRetrievalSettings))

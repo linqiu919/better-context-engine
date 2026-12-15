@@ -30,8 +30,8 @@ type OrphanCollector interface {
 // VectorScores narrowed by the sketch: only the n hash-keyed chunks nearest by
 // hamming distance (plus legacy and sketch-less ones) get exact scores;
 // skipped lists the chunks that do have a vector but fell outside the n, so
-// callers must not treat them as missing. Approximate by design — callers opt
-// in through the vector_coarse_mode setting.
+// callers must not treat them as missing. Approximate by design — controlled
+// through the vector_coarse_mode setting (enabled by default).
 type CoarseVectorScorer interface {
 	CoarseVectorScores(ctx context.Context, chunks []domain.Chunk, modelID string, query []float32, n int) (scores map[string]float64, skipped []string, err error)
 }
@@ -76,7 +76,6 @@ type Store interface {
 	UpdateRepositoryLatency(context.Context, string, float64, time.Time) error
 	RepositoryByID(context.Context, string) (domain.Repository, error)
 	ListRepositories(context.Context, string, bool) ([]domain.Repository, error)
-	PutBlob(context.Context, domain.Blob) error
 	// PutBlobWithChunks atomically persists a blob together with its chunks and
 	// postings so a mid-upload failure cannot leave a chunk-less zombie blob.
 	PutBlobWithChunks(context.Context, domain.Blob, []domain.Chunk, []domain.ChunkPosting) error
@@ -284,9 +283,6 @@ type Store interface {
 	BCEUsageDaily(context.Context, string, int) ([]domain.BCEUsageDay, error)
 	// Quota counters are kept separate from ace_usage on purpose: an admin
 	// reset clears today's allowance without erasing usage statistics.
-	// IncQuotaUsage adds one to today's (user, kind) counter; kinds are
-	// retrieval/enhance/upload.
-	IncQuotaUsage(context.Context, string, string) error
 	// AddQuotaUsage adds n to today's (user, kind) counter — used by the
 	// upload_bytes volume counter, the persistent backstop of the storage
 	// ceiling (pre-archival uploads are invisible to snapshot aggregates).

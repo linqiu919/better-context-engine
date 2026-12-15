@@ -304,24 +304,25 @@ func chunkStatsKey(c *candidate) string {
 	return c.chunk.ID
 }
 
-// indexPostings computes the persisted inverted-index rows for freshly
-// chunked blob content, stamps each chunk's TokenCount, and fingerprints each
-// chunk with its content hash (path + chunk text) — the key that lets edits
-// which leave a chunk untouched reuse its embedding vector instead of paying
-// the embedding API again for every chunk of the file.
-func indexPostings(path, content string, chunks []domain.Chunk) ([]domain.Chunk, []domain.ChunkPosting) {
+// stampChunks fingerprints freshly chunked blob content with each chunk's
+// content hash (path + chunk text) and TokenCount, and returns pre-built
+// tfLRUEntry items so the caller can warm tfCache right after ingest.
+// Content hashes let edits that leave a chunk untouched reuse both its
+// embedding vector and its cached BM25 term frequencies without writing the
+// legacy multi-gigabyte chunk_postings table.
+func stampChunks(path, content string, chunks []domain.Chunk) ([]domain.Chunk, []tfLRUEntry) {
 	lines := strings.Split(content, "\n")
-	postings := []domain.ChunkPosting{}
+	tfEntries := make([]tfLRUEntry, 0, len(chunks))
 	for i := range chunks {
 		text := chunkTextLines(lines, chunks[i])
 		chunks[i].ContentHash = chunkContentHash(path, text)
 		stats := newChunkStats(text)
 		chunks[i].TokenCount = stats.length
-		for _, entry := range stats.terms {
-			postings = append(postings, domain.ChunkPosting{ChunkID: chunks[i].ID, Term: entry.term, TF: int(entry.tf)})
+		if chunks[i].ContentHash != "" {
+			tfEntries = append(tfEntries, tfLRUEntry{key: chunks[i].ContentHash, stats: stats})
 		}
 	}
-	return chunks, postings
+	return chunks, tfEntries
 }
 
 // chunkContentHash fingerprints (path, chunk text). The path is part of the

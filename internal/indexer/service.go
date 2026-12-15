@@ -214,7 +214,7 @@ func (s *Service) InvalidateSettingsCache() {
 func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 	ecfg := s.embeddingConfig(ctx)
 	rcfg := s.rerankConfig(ctx)
-	fp := fmt.Sprintf("%s|%s|%d|%t|%s|%s|%d", ecfg.Provider, ecfg.Model, ecfg.Dimensions, rcfg.Enabled, rcfg.URL, rcfg.Model, rcfg.TopK)
+	fp := fmt.Sprintf("%s|%s|%d|%t|%t|%s|%s|%d", ecfg.Provider, ecfg.Model, ecfg.Dimensions, ecfg.InputType, rcfg.Enabled, rcfg.URL, rcfg.Model, rcfg.TopK)
 	// Coarse scoring can change results, so cached answers never cross the
 	// switch; off and shadow keep the exact path and the old fingerprint.
 	if mode, n := s.vectorCoarse(ctx); mode == "on" {
@@ -294,12 +294,20 @@ func (s *Service) UploadBlobs(ctx context.Context, inputs []FileInput) ([]string
 			defer func() { <-ingestSem }()
 			name := names[i]
 			var chunks []domain.Chunk
-			var postings []domain.ChunkPosting
+			var tfEntries []tfLRUEntry
 			if !toolPathExcluded(input.Path) {
-				chunks, postings = indexPostings(input.Path, input.Content, ChunkBlob(name, input.Path, input.Content))
+				chunks, tfEntries = stampChunks(input.Path, input.Content, ChunkBlob(name, input.Path, input.Content))
 			}
 			// One transaction: a mid-upload failure cannot leave a chunk-less blob.
-			return s.store.PutBlobWithChunks(ctx, domain.Blob{Name: name, Path: input.Path, Content: input.Content, CreatedAt: now}, chunks, postings)
+			// Postings are no longer written to chunk_postings — BM25 scores from
+			// the bounded in-memory tfCache, which we warm here on success.
+			if err := s.store.PutBlobWithChunks(ctx, domain.Blob{Name: name, Path: input.Path, Content: input.Content, CreatedAt: now}, chunks, nil); err != nil {
+				return err
+			}
+			if len(tfEntries) > 0 {
+				s.tfCache.putBatch(tfEntries)
+			}
+			return nil
 		}()
 		if err != nil {
 			return nil, err

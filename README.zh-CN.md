@@ -35,7 +35,7 @@ Better Context Engine（BCE）以 Go 编写，实时索引代码库，在 5 秒�
 
 **检索**
 
-- **三路召回** – BM25 词法（持久化倒排索引，camelCase/snake_case 拆分）+ 路径/符号结构打分 + 语义向量，RRF 融合。
+- **三路召回** – BM25 词法（内存词频缓存，camelCase/snake_case 拆分）+ 路径/符号结构打分 + 语义向量（默认开启 1-bit 向量粗筛），RRF 融合。
 - **重排与精选** – 交叉编码器重排，再做每文件上限、相邻片段合并、小片段扩展。
 - **始终可用** – 语义打分经 pgvector 在库内完成；各模型通路独立冷却降级，词法/结构两路始终可用。
 - **请求合并与缓存** – 并发的相同请求合并为一次执行；配置 Redis 后，同一快照下的相同问题还可直接命中缓存。
@@ -49,7 +49,7 @@ Better Context Engine（BCE）以 Go 编写，实时索引代码库，在 5 秒�
 
 **接入与安全**
 
-- **检索端点** – `/blobs/missing`（探测缺失内容，只传差异）、`/batch-upload`、`/agents/codebase-retrieval`（未知 checkpoint 返回 `410`）、`/prompt-enhancer`，兼容 ace-tool-rs 类客户端。
+- **检索端点** – `/blobs/missing`（探测缺失内容，只传差异）、`/batch-upload`、`/checkpoint-blobs`（增量同步检查点）、`/agents/codebase-retrieval`（未知 checkpoint 返回 `410`）、`/prompt-enhancer`，兼容 ace-tool-rs 类客户端。
 - **令牌与配额** – 个人令牌（`bce_`）与受限 API 令牌（`bcek_`，可限定检索/推送权限、云端项目白名单与有效期，仅存 SHA-256），按用户限 RPM、每日次数与存储上限。
 - **注册与登录** – 邮箱验证码自助注册（Turnstile 人机校验、邮箱域名白名单）与 LinuxDo OAuth 登录；未配置对应变量时入口自动隐藏。
 - **安全加固** – Argon2id 密码、CSRF 防护、RBAC、审计日志。
@@ -57,7 +57,7 @@ Better Context Engine（BCE）以 Go 编写，实时索引代码库，在 5 秒�
 **控制台**
 
 - **工作区** – 概览 / 我的项目 / 检索调试（片段归因、评测用例）/ MCP 用量 / 账户设置。
-- **管理后台** – 用户管理 / 数据分析 / 全部项目 / MCP 管理 / 系统设置（模型与注册开关）/ 配额与限流 / 公告管理 / 审计日志。
+- **管理后台** – 用户管理 / 数据分析 / 全部项目 / MCP 管理 / 系统设置（模型、向量粗筛与系统开关）/ 配额与限流 / 公告管理 / 审计日志。
 - **单二进制** – 中英双语、明暗主题；前端经 `go:embed` 嵌入。
 
 ## 概览
@@ -81,7 +81,7 @@ sequenceDiagram
   participant M as 模型端点
   C->>S: /blobs/missing（探测内容哈希）
   C->>S: /batch-upload（只传差异）
-  S->>DB: 加密 + AST 分块 + 倒排
+  S->>DB: 加密 + AST 分块
   S-->>M: 嵌入（后台）
   C->>S: /agents/codebase-retrieval（checkpoint, query）
   S->>DB: BM25 + 结构 + 向量打分
@@ -90,7 +90,7 @@ sequenceDiagram
 ```
 
 1. 客户端对工作区计算哈希，只上传服务端尚未持有的 blob。
-2. 入库时先写词法倒排，项目立即可检索；向量在后台补齐。
+2. 入库时先写 AST 分块，项目立即可检索；向量在后台补齐。
 3. 检索融合词法、结构、语义三路召回，重排后精选片段输出。
 4. 首轮匹配偏弱时进入宽泛模式：LLM 子查询分解、清单文件结构先验、骨架化摘录。
 
@@ -157,7 +157,7 @@ sequenceDiagram
 | 提示增强 | `google/gemini-4-hydrogen`（服务商顺序 `google-ai-studio,google-vertex`） | OpenRouter |
 | 代码摘要 | `deepseek/deepseek-v4.1-flash-1017`（每轮预算 10 次） | OpenRouter |
 
-Voyage 的代码专用模型在代码检索场景表现更好。嵌入与重排共用 `https://api.voyageai.com/v1` 端点和 Key，query/document 非对称经 `input_type` 自动处理。增强与摘要走独立提供方，在 **系统设置 → 检索配置** 中配置。
+Voyage 的代码专用模型在代码检索场景表现更好。嵌入与重排共用 `https://api.voyageai.com/v1` 端点和 Key，在 **系统设置 → 检索配置** 中开启 **区分查询与文档（`input_type`）**（若显式指定自定义维度，同时将 **维度参数字段** 选为 `output_dimension`）。增强与摘要在同一页面配置独立提供方。
 
 ### 推荐自部署模型
 
@@ -167,7 +167,7 @@ Voyage 的代码专用模型在代码检索场景表现更好。嵌入与重排�
 
 | 通路 | 模型 | 说明 |
 | :--- | :--- | :--- |
-| Embedding | `voyage-canto-0.6b`（1024 维） | 保留 `voyage-` 前缀，让 BCE 自动按 `input_type`（`query` / `document`）区分查询与文档 |
+| Embedding | `canto-0.6b`（1024 维） | 在 **系统设置 → 检索配置** 中开启 **区分查询与文档（`input_type`）**，使 BCE 按 `query` / `document` 区分查询与文档 |
 | 重排 | `canto-0.6b`（Top-K 16–24） | 与嵌入共用同一权重和端点；也可开启 **独立重排服务** 混搭云端 `rerank-3`（Top-K 50），兼顾零向量成本与更低延迟、跨仓校准 |
 
 > [!TIP]

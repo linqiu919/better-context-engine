@@ -35,7 +35,7 @@ Better Context Engine (BCE) is written in Go. It indexes codebases in real time 
 
 **Retrieval**
 
-- **Three-way recall** – BM25 lexical search (persistent inverted index, camelCase/snake_case splitting) + path/symbol structural scoring + semantic vectors, fused with RRF.
+- **Three-way recall** – BM25 lexical search (in-memory TF cache, camelCase/snake_case splitting) + path/symbol structural scoring + semantic vectors (with 1-bit binary-quantized coarse screening enabled by default), fused with RRF.
 - **Rerank & curation** – cross-encoder reranking, then per-file caps, adjacent-fragment merging and small-fragment expansion.
 - **Always available** – semantic scoring runs inside PostgreSQL via pgvector; each model path degrades independently with cooldowns, so lexical/structural retrieval never goes down.
 - **Request merging & cache** – concurrent identical requests collapse into one run; with Redis configured, a repeated question on the same snapshot is also served from cache.
@@ -49,7 +49,7 @@ Better Context Engine (BCE) is written in Go. It indexes codebases in real time 
 
 **Integration & security**
 
-- **Endpoints** – `/blobs/missing` (probe for missing content, upload only the diff), `/batch-upload`, `/agents/codebase-retrieval` (`410` for unknown checkpoints), `/prompt-enhancer`; compatible with ace-tool-rs-style clients.
+- **Endpoints** – `/blobs/missing` (probe for missing content, upload only the diff), `/batch-upload`, `/checkpoint-blobs` (incremental checkpoint delta sync), `/agents/codebase-retrieval` (`410` for unknown checkpoints), `/prompt-enhancer`; compatible with ace-tool-rs-style clients.
 - **Tokens & quotas** – personal tokens (`bce_`) and restricted API tokens (`bcek_`, scoped to search/push, optional cloud-project allowlist and expiry, stored as SHA-256), with per-user RPM, daily allowance and storage ceiling.
 - **Sign-up & login** – self-service sign-up with email verification codes (Turnstile check, email-domain allowlist) and LinuxDo OAuth login; each entry point stays hidden until its variables are configured.
 - **Hardening** – Argon2id passwords, CSRF protection, RBAC, audit log.
@@ -57,7 +57,7 @@ Better Context Engine (BCE) is written in Go. It indexes codebases in real time 
 **Console**
 
 - **Workspace** – overview / my projects / retrieval debugger (fragment attribution, eval cases) / MCP usage / account settings.
-- **Admin** – users / analytics / all projects / MCP management / system settings (models & registration) / quotas / announcements / audit log.
+- **Admin** – users / analytics / all projects / MCP management / system settings (models, vector coarse search & switches) / quotas / announcements / audit log.
 - **Single binary** – English & Chinese, light & dark themes; the frontend is embedded via `go:embed`.
 
 ## Overview
@@ -81,7 +81,7 @@ sequenceDiagram
   participant M as Model endpoint
   C->>S: /blobs/missing (probe content hashes)
   C->>S: /batch-upload (only the diff)
-  S->>DB: encrypt + AST chunk + postings
+  S->>DB: encrypt + AST chunk
   S-->>M: embeddings (background)
   C->>S: /agents/codebase-retrieval (checkpoint, query)
   S->>DB: BM25 + structure + vector scores
@@ -90,7 +90,7 @@ sequenceDiagram
 ```
 
 1. The client hashes the workspace and uploads only the blobs the server does not already hold.
-2. Lexical postings are written on ingest, so a project is searchable immediately; vectors are filled in the background.
+2. AST chunks are written on ingest, so a project is searchable immediately; vectors are filled in the background.
 3. A retrieval fuses lexical, structural and semantic recall, reranks the candidates and curates the excerpts.
 4. A weak first-pass match switches to broad mode: LLM sub-query decomposition, manifest priors and skeleton excerpts.
 
@@ -157,7 +157,7 @@ The default endpoint is SiliconFlow (`api.siliconflow.cn/v1`); a single `MODEL_A
 | Prompt enhancer | `google/gemini-4-hydrogen` (provider order `google-ai-studio,google-vertex`) | OpenRouter |
 | Chunk summaries | `deepseek/deepseek-v4.1-flash-1017` (budget 10 per round) | OpenRouter |
 
-Voyage's code-specialized models perform noticeably better for code retrieval. Embedding and reranker share the `https://api.voyageai.com/v1` endpoint and key, and the query/document asymmetry is handled automatically via `input_type`. The enhancer/summary path uses its own provider, configured under **System settings → Retrieval configuration**.
+Voyage's code-specialized models perform noticeably better for code retrieval. Embedding and reranker share the `https://api.voyageai.com/v1` endpoint and key; under **System settings → Retrieval configuration**, enable **Distinguish query & document (`input_type`)** (and set **Dimensions field** to `output_dimension` when specifying a custom dimension). The enhancer/summary path uses its own provider in the same page.
 
 ### Recommended self-hosted model
 
@@ -167,7 +167,7 @@ For local or private-network deployments without cloud embedding/rerank API cost
 
 | Path | Model | Notes |
 | :--- | :--- | :--- |
-| Embedding | `voyage-canto-0.6b` (1024 dims) | Keep the `voyage-` prefix so BCE automatically passes `input_type` (`query` / `document`) |
+| Embedding | `canto-0.6b` (1024 dims) | Enable **Distinguish query & document (`input_type`)** under **System settings → Retrieval configuration** so BCE passes `query` / `document` |
 | Reranker | `canto-0.6b` (Top-K 16–24) | Shares the same checkpoint and endpoint; or enable **Separate reranker service** to pair local `Canto-0.6B` embeddings with cloud `rerank-3` (Top-K 50) for lower latency and cross-repo calibration |
 
 > [!TIP]

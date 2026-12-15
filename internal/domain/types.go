@@ -420,9 +420,22 @@ type RetrievalSettings struct {
 	EmbeddingURL        string `json:"embedding_url"`
 	EmbeddingModel      string `json:"embedding_model"`
 	// EmbeddingDimensions is optional: 0 keeps the model's default width;
-	// a value is requested from the provider (output_dimension on Voyage,
-	// dimensions elsewhere) and enforced on the returned vectors.
+	// a value is requested from the provider (using EmbeddingDimensionsField,
+	// default "dimensions") and enforced on the returned vectors.
 	EmbeddingDimensions int `json:"embedding_dimensions"`
+	// EmbeddingInputType controls whether /v1/embeddings requests include
+	// input_type ("query" / "document") for asymmetric retrieval providers
+	// (e.g. Voyage AI, Canto). Off by default for strict OpenAI gateways.
+	EmbeddingInputType bool `json:"embedding_input_type"`
+	// EmbeddingDimensionsField selects the JSON field name used when
+	// EmbeddingDimensions > 0: "dimensions" (OpenAI default) or
+	// "output_dimension" (e.g. Voyage AI).
+	EmbeddingDimensionsField string `json:"embedding_dimensions_field"`
+	// VectorCoarseMode controls 1-bit sketch pre-selection before exact vector
+	// scoring: "on" (default), "shadow" (exact results + background recall log),
+	// or "off". VectorCoarseN is how many sketch-nearest chunks get exact scores.
+	VectorCoarseMode string `json:"vector_coarse_mode"`
+	VectorCoarseN    int    `json:"vector_coarse_n"`
 	// The reranker shares the embedding provider/URL/key; it only carries its
 	// own model name and top-K.
 	RerankerEnabled bool   `json:"reranker_enabled"`
