@@ -13,31 +13,49 @@ import (
 )
 
 // Coarse vector scoring (sketch pre-selection + exact re-score) trades a small
-// recall risk for reading a fraction of the TOASTed full vectors. It is
-// approximate, so it is opt-in through system_settings:
+// recall risk for reading a fraction of the TOASTed full vectors. Controlled
+// through system_settings:
 //
-//	vector_coarse_mode = off (default) | shadow | on
+//	vector_coarse_mode = on (default) | shadow | off
 //	vector_coarse_n    = how many sketch-nearest chunks get exact scores
 //
 // shadow keeps results exact and re-runs the coarse path in the background,
 // logging how much of the exact semantic top-rankDepth it would have kept;
 // its timing is optimistic (the exact read just warmed the same pages).
 const (
-	defaultCoarseN = 1000
-	minCoarseN     = 2 * rankDepth
+	DefaultVectorCoarseMode = "on"
+	DefaultVectorCoarseN    = 1000
+	MinVectorCoarseN        = 2 * rankDepth
+	MaxVectorCoarseN        = 20000
 )
+
+// VectorCoarseModes lists the accepted vector_coarse_mode setting values.
+var VectorCoarseModes = []string{"on", "shadow", "off"}
+
+// NormalizeVectorCoarseMode resolves a stored vector_coarse_mode value;
+// unset or unrecognized values default to "on".
+func NormalizeVectorCoarseMode(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "on", "shadow", "off":
+		return strings.TrimSpace(raw)
+	default:
+		return DefaultVectorCoarseMode
+	}
+}
+
+// VectorCoarseNValue resolves a stored vector_coarse_n value, clamping to at
+// least MinVectorCoarseN and falling back to DefaultVectorCoarseN when unset.
+func VectorCoarseNValue(raw string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || n <= 0 {
+		n = DefaultVectorCoarseN
+	}
+	return max(n, MinVectorCoarseN)
+}
 
 func (s *Service) vectorCoarse(ctx context.Context) (mode string, n int) {
 	settings := s.cachedSettings(ctx)
-	mode = strings.TrimSpace(settings["vector_coarse_mode"])
-	if mode != "shadow" && mode != "on" {
-		mode = "off"
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(settings["vector_coarse_n"]))
-	if err != nil || n <= 0 {
-		n = defaultCoarseN
-	}
-	return mode, max(n, minCoarseN)
+	return NormalizeVectorCoarseMode(settings["vector_coarse_mode"]), VectorCoarseNValue(settings["vector_coarse_n"])
 }
 
 // vectorScores is the semantic path's store read, routed by vector_coarse_mode.

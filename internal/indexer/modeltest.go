@@ -217,7 +217,15 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 		return []ModelCheck{{Name: "embedding", Model: rs.EmbeddingModel, Detail: err.Error()}}
 	}
 	keys := s.probeKeys(ctx, rs.EmbeddingAPIKey, rs.EmbeddingURL, "embedding_api_key", "embedding_url", s.defaults.EmbeddingURL)
-	ecfg := EmbeddingConfig{Provider: rs.EmbeddingProvider, URL: rs.EmbeddingURL, Model: rs.EmbeddingModel, APIKeys: keys, Dimensions: rs.EmbeddingDimensions}
+	ecfg := EmbeddingConfig{
+		Provider:        rs.EmbeddingProvider,
+		URL:             rs.EmbeddingURL,
+		Model:           rs.EmbeddingModel,
+		APIKeys:         keys,
+		Dimensions:      rs.EmbeddingDimensions,
+		InputType:       rs.EmbeddingInputType,
+		DimensionsField: rs.EmbeddingDimensionsField,
+	}
 	checks := []ModelCheck{runCheck(ctx, "embedding", rs.EmbeddingModel, func(ctx context.Context) (string, error) {
 		vector, err := embedQuery(ctx, ecfg, "where is the http request handler")
 		if err != nil {

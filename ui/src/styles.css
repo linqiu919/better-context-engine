@@ -523,18 +523,35 @@ body {
   min-width: 0;
 }
 /* Single-row page header: title + inline muted description, actions right.
-   The section eyebrow was dropped — the topbar crumb already carries it. */
+   Pinned directly beneath the sticky topbar so long pages keep their title
+   and header actions visible while scrolling. The ::before backdrop extends
+   across the horizontal page padding to mask card shadows sliding underneath
+   while keeping border-bottom aligned with the content column. */
 .page-header {
+  position: sticky;
+  top: var(--topbar-h);
+  z-index: 15;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px 24px;
+  margin-top: calc(var(--page-pad) * -1);
   margin-bottom: 22px;
-  padding-bottom: 14px;
+  padding: 22px 0 14px;
   border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
   width: 100%;
   max-width: 100%;
+}
+.page-header::before {
+  content: "";
+  position: absolute;
+  inset: -1px calc(var(--page-pad) * -1) 0;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(12px) saturate(1.5);
+  -webkit-backdrop-filter: blur(12px) saturate(1.5);
+  z-index: -1;
+  pointer-events: none;
 }
 /* 页头下的信息提示条（如：我的项目页首次检索索引耗时提示） */
 .page-hint {
@@ -967,7 +984,6 @@ code::after {
 .page-users .data-table td { padding-top: 19px; padding-bottom: 19px; }
 .data-table tbody tr { cursor: default; transition: background .1s; }
 .data-table tbody tr:hover { background: var(--surface-2); }
-.data-table tbody tr.clickable { cursor: pointer; }
 .data-table td:last-child {
   white-space: nowrap;
 }
@@ -1784,6 +1800,30 @@ code::after {
   gap: 12px;
   padding-top: 12px;
   border-top: 1px dashed var(--line);
+}
+.coarse-panel {
+  margin-top: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.coarse-head {
+  flex-wrap: wrap;
+  gap: 14px 20px;
+}
+.coarse-head > div:first-child {
+  flex: 1 1 280px;
+}
+.coarse-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.coarse-controls .setting-field {
+  min-width: 170px;
+}
+.coarse-controls input[type="number"] {
+  width: 132px;
 }
 .settings-section + .settings-section {
   margin-top: 22px;
@@ -3406,6 +3446,9 @@ html[lang="en"] .slogan em { font-size: .8em; }
   :root { --page-pad: 26px; }
   .settings-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .model-cards { grid-template-columns: 1fr; }
+  .coarse-controls { width: 100%; }
+  .coarse-controls .setting-field { flex: 1 1 160px; }
+  .coarse-controls input[type="number"] { width: 100%; }
   .result-summary { gap: 16px; }
   .search-workbench {
     grid-template-columns: minmax(220px, 270px) minmax(0, 1fr);
@@ -3527,7 +3570,9 @@ html[lang="en"] .slogan em { font-size: .8em; }
   .page-header {
     flex-direction: column;
     align-items: stretch;
+    margin-top: -24px;
     margin-bottom: 22px;
+    padding-top: 16px;
   }
   /* .page-header-copy's 220px flex-basis is a WIDTH hint for the desktop
      row layout; once the header goes column the main axis is vertical and
@@ -3736,7 +3781,7 @@ html[lang="en"] .slogan em { font-size: .8em; }
 /* 账户页紧凑化：压缩卡片内边距与留白，让两行卡片在常规视口内完整
    显示、不出现页面滚动条。仅作用于 page-account，不影响其他页面。 */
 .page-container.page-account { padding-top: 30px; padding-bottom: 26px; }
-.page-account .page-header { margin-bottom: 14px; padding-bottom: 10px; }
+.page-account .page-header { margin-top: -30px; margin-bottom: 14px; padding-top: 20px; padding-bottom: 10px; }
 .page-account .panel-head { min-height: 38px; padding: 6px 15px; }
 .page-account .panel-body { padding: 13px 15px; }
 .page-account .settings-intro { margin-bottom: 10px; }

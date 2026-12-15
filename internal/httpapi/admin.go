@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -268,10 +269,6 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, job)
 }
 
-func (s *Server) infrastructure(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"settings": redactRetrievalSettings(s.retrievalSettings(r.Context()))})
-}
-
 func (s *Server) retrievalSettings(ctx context.Context) domain.RetrievalSettings {
 	values, _ := s.store.GetSettings(ctx)
 	get := func(key, def string) string {
@@ -295,11 +292,15 @@ func (s *Server) retrievalSettings(ctx context.Context) domain.RetrievalSettings
 		return v
 	}
 	return domain.RetrievalSettings{
-		EmbeddingProvider:       get("embedding_provider", s.config.EmbeddingProvider),
-		EmbeddingURL:            get("embedding_url", s.config.EmbeddingURL),
-		EmbeddingModel:          get("embedding_model", s.config.EmbeddingModel),
-		EmbeddingDimensions:     embeddingDimensionsValue(values["embedding_dimensions"], s.config.EmbeddingDimensions),
-		RerankerEnabled:         getBool("reranker_enabled", true),
+		EmbeddingProvider:        get("embedding_provider", s.config.EmbeddingProvider),
+		EmbeddingURL:             get("embedding_url", s.config.EmbeddingURL),
+		EmbeddingModel:           get("embedding_model", s.config.EmbeddingModel),
+		EmbeddingDimensions:      embeddingDimensionsValue(values["embedding_dimensions"], s.config.EmbeddingDimensions),
+		EmbeddingInputType:       getBool("embedding_input_type", false),
+		EmbeddingDimensionsField: indexer.NormalizeEmbeddingDimensionsField(values["embedding_dimensions_field"]),
+		VectorCoarseMode:         indexer.NormalizeVectorCoarseMode(values["vector_coarse_mode"]),
+		VectorCoarseN:            indexer.VectorCoarseNValue(values["vector_coarse_n"]),
+		RerankerEnabled:          getBool("reranker_enabled", true),
 		RerankerModel:           get("reranker_model", s.config.RerankerModel),
 		RerankerTopK:            getInt("reranker_top_k", s.config.RerankerTopK),
 		RerankerSeparate:        getBool("reranker_separate", false),
@@ -417,7 +418,11 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		domain.RetrievalSettings
 		SummaryBudget *int `json:"summary_budget"`
 		// Optional width: 0 clears it back to the model default.
-		EmbeddingDimensions *int `json:"embedding_dimensions"`
+		EmbeddingDimensions      *int    `json:"embedding_dimensions"`
+		EmbeddingInputType       *bool   `json:"embedding_input_type"`
+		EmbeddingDimensionsField *string `json:"embedding_dimensions_field"`
+		VectorCoarseMode         *string `json:"vector_coarse_mode"`
+		VectorCoarseN            *int    `json:"vector_coarse_n"`
 		// The dedicated keys also need present/absent detection: submitting an
 		// explicit empty string clears the override back to the fallback key.
 		EmbeddingAPIKey *string `json:"embedding_api_key"`
@@ -445,6 +450,18 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	}
 	if req.EmbeddingDimensions != nil {
 		current.EmbeddingDimensions = *req.EmbeddingDimensions
+	}
+	if req.EmbeddingInputType != nil {
+		current.EmbeddingInputType = *req.EmbeddingInputType
+	}
+	if req.EmbeddingDimensionsField != nil {
+		current.EmbeddingDimensionsField = strings.TrimSpace(*req.EmbeddingDimensionsField)
+	}
+	if req.VectorCoarseMode != nil {
+		current.VectorCoarseMode = strings.TrimSpace(*req.VectorCoarseMode)
+	}
+	if req.VectorCoarseN != nil {
+		current.VectorCoarseN = *req.VectorCoarseN
 	}
 	current.RerankerEnabled = req.RerankerEnabled
 	current.RerankerSeparate = req.RerankerSeparate
@@ -494,6 +511,18 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "invalid model dimensions or reranker top-k")
 		return
 	}
+	if !slices.Contains(indexer.EmbeddingDimensionsFields, current.EmbeddingDimensionsField) {
+		writeError(w, 400, "embedding dimensions field must be dimensions or output_dimension")
+		return
+	}
+	if !slices.Contains(indexer.VectorCoarseModes, current.VectorCoarseMode) {
+		writeError(w, 400, "vector coarse mode must be on, shadow or off")
+		return
+	}
+	if current.VectorCoarseN < indexer.MinVectorCoarseN || current.VectorCoarseN > indexer.MaxVectorCoarseN {
+		writeError(w, 400, fmt.Sprintf("vector coarse candidates must be between %d and %d", indexer.MinVectorCoarseN, indexer.MaxVectorCoarseN))
+		return
+	}
 	if current.RerankerEnabled && current.RerankerSeparate && current.RerankerURL == "" {
 		writeError(w, 400, "a separate reranker needs its own service URL")
 		return
@@ -510,7 +539,32 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "reasoning tokens must be between 0 and 8192")
 		return
 	}
-	values := map[string]string{"embedding_provider": current.EmbeddingProvider, "embedding_url": current.EmbeddingURL, "embedding_model": current.EmbeddingModel, "embedding_dimensions": strconv.Itoa(current.EmbeddingDimensions), "reranker_enabled": strconv.FormatBool(current.RerankerEnabled), "reranker_model": current.RerankerModel, "reranker_top_k": strconv.Itoa(current.RerankerTopK), "reranker_separate": strconv.FormatBool(current.RerankerSeparate), "reranker_url": current.RerankerURL, "reranker_api_key": current.RerankerAPIKey, "enhancer_provider": current.EnhancerProvider, "enhancer_url": current.EnhancerURL, "enhancer_model": current.EnhancerModel, "summary_model": current.SummaryModel, "summary_budget": strconv.Itoa(current.SummaryBudget), "embedding_api_key": current.EmbeddingAPIKey, "enhancer_api_key": current.EnhancerAPIKey, "enhancer_providers": strings.Join(current.EnhancerProviders, ","), "enhancer_reasoning_effort": current.EnhancerReasoningEffort, "enhancer_reasoning_tokens": strconv.Itoa(current.EnhancerReasoningTokens)}
+	values := map[string]string{
+		"embedding_provider":         current.EmbeddingProvider,
+		"embedding_url":              current.EmbeddingURL,
+		"embedding_model":            current.EmbeddingModel,
+		"embedding_dimensions":       strconv.Itoa(current.EmbeddingDimensions),
+		"embedding_input_type":       strconv.FormatBool(current.EmbeddingInputType),
+		"embedding_dimensions_field": current.EmbeddingDimensionsField,
+		"vector_coarse_mode":         current.VectorCoarseMode,
+		"vector_coarse_n":            strconv.Itoa(current.VectorCoarseN),
+		"reranker_enabled":           strconv.FormatBool(current.RerankerEnabled),
+		"reranker_model":             current.RerankerModel,
+		"reranker_top_k":             strconv.Itoa(current.RerankerTopK),
+		"reranker_separate":          strconv.FormatBool(current.RerankerSeparate),
+		"reranker_url":               current.RerankerURL,
+		"reranker_api_key":           current.RerankerAPIKey,
+		"enhancer_provider":          current.EnhancerProvider,
+		"enhancer_url":               current.EnhancerURL,
+		"enhancer_model":             current.EnhancerModel,
+		"summary_model":              current.SummaryModel,
+		"summary_budget":             strconv.Itoa(current.SummaryBudget),
+		"embedding_api_key":          current.EmbeddingAPIKey,
+		"enhancer_api_key":           current.EnhancerAPIKey,
+		"enhancer_providers":         strings.Join(current.EnhancerProviders, ","),
+		"enhancer_reasoning_effort":  current.EnhancerReasoningEffort,
+		"enhancer_reasoning_tokens":  strconv.Itoa(current.EnhancerReasoningTokens),
+	}
 	if err := s.store.SetSettings(r.Context(), values); err != nil {
 		writeError(w, 500, err.Error())
 		return

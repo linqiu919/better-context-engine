@@ -123,14 +123,10 @@ func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string) (*Po
 	}
 	p.legacyHashVec.Store(hasLegacyHash)
 	p.legacyChunkVec.Store(hasLegacyChunk)
-	p.bgWG.Add(3)
+	p.bgWG.Add(2)
 	go func() {
 		defer p.bgWG.Done()
 		p.ensureBackgroundIndexes()
-	}()
-	go func() {
-		defer p.bgWG.Done()
-		p.migrateChunkTerms()
 	}()
 	go func() {
 		defer p.bgWG.Done()
@@ -140,59 +136,6 @@ func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string) (*Po
 		p.backfillSketches()
 	}()
 	return p, nil
-}
-
-// migrateChunkTerms retires the legacy text-keyed inverted-index table
-// (chunk_terms): any remaining rows are copied into the rid-keyed
-// chunk_postings table, then the table is dropped for good — the wide text
-// key made it the single largest object in the database. Fresh installs never
-// create the table, so the probe simply finds nothing. Runs in the background
-// so startup is not blocked, copies in rid-range batches to keep transactions
-// short, and is idempotent (ON CONFLICT DO NOTHING): a crash mid-way resumes
-// on the next boot.
-func (p *Postgres) migrateChunkTerms() {
-	ctx := p.stopCtx
-	var exists bool
-	if err := p.bgDB.QueryRowContext(ctx, `SELECT to_regclass('chunk_terms') IS NOT NULL`).Scan(&exists); err != nil {
-		slog.Error("chunk_terms migration: probe failed", "err", err)
-		return
-	}
-	if !exists {
-		return
-	}
-	var hasLegacy bool
-	if err := p.bgDB.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chunk_terms)`).Scan(&hasLegacy); err != nil {
-		slog.Error("chunk_terms migration: probe failed", "err", err)
-		return
-	}
-	if hasLegacy {
-		// Only chunks that existed before this boot need copying; anything
-		// newer was already written to chunk_postings directly.
-		var maxRid int64
-		if err := p.bgDB.QueryRowContext(ctx, `SELECT COALESCE(max(rid),0) FROM chunks`).Scan(&maxRid); err != nil {
-			slog.Error("chunk_terms migration: max rid failed", "err", err)
-			return
-		}
-		slog.Info("chunk_terms migration: starting", "max_rid", maxRid)
-		const batch = 20000 // rids per statement ≈ 1-2M posting rows
-		for lo := int64(1); lo <= maxRid; lo += batch {
-			hi := lo + batch
-			if _, err := p.bgDB.ExecContext(ctx, `
-				INSERT INTO chunk_postings(chunk_rid,term,tf)
-				SELECT c.rid, t.term, t.tf FROM chunk_terms t JOIN chunks c ON c.id = t.chunk_id
-				WHERE c.rid >= $1 AND c.rid < $2
-				ON CONFLICT(chunk_rid,term) DO NOTHING`, lo, hi); err != nil {
-				slog.Error("chunk_terms migration: batch failed, will retry next boot", "from_rid", lo, "err", err)
-				return
-			}
-			slog.Info("chunk_terms migration: batch done", "through_rid", min(hi-1, maxRid), "max_rid", maxRid)
-		}
-	}
-	if _, err := p.bgDB.ExecContext(ctx, `DROP TABLE chunk_terms`); err != nil {
-		slog.Error("chunk_terms migration: drop failed", "err", err)
-		return
-	}
-	slog.Info("chunk_terms migration: complete, legacy table dropped")
 }
 
 // migrateVectors retires the pre-pgvector bytea tables: every row is copied
@@ -585,16 +528,6 @@ func (p *Postgres) ListRepositories(ctx context.Context, owner string, all bool)
 	}
 	return out, rows.Err()
 }
-func (p *Postgres) PutBlob(ctx context.Context, b domain.Blob) error {
-	encrypted, err := p.encryptWithAAD(b.Content, blobAAD(b.Name))
-	if err != nil {
-		return err
-	}
-	// Refresh created_at on conflict so re-uploading an older content-addressed
-	// blob resets its GC grace clock before CreateSnapshot links it.
-	_, err = p.db.ExecContext(ctx, `INSERT INTO blobs(name,path,content,created_at) VALUES($1,$2,$3,$4) ON CONFLICT(name) DO UPDATE SET created_at=GREATEST(blobs.created_at, EXCLUDED.created_at)`, b.Name, b.Path, encrypted, b.CreatedAt)
-	return err
-}
 func (p *Postgres) PutBlobWithChunks(ctx context.Context, b domain.Blob, chunks []domain.Chunk, postings []domain.ChunkPosting) error {
 	encrypted, err := p.encryptWithAAD(b.Content, blobAAD(b.Name))
 	if err != nil {
@@ -815,6 +748,9 @@ func insertChunksTx(ctx context.Context, tx *sql.Tx, blobName string, chunks []d
 		if _, err := tx.ExecContext(ctx, `INSERT INTO chunks(id,blob_name,seq,symbol,symbol_kind,start_line,end_line,language,token_count,summary,content_hash) VALUES `+strings.Join(placeholders, ",")+` ON CONFLICT(id) DO NOTHING`, args...); err != nil {
 			return false, err
 		}
+	}
+	if len(postings) == 0 {
+		return true, nil
 	}
 	// Postings are keyed by the chunk's int8 surrogate rid, not its ~70-char
 	// text ID: at tens of millions of rows the wide text key (stored again in
@@ -1936,7 +1872,7 @@ func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (Orp
 		return out, err
 	}
 	// Re-checked per batch against both references and the cutoff write
-	// barrier (ExistingBlobNames/PutBlob refresh created_at on reuse); pgcache
+	// barrier (ExistingBlobNames/PutBlobWithChunks refresh created_at on reuse); pgcache
 	// is invalidated per batch instead of waiting hours for the whole sweep.
 	out.Blobs, err = p.deleteInBatches(ctx, names, orphanBlobBatch, `DELETE FROM blobs b WHERE b.name = ANY($1)
 		AND b.created_at < $2
@@ -2370,9 +2306,6 @@ func (p *Postgres) BCEUsageDaily(ctx context.Context, userID string, days int) (
 		out = append(out, u)
 	}
 	return out, rows.Err()
-}
-func (p *Postgres) IncQuotaUsage(ctx context.Context, userID, kind string) error {
-	return p.AddQuotaUsage(ctx, userID, kind, 1)
 }
 func (p *Postgres) AddQuotaUsage(ctx context.Context, userID, kind string, n int64) error {
 	_, err := p.db.ExecContext(ctx, `INSERT INTO user_quota_usage(user_id,day,kind,used) VALUES($1,`+sqlToday+`,$2,GREATEST($3,0)) ON CONFLICT(user_id,day,kind) DO UPDATE SET used=GREATEST(user_quota_usage.used+$3,0)`, userID, kind, n)
