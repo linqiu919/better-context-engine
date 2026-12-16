@@ -7,13 +7,16 @@
 </p>
 
 <p align="center">
-  <a href="https://bce-doc.wxnext.top">完整文档</a> ·
-  <a href="https://hub.docker.com/r/bifang1199/better-context-engine">Docker Hub</a> ·
-  <a href="https://github.com/linqiu919/bce-tool-rs">bce-tool（MCP / CLI）</a> ·
-  <a href="https://huggingface.co/ModaLeap/Canto-0.6B">Canto-0.6B</a> ·
-  <a href="https://t.me/+b4fj3lJZBuEyZjQ9">Telegram 群组</a> ·
-  <a href="https://linux.do">LinuxDO 友链</a> ·
-  <a href="#许可证">PolyForm NC 1.0</a>
+  <a href="go.mod"><img src="https://img.shields.io/badge/go-1.26-00ADD8?logo=go&logoColor=white" alt="Go 1.26" /></a>
+  <a href="https://hub.docker.com/r/bifang1199/better-context-engine"><img src="https://img.shields.io/badge/docker-bifang1199%2Fbetter--context--engine-2496ED?logo=docker&logoColor=white" alt="Docker" /></a>
+  <a href="#快速开始"><img src="https://img.shields.io/badge/PostgreSQL-pgvector-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL pgvector" /></a>
+  <a href="https://huggingface.co/ModaLeap/Canto-0.6B"><img src="https://img.shields.io/badge/Hugging%20Face-Canto--0.6B-FFD21E?logo=huggingface&logoColor=000" alt="Hugging Face Canto-0.6B" /></a>
+  <a href="#许可证"><img src="https://img.shields.io/badge/license-PolyForm%20NC%201.0-2BB8B2" alt="PolyForm NC 1.0" /></a>
+  <a href="https://t.me/+b4fj3lJZBuEyZjQ9"><img src="https://img.shields.io/badge/Telegram-group-26A5E4?logo=telegram&logoColor=white" alt="Telegram 群组" /></a>
+</p>
+
+<p align="center">
+  <sub><a href="https://bce-doc.wxnext.top">完整文档</a> · <a href="https://github.com/linqiu919/bce-tool-rs">bce-tool（MCP / CLI）</a> · 友链 · <a href="https://linux.do">🐧 LinuxDO</a></sub>
 </p>
 
 Better Context Engine（BCE）是以 Go 编写的单二进制代码上下文引擎，实时索引代码库，在 **5 秒延迟预算**内为 AI 编程助手返回精选代码片段。仅依赖 **PostgreSQL（含 pgvector）** 与一个模型端点，无需独立向量数据库或消息队列。
