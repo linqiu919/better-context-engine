@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="496" viewBox="0 0 1200 496" role="img" aria-labelledby="arch-title arch-desc">
+  <title id="arch-title">BCE 实时索引与三路混合检索架构</title>
+  <desc id="arch-desc">上下双泳道：上方为增量探测、AES-256-GCM 加密落库、AST 分块与后台异步嵌入；下方为 5 秒预算内的三路并行召回、RRF 融合、交叉重排与精选输出。</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#525252"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#2F6FED"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B45309"/>
+    </marker>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0C8A62"/>
+    </marker>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="1199" height="495" rx="22" fill="#F5F5F5" stroke="#E0E0E0" stroke-width="1"/>
+
+  <!-- LANE 1: INGEST -->
+  <g transform="translate(36 28)">
+    <rect x="0" y="0" width="1128" height="140" rx="14" fill="#FFFFFF" stroke="#E0E0E0" stroke-width="1"/>
+    <text x="22" y="30" fill="#6B6B6B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="700" letter-spacing="1.2">索引链路 · 实时增量入库（写入即查）</text>
+
+    <g transform="translate(22 46)">
+      <rect width="212" height="74" rx="10" fill="#F5F5F5" stroke="#D0D0D0" stroke-width="1"/>
+      <text x="106" y="33" text-anchor="middle" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19.5" font-weight="700">客户端 / 云端 Git</text>
+      <text x="106" y="57" text-anchor="middle" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5">计算内容哈希</text>
+    </g>
+    <line x1="234" y1="83" x2="268" y2="83" stroke="#525252" stroke-width="2" marker-end="url(#arr)"/>
+
+    <g transform="translate(272 46)">
+      <rect width="290" height="74" rx="10" fill="#F5F5F5" stroke="#D0D0D0" stroke-width="1"/>
+      <text x="145" y="33" text-anchor="middle" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19.5" font-weight="700">增量差量上传</text>
+      <text x="145" y="57" text-anchor="middle" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">/blobs/missing · /checkpoint</text>
+    </g>
+    <line x1="562" y1="83" x2="596" y2="83" stroke="#525252" stroke-width="2" marker-end="url(#arr)"/>
+
+    <g transform="translate(600 46)">
+      <rect width="256" height="74" rx="10" fill="#F5F5F5" stroke="#0C8A62" stroke-width="1.5"/>
+      <text x="128" y="33" text-anchor="middle" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19.5" font-weight="700">加密 + AST 分块</text>
+      <text x="128" y="57" text-anchor="middle" fill="#0C8A62" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="600">AES-256-GCM · tree-sitter</text>
+    </g>
+    <line x1="856" y1="83" x2="890" y2="83" stroke="#2F6FED" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#arr-blue)"/>
+
+    <g transform="translate(894 46)">
+      <rect width="212" height="74" rx="10" fill="#DBEAFE" stroke="#2F6FED" stroke-width="1.2" stroke-dasharray="5 3"/>
+      <text x="106" y="33" text-anchor="middle" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19.5" font-weight="700">后台异步补嵌</text>
+      <text x="106" y="57" text-anchor="middle" fill="#2F6FED" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14" font-weight="600">pgvector 按模型隔离</text>
+    </g>
+  </g>
+
+  <!-- LANE 2: RETRIEVAL -->
+  <g transform="translate(36 188)">
+    <rect x="0" y="0" width="1128" height="248" rx="14" fill="#FFFFFF" stroke="#E0E0E0" stroke-width="1"/>
+    <text x="22" y="30" fill="#6B6B6B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="700" letter-spacing="1.2">检索链路 · ≤ 5 秒统一预算</text>
+
+    <g transform="translate(22 104)">
+      <rect width="164" height="74" rx="10" fill="#171717"/>
+      <text x="82" y="33" text-anchor="middle" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="20" font-weight="700">检索请求</text>
+      <text x="82" y="57" text-anchor="middle" fill="#D4D4D4" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">query + checkpoint</text>
+    </g>
+
+    <path d="M 186 141 C 218 141, 216 73, 250 73" fill="none" stroke="#B45309" stroke-width="2.2" marker-end="url(#arr-amber)"/>
+    <path d="M 186 141 L 250 141" fill="none" stroke="#0C8A62" stroke-width="2.2" marker-end="url(#arr-teal)"/>
+    <path d="M 186 141 C 218 141, 216 209, 250 209" fill="none" stroke="#2F6FED" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+
+    <g transform="translate(256 44)">
+      <rect width="262" height="58" rx="10" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
+      <text x="16" y="27" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19" font-weight="700">词法 · BM25</text>
+      <text x="16" y="48" fill="#B45309" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="600">内存词频缓存</text>
+    </g>
+    <g transform="translate(256 112)">
+      <rect width="262" height="58" rx="10" fill="#D1FAE5" stroke="#0C8A62" stroke-width="1.3"/>
+      <text x="16" y="27" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19" font-weight="700">结构 · AST / 路径</text>
+      <text x="16" y="48" fill="#0C8A62" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="600">符号与路径打分</text>
+    </g>
+    <g transform="translate(256 180)">
+      <rect width="262" height="58" rx="10" fill="#DBEAFE" stroke="#2F6FED" stroke-width="1.3"/>
+      <text x="16" y="27" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19" font-weight="700">语义 · pgvector</text>
+      <text x="16" y="48" fill="#2F6FED" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5" font-weight="600">1-bit 粗筛 → 精算</text>
+    </g>
+
+    <path d="M 518 73 C 550 73, 548 141, 580 141" fill="none" stroke="#B45309" stroke-width="2.2"/>
+    <path d="M 518 141 L 580 141" fill="none" stroke="#0C8A62" stroke-width="2.2" marker-end="url(#arr)"/>
+    <path d="M 518 209 C 550 209, 548 141, 580 141" fill="none" stroke="#2F6FED" stroke-width="2.2"/>
+
+    <g transform="translate(586 104)">
+      <rect width="144" height="74" rx="10" fill="#F5F5F5" stroke="#D0D0D0" stroke-width="1.3"/>
+      <text x="72" y="33" text-anchor="middle" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19.5" font-weight="700">RRF 融合</text>
+      <text x="72" y="57" text-anchor="middle" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14">三路排序汇总</text>
+    </g>
+    <line x1="730" y1="141" x2="758" y2="141" stroke="#525252" stroke-width="2" marker-end="url(#arr)"/>
+
+    <g transform="translate(762 104)">
+      <rect width="172" height="74" rx="10" fill="#F5F5F5" stroke="#D0D0D0" stroke-width="1.3"/>
+      <text x="86" y="33" text-anchor="middle" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="19" font-weight="700">重排与精选</text>
+      <text x="86" y="57" text-anchor="middle" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">超预算优雅降级</text>
+    </g>
+    <line x1="934" y1="141" x2="962" y2="141" stroke="#525252" stroke-width="2" marker-end="url(#arr)"/>
+
+    <g transform="translate(966 104)">
+      <rect width="140" height="74" rx="10" fill="#171717"/>
+      <text x="70" y="33" text-anchor="middle" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="17.5" font-weight="700">精准上下文</text>
+      <text x="70" y="57" text-anchor="middle" fill="#D4D4D4" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5">合并相邻片段</text>
+    </g>
+  </g>
+
+  <text x="600" y="472" text-anchor="middle" fill="#525252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="17" font-weight="500">仅依赖 PostgreSQL 16 + pgvector（可选 Redis） · 各模型通路独立降级，词法与结构两路始终可用</text>
+</svg>
