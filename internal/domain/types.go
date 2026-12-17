@@ -305,6 +305,7 @@ type EvalCase struct {
 	RepositoryID     string    `json:"repository_id"`
 	Query            string    `json:"query"`
 	ExpectedPaths    []string  `json:"expected_paths"`
+	ExpectedSymbols  []string  `json:"expected_symbols,omitempty"`
 	ExpectedKeywords []string  `json:"expected_keywords"`
 	CreatedAt        time.Time `json:"created_at"`
 }

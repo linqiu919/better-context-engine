@@ -1413,22 +1413,28 @@ func (p *Postgres) BlobsMissingEmbeddings(ctx context.Context, modelID string, d
 func (p *Postgres) CreateEvalCase(ctx context.Context, c domain.EvalCase) error {
 	paths, _ := json.Marshal(c.ExpectedPaths)
 	keywords, _ := json.Marshal(c.ExpectedKeywords)
-	_, err := p.db.ExecContext(ctx, `INSERT INTO eval_cases(id,repository_id,query,expected_paths,expected_keywords,created_at) VALUES($1,$2,$3,$4,$5,$6)`, c.ID, c.RepositoryID, c.Query, paths, keywords, c.CreatedAt)
+	symbols := c.ExpectedSymbols
+	if symbols == nil {
+		symbols = []string{}
+	}
+	_, err := p.db.ExecContext(ctx, `INSERT INTO eval_cases(id,repository_id,query,expected_paths,expected_symbols,expected_keywords,created_at) VALUES($1,$2,$3,$4,$5::text[],$6,$7)`, c.ID, c.RepositoryID, c.Query, paths, symbols, keywords, c.CreatedAt)
 	return err
 }
 func scanEvalCase(row interface{ Scan(...any) error }) (domain.EvalCase, error) {
 	var c domain.EvalCase
 	var paths, keywords []byte
-	err := row.Scan(&c.ID, &c.RepositoryID, &c.Query, &paths, &keywords, &c.CreatedAt)
+	var symbols string
+	err := row.Scan(&c.ID, &c.RepositoryID, &c.Query, &paths, &symbols, &keywords, &c.CreatedAt)
 	if err != nil {
 		return c, mapSQLError(err)
 	}
 	_ = json.Unmarshal(paths, &c.ExpectedPaths)
+	_ = json.Unmarshal([]byte(symbols), &c.ExpectedSymbols)
 	_ = json.Unmarshal(keywords, &c.ExpectedKeywords)
 	return c, nil
 }
 func (p *Postgres) ListEvalCases(ctx context.Context, repoID string) ([]domain.EvalCase, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,repository_id,query,expected_paths,expected_keywords,created_at FROM eval_cases WHERE repository_id=$1 ORDER BY created_at`, repoID)
+	rows, err := p.db.QueryContext(ctx, `SELECT id,repository_id,query,expected_paths,array_to_json(expected_symbols)::text,expected_keywords,created_at FROM eval_cases WHERE repository_id=$1 ORDER BY created_at`, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -1448,7 +1454,7 @@ func (p *Postgres) DeleteEvalCase(ctx context.Context, id string) error {
 	return err
 }
 func (p *Postgres) EvalCaseByID(ctx context.Context, id string) (domain.EvalCase, error) {
-	return scanEvalCase(p.db.QueryRowContext(ctx, `SELECT id,repository_id,query,expected_paths,expected_keywords,created_at FROM eval_cases WHERE id=$1`, id))
+	return scanEvalCase(p.db.QueryRowContext(ctx, `SELECT id,repository_id,query,expected_paths,array_to_json(expected_symbols)::text,expected_keywords,created_at FROM eval_cases WHERE id=$1`, id))
 }
 func strictlySortedStrings(names []string) bool {
 	for i := 1; i < len(names); i++ {
@@ -2697,6 +2703,7 @@ CREATE INDEX IF NOT EXISTS chunks_blob_idx ON chunks(blob_name);
 CREATE TABLE IF NOT EXISTS snapshots (id text PRIMARY KEY, repository_id text, parent_id text, created_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshot_blobs (snapshot_id text NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE, blob_name text NOT NULL, PRIMARY KEY(snapshot_id,blob_name));
 CREATE TABLE IF NOT EXISTS eval_cases (id text PRIMARY KEY, repository_id text NOT NULL REFERENCES repositories(id) ON DELETE CASCADE, query text NOT NULL, expected_paths jsonb NOT NULL DEFAULT '[]', expected_keywords jsonb NOT NULL DEFAULT '[]', created_at timestamptz NOT NULL);
+ALTER TABLE eval_cases ADD COLUMN IF NOT EXISTS expected_symbols text[] NOT NULL DEFAULT '{}';
 CREATE INDEX IF NOT EXISTS eval_cases_repo_idx ON eval_cases(repository_id,created_at);
 ALTER TABLE chunks ADD COLUMN IF NOT EXISTS token_count int NOT NULL DEFAULT 0;
 ALTER TABLE chunks ADD COLUMN IF NOT EXISTS summary text NOT NULL DEFAULT '';

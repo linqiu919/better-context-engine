@@ -94,7 +94,7 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 
 ### Core capabilities
 
-- **Retrieval & caching** – RRF hybrid recall, cross-encoder reranking, request single-flight coalescing, and optional Redis snapshot-level result caching.
+- **Retrieval & caching** – RRF hybrid recall, cross-encoder reranking, stateless `path_prefix`/`exclude_paths` filters, `<more_candidates>` truncated-hit clues, request single-flight coalescing, and optional Redis snapshot-level result caching.
 - **Indexing & lifecycle** – tree-sitter AST chunking (8 language grammars, method-level, regex/window fallback), model-isolated vector storage with automatic backfill on model switch, and configurable idle project cleanup (60 days default).
 - **Access & security** – ace-tool-rs-compatible endpoints (`/blobs/missing`, `/batch-upload`, `/checkpoint-blobs`, `/agents/codebase-retrieval`, `/prompt-enhancer`), personal (`bce_`) and scoped API (`bcek_`) tokens stored as SHA-256, per-user RPM/daily/storage quotas, optional email-code sign-up (Turnstile, domain allowlist) & LinuxDo OAuth, Argon2id passwords, CSRF protection, RBAC, and audit log.
 - **Stack at a glance** – Go 1.26 (CGO, tree-sitter) + embedded React 17 console · PostgreSQL 16 + pgvector (optional Redis) · multi-arch Docker image (`amd64` / `arm64`, port `18181`) · ecosystem: [bce-tool](https://github.com/linqiu919/bce-tool-rs) (MCP / CLI) and [dsh-bce](https://github.com/linqiu919/dsh-bce) (DeepSeek Harness prompt enhancer).
@@ -217,6 +217,10 @@ curl -s https://bce.example.com/agents/codebase-retrieval \
   -H "Authorization: Bearer $BCE_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"project_id":"mp_...","information_request":"Where is authentication implemented?"}'
+
+# Or query directly via CLI without cloning (bce-tool 0.0.11+)
+npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
+  --project-id "$BCE_PROJECT_ID" --search "Where is authentication implemented?"
 ```
 
 > [!IMPORTANT]

@@ -135,7 +135,7 @@ const zh:Record<string,string> = {
   'Export two variables':'导出两个环境变量','Put BCE_BASE_URL and BCE_TOKEN in your shell profile; the skill reads them at run time.':'把 BCE_BASE_URL 与 BCE_TOKEN 写进 shell 配置文件，Skill 运行时直接读取。',
   'Save the SKILL.md':'保存 SKILL.md','Copy it into your agent’s skills directory. The agent picks it up on the next session.':'复制到智能体的 skills 目录，下一次会话即可被识别。',
   'Copy SKILL.md':'复制 SKILL.md','Download SKILL.md':'下载 SKILL.md','Agent':'智能体','Project skill':'项目级路径','Personal skill':'个人级路径',
-  'Requires bce-tool 0.0.5 or newer (the --search flag). Windows PowerShell users set $env:BCE_BASE_URL and $env:BCE_TOKEN instead.':'需要 bce-tool 0.0.5 及以上（提供 --search 参数）。Windows PowerShell 请改用 $env:BCE_BASE_URL 与 $env:BCE_TOKEN。',
+  'Requires bce-tool 0.0.5 or newer for --search (0.0.11+ for --project-id, --max-tokens, --path-prefix and --exclude-path). Windows PowerShell users set $env:BCE_BASE_URL and $env:BCE_TOKEN instead.':'需要 bce-tool 0.0.5 及以上使用 --search（0.0.11+ 支持 --project-id、--max-tokens、--path-prefix 与 --exclude-path）。Windows PowerShell 请改用 $env:BCE_BASE_URL 与 $env:BCE_TOKEN。',
   'Teach your agent to look before it edits.':'让智能体先看清代码，再动手修改。',
   'Prompt enhancement':'提示增强','From a vague question to a precise prompt':'让模糊需求成为精确指令',
   'Your question':'原始提问','fix the login failure':'帮我修一下登录失败的问题','Enhanced prompt':'增强后的提示',

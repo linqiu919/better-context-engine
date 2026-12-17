@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/linqiu919/better-context-engine/internal/indexer"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -28,14 +29,14 @@ type searchCacheEntry struct {
 	Tokens    int64  `json:"t"`
 }
 
-// Bump when retrieval semantics change so stale results cannot hide the new
-// behavior for another six hours. v2: cliff-shaped rerank heads stay focused
-// instead of engaging broad mode, and broad answers keep full head excerpts.
+// Bump when retrieval semantics or output shape change so stale results cannot
+// hide the new behavior for another six hours. v3: appends <more_candidates>
+// leads and keys stateless path_prefix / exclude_paths filters.
 // The same key also isolates the single-flight group used by bceSearch.
-const searchCacheRevision = "broad-shape-v2"
+const searchCacheRevision = "more-candidates-v3"
 
-func searchCacheKey(checkpointID, query string, maxOutput int, configFP string) string {
-	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s", searchCacheRevision, configFP, checkpointID, maxOutput, query)))
+func searchCacheKey(checkpointID, query string, maxOutput int, configFP string, filter indexer.SearchFilter) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s|%s", searchCacheRevision, configFP, checkpointID, maxOutput, filter.CacheKey(), query)))
 	return redisKeyPrefix + "scache:" + hex.EncodeToString(h[:])
 }
 

@@ -139,7 +139,7 @@ export function SkillPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}
           <div className="param-row path-row param-head"><span>{t('Agent')}</span><span>{t('Project skill')}</span><span>{t('Personal skill')}</span></div>
           {skillPaths.map(([agent,project,personal])=><div className="param-row path-row" key={agent}><span>{agent}</span><span><code>{project}</code></span><span>{personal==='—'?personal:<code>{personal}</code>}</span></div>)}
         </div>
-        <p className="install-note">{t('Requires bce-tool 0.0.5 or newer (the --search flag). Windows PowerShell users set $env:BCE_BASE_URL and $env:BCE_TOKEN instead.')}</p>
+        <p className="install-note">{t('Requires bce-tool 0.0.5 or newer for --search (0.0.11+ for --project-id, --max-tokens, --path-prefix and --exclude-path). Windows PowerShell users set $env:BCE_BASE_URL and $env:BCE_TOKEN instead.')}</p>
       </section>
       <section className="mcp-section" id="skill-agent">
         <span className="section-eyebrow">{t('For your agent')}</span>
