@@ -399,10 +399,17 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		Git         *gitMeta `json:"git"`
 		// ProjectID selects a managed project's published snapshot instead
 		// of a client workspace (repository_id is accepted as an alias).
-		ProjectID    string `json:"project_id"`
-		RepositoryID string `json:"repository_id"`
+		ProjectID    string   `json:"project_id"`
+		RepositoryID string   `json:"repository_id"`
+		PathPrefix   string   `json:"path_prefix"`
+		ExcludePaths []string `json:"exclude_paths"`
 	}
 	if !decode(w, r, &req) {
+		return
+	}
+	filter, err := indexer.NormalizeSearchFilter(req.PathPrefix, req.ExcludePaths)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	checkpointID, ok := parseCheckpointID(req.Blobs.CheckpointID)
@@ -451,7 +458,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	// Same workspace content + same question + same output cap + same model
 	// settings = same answer: any file or model change misses naturally.
 	maxOutput := userMaxOutput(r, req.MaxOutput)
-	cacheKey := searchCacheKey(checkpointID, req.InformationRequest, maxOutput, s.indexer.RetrievalConfigFingerprint(r.Context()))
+	cacheKey := searchCacheKey(checkpointID, req.InformationRequest, maxOutput, s.indexer.RetrievalConfigFingerprint(r.Context()), filter)
 	if entry, ok := s.searchCacheGet(r.Context(), cacheKey); ok {
 		// Cache hits skip the pipeline and thus record no latency sample; this
 		// 1/0 sample is what the analytics hit-rate and QPS curves read.
@@ -468,7 +475,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	ch := s.searchGroup.DoChan(cacheKey, func() (any, error) {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancel()
-		result, err := s.indexer.SearchBlobNames(sctx, req.InformationRequest, blobs, maxOutput)
+		result, err := s.indexer.SearchBlobNamesWithFilter(sctx, req.InformationRequest, blobs, maxOutput, filter)
 		if err != nil {
 			return nil, err
 		}

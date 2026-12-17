@@ -1,7 +1,7 @@
 ---
 name: bce
 description: Codebase retrieval with Better Context Engine (BCE). Searches the current project with hybrid lexical + structural + semantic retrieval and returns the relevant files, line ranges and snippets. Use when you need to locate where something lives, trace a call chain, or understand unfamiliar code before editing — prefer it over grep for natural-language, cross-file or cross-language questions. Also rewrites a rough prompt into a precise one grounded in the codebase.
-compatibility: Requires Node.js (npx) and network access to a BCE service. Environment variables BCE_BASE_URL and BCE_TOKEN must be set. The project must be a Git repository.
+compatibility: Requires Node.js (npx) and network access to a BCE service. Environment variables BCE_BASE_URL and BCE_TOKEN must be set. Local searches require a Git repository (not needed when passing --project-id).
 metadata:
   author: better-context-engine
   client: bce-tool (npm)
@@ -48,11 +48,16 @@ cd <project-root> && npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TO
   <related_symbols hint="...">               <!-- optional grep leads -->
     <symbol name="VerifyPassword" kind="func" path="internal/auth/password.go"/>
   </related_symbols>
+  <more_candidates note="truncated by output budget; read locally or narrow with path_prefix">
+    <candidate path="internal/httpapi/bce.go" lines="380-460" symbol="bceSearch"/>
+  </more_candidates>
   ```
 
   Read the `<file>` hits, then open the cited paths at the cited lines with
   your own tools. `<related_symbols>` are definitions referenced by the hits
-  but not shown — grep for them if you need to go deeper.
+  but not shown — grep for them if you need to go deeper. `<more_candidates>`
+  lists high-scoring hits omitted due to the output token budget — open those
+  files locally or re-run with `--path-prefix` / `--exclude-path` to inspect them.
 - Leading `Note:` lines change how to read the result:
   - "no strongly matching code was found" — low confidence; rephrase, or the
     feature may live in another repository. Do not treat the fragments as
@@ -63,6 +68,25 @@ cd <project-root> && npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TO
     the cited ranges for full detail.
   - "never uploaded to the server" — the local cache is out of sync: delete
     `.bce-tool/index.bin` in the project root and run again.
+
+### Optional search flags
+
+Keep the default command above for normal searches; add these only when needed:
+
+- `--path-prefix <dir>` — restrict retrieval to a relative directory or file prefix (e.g. `internal/httpapi`, `ui/src`).
+- `--exclude-path <path>` — exclude a relative file or directory you have already read (repeatable, up to 100 entries).
+- `--max-tokens <n>` — override the output token budget for this search (capped by account settings).
+- `--project-id <id>` — search a hosted cloud project directly without local indexing or a Git repo (also works with restricted `bcek_` tokens).
+
+```bash
+# Narrow to one subtree and skip an already-read file
+cd <project-root> && npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TOKEN" \
+  --search "<question>" --path-prefix "internal/httpapi" --exclude-path "internal/httpapi/server.go"
+
+# Query a hosted cloud project directly (no local clone needed)
+npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TOKEN" \
+  --project-id "<project-id>" --search "<question>"
+```
 
 ### When to use
 
@@ -98,9 +122,10 @@ Use the printed text as the task statement before you start working.
 
 ## Notes
 
-- Non-Git directories are refused by default (guards against indexing
-  Downloads-style folders). Add `--allow-non-git` only if the user confirms.
-- Projects over 150 MB of indexable source are refused.
+- Non-Git directories are refused by default for local indexing (guards against
+  indexing Downloads-style folders). Add `--allow-non-git` only if the user
+  confirms; cloud queries with `--project-id` do not require a local Git repo.
+- Projects over 250 MB of indexable source are refused.
 - `.gitignore`, `.bceignore` and common build/vendor directories are excluded
   automatically.
 - The same `.bce-tool/index.bin` cache is shared with the bce-tool MCP server,

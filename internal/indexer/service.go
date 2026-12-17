@@ -46,10 +46,17 @@ type SearchHit struct {
 	SemanticScore float64 `json:"semantic_score"`
 	RerankScore   float64 `json:"rerank_score,omitempty"`
 }
+type MoreCandidate struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	Symbol    string `json:"symbol,omitempty"`
+}
 type SearchResponse struct {
 	FormattedRetrieval string          `json:"formatted_retrieval"`
 	Hits               []SearchHit     `json:"hits,omitempty"`
 	RelatedSymbols     []RelatedSymbol `json:"related_symbols,omitempty"`
+	MoreCandidates     []MoreCandidate `json:"more_candidates,omitempty"`
 	Confidence         string          `json:"confidence,omitempty"`
 	DurationMS         float64         `json:"duration_ms"`
 	// InlineEmbedMS is the slice of DurationMS spent embedding candidates that
@@ -849,6 +856,13 @@ func checkpointName(blobs []string) string {
 // path, where visibility comes from a resolved checkpoint rather than a
 // repository manifest.
 func (s *Service) SearchBlobNames(ctx context.Context, query string, names []string, maxOutput int) (SearchResponse, error) {
+	return s.SearchBlobNamesWithFilter(ctx, query, names, maxOutput, SearchFilter{})
+}
+
+// SearchBlobNamesWithFilter narrows the candidate blob set by path_prefix /
+// exclude_paths before entering prefilter or retrieval. An inactive filter
+// executes the exact unfiltered path.
+func (s *Service) SearchBlobNamesWithFilter(ctx context.Context, query string, names []string, maxOutput int, filter SearchFilter) (SearchResponse, error) {
 	// Heavy workspaces first pass through the in-database prefilter
 	// (prefilter.go): only the files nominated by the lexical / semantic /
 	// structural signals get loaded and ranked, which is what keeps a
@@ -859,6 +873,32 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	// most blobs is now intentional, and hands over the query-embed channel
 	// it started so the pipeline reuses the same embedding call.
 	begin := time.Now()
+	ghostBlobs := 0
+	if filter.Active() {
+		paths, err := s.store.BlobPaths(ctx, names)
+		if err != nil {
+			return SearchResponse{}, err
+		}
+		ghostBlobs = max(0, len(names)-len(paths))
+		filtered := make([]string, 0, len(names))
+		for _, n := range names {
+			if p, ok := paths[n]; ok && filter.Matches(p) {
+				filtered = append(filtered, n)
+			}
+		}
+		if len(filtered) == 0 {
+			formatted := format(nil, nil, nil, false, false, false)
+			if ghostBlobs > 0 {
+				formatted = missingBlobsNote(ghostBlobs) + formatted
+			}
+			return SearchResponse{
+				FormattedRetrieval: formatted,
+				MissingBlobs:       ghostBlobs,
+				DurationMS:         math.Round(float64(time.Since(begin).Microseconds())/10) / 100,
+			}, nil
+		}
+		names = filtered
+	}
 	deadline := begin.Add(searchBudget)
 	requested := len(names)
 	missing := -1
@@ -930,9 +970,10 @@ func (s *Service) SearchBlobNames(ctx context.Context, query string, names []str
 	if missing < 0 {
 		missing = requested - len(files)
 	}
+	missing += ghostBlobs
 	if missing > 0 {
 		result.MissingBlobs = missing
-		result.FormattedRetrieval = fmt.Sprintf("Note: %d file(s) referenced by your workspace snapshot are currently missing from the server (e.g. an earlier upload was rejected by a storage/rate quota, or a deleted project/branch reclaimed those blobs), so their content is invisible to this search. Re-run indexing with a current client to re-upload the missing files, or clear the client's local index cache (.bce-tool/index.bin for bce-tool, .bce/mcp.json for bce-mcp) to force a full re-upload.\n", missing) + result.FormattedRetrieval
+		result.FormattedRetrieval = missingBlobsNote(missing) + result.FormattedRetrieval
 	}
 	// BCE searches are the only search traffic in MCP-only deployments;
 	// without this sample the overview latency profile sits at zero forever.
@@ -982,11 +1023,32 @@ func metricUser(ctx context.Context) string {
 // SearchRepository runs retrieval over the repository's current file manifest
 // (the console path) and records the observed latency as a metric.
 func (s *Service) SearchRepository(ctx context.Context, repoID, query string, maxOutput int) (SearchResponse, error) {
+	return s.SearchRepositoryWithFilter(ctx, repoID, query, maxOutput, SearchFilter{})
+}
+
+// SearchRepositoryWithFilter mirrors SearchRepository with an optional
+// stateless path filter applied before retrieval.
+func (s *Service) SearchRepositoryWithFilter(ctx context.Context, repoID, query string, maxOutput int, filter SearchFilter) (SearchResponse, error) {
 	files, err := s.store.RepositoryFiles(ctx, repoID)
 	if err != nil {
 		return SearchResponse{}, err
 	}
 	start := time.Now()
+	if filter.Active() {
+		filtered := make([]domain.RepositoryFile, 0, len(files))
+		for _, f := range files {
+			if filter.Matches(f.Path) {
+				filtered = append(filtered, f)
+			}
+		}
+		if len(filtered) == 0 {
+			return SearchResponse{
+				FormattedRetrieval: format(nil, nil, nil, false, false, false),
+				DurationMS:         math.Round(float64(time.Since(start).Microseconds())/10) / 100,
+			}, nil
+		}
+		files = filtered
+	}
 	result := s.search(ctx, query, files, maxOutput)
 	_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: "repository", RepositoryID: repoID, UserID: metricUser(ctx), Name: "search_latency_ms", Value: max(0, result.DurationMS-result.InlineEmbedMS), Timestamp: time.Now()})
 	_ = s.store.UpdateRepositoryLatency(ctx, repoID, result.DurationMS, time.Now())
@@ -1302,6 +1364,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// Curation: per-file diversity cap, adjacent-span merging and small-span
 	// padding shape the final context window.
 	tailStart := time.Now()
+	rankedOrder := order
 	limit, fileCap := maxHits, perFileCap
 	if broad {
 		limit, fileCap = broadMaxHits, broadPerFileCap
@@ -1351,10 +1414,12 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 		budget = DefaultMaxOutputTokens
 	}
 	selected := make([]SearchHit, 0, len(hits))
+	var budgetSkipped []SearchHit
 	used := 0
 	for _, hit := range hits {
 		estimate := len(hit.Content) / 4
 		if used+estimate > budget && len(selected) > 0 {
+			budgetSkipped = append(budgetSkipped, hit)
 			continue
 		}
 		used += estimate
@@ -1368,10 +1433,14 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	if reranked && rerankTop < rerankWeakTop {
 		confidence = "low"
 	}
-	formatted := format(selected, related, confidence == "low", broad, degraded)
+	var more []MoreCandidate
+	if confidence != "low" {
+		more = collectMoreCandidates(budgetSkipped, rankedOrder, order, candidates, selected, pseudo, reranked, maxMoreCandidates)
+	}
+	formatted := format(selected, related, more, confidence == "low", broad, degraded)
 	stages.TailMS = int(time.Since(tailStart).Milliseconds())
 	stages.BudgetLeftMS = int(time.Until(deadline).Milliseconds())
-	return SearchResponse{FormattedRetrieval: formatted, Hits: selected, RelatedSymbols: related, Confidence: confidence, DurationMS: math.Round(time.Since(started).Seconds()*100000) / 100, InlineEmbedMS: math.Round(inlineEmbedMS*100) / 100, CandidateCount: len(candidates), TokenEstimate: used, Degraded: degraded, Stages: stages}
+	return SearchResponse{FormattedRetrieval: formatted, Hits: selected, RelatedSymbols: related, MoreCandidates: more, Confidence: confidence, DurationMS: math.Round(time.Since(started).Seconds()*100000) / 100, InlineEmbedMS: math.Round(inlineEmbedMS*100) / 100, CandidateCount: len(candidates), TokenEstimate: used, Degraded: degraded, Stages: stages}
 }
 
 // collectCandidates expands the visible files into chunk-level candidates.
@@ -1758,7 +1827,68 @@ func tokens(value string) []string {
 	}
 	return out
 }
-func format(hits []SearchHit, related []RelatedSymbol, weak, broad, degraded bool) string {
+func missingBlobsNote(missing int) string {
+	return fmt.Sprintf("Note: %d file(s) referenced by your workspace snapshot are currently missing from the server (e.g. an earlier upload was rejected by a storage/rate quota, or a deleted project/branch reclaimed those blobs), so their content is invisible to this search. Re-run indexing with a current client to re-upload the missing files, or clear the client's local index cache (.bce-tool/index.bin for bce-tool, .bce/mcp.json for bce-mcp) to force a full re-upload.\n", missing)
+}
+
+const maxMoreCandidates = 8
+
+// collectMoreCandidates gathers up to limit deduplicated high-scoring
+// candidates that were cut by the output token budget or hit cap, without
+// touching the selected hits or ranking.
+func collectMoreCandidates(budgetSkipped []SearchHit, rankedOrder, curatedOrder []int, candidates []*candidate, selected []SearchHit, pseudo map[string]pseudoSpan, reranked bool, limit int) []MoreCandidate {
+	if len(selected) == 0 || limit <= 0 {
+		return nil
+	}
+	covered := make(map[string][][2]int, len(selected))
+	for _, h := range selected {
+		covered[h.Path] = append(covered[h.Path], [2]int{h.StartLine, h.EndLine})
+	}
+	overlaps := func(path string, start, end int) bool {
+		for _, span := range covered[path] {
+			if start <= span[1] && end >= span[0] {
+				return true
+			}
+		}
+		return false
+	}
+	out := make([]MoreCandidate, 0, limit)
+	add := func(path string, start, end int, sym string) bool {
+		if path == "" || start <= 0 || end < start || overlaps(path, start, end) {
+			return false
+		}
+		covered[path] = append(covered[path], [2]int{start, end})
+		out = append(out, MoreCandidate{Path: path, StartLine: start, EndLine: end, Symbol: sym})
+		return len(out) >= limit
+	}
+	for _, h := range budgetSkipped {
+		if add(h.Path, h.StartLine, h.EndLine, h.Symbol) {
+			return out
+		}
+	}
+	inCurated := make(map[int]bool, len(curatedOrder))
+	for _, idx := range curatedOrder {
+		inCurated[idx] = true
+	}
+	scanLimit := min(len(rankedOrder), 32)
+	for _, idx := range rankedOrder[:scanLimit] {
+		if inCurated[idx] {
+			continue
+		}
+		c := candidates[idx]
+		if reranked && c.rerank == 0 {
+			continue
+		}
+		path := logicalPath(c.path)
+		off := pseudo[c.chunk.BlobName].offset
+		if add(path, c.chunk.StartLine+off, c.chunk.EndLine+off, c.chunk.Symbol) {
+			return out
+		}
+	}
+	return out
+}
+
+func format(hits []SearchHit, related []RelatedSymbol, more []MoreCandidate, weak, broad, degraded bool) string {
 	if len(hits) == 0 {
 		return "No relevant code context found for your query."
 	}
@@ -1795,6 +1925,17 @@ func format(hits []SearchHit, related []RelatedSymbol, weak, broad, degraded boo
 			fmt.Fprintf(&b, "  <symbol name=\"%s\" kind=\"%s\" path=\"%s\"/>\n", html.EscapeString(r.Name), html.EscapeString(r.Kind), html.EscapeString(r.Path))
 		}
 		b.WriteString("</related_symbols>")
+	}
+	if len(more) > 0 {
+		b.WriteString("\n<more_candidates note=\"truncated by output budget; read locally or narrow with path_prefix\">\n")
+		for _, m := range more {
+			if m.Symbol != "" {
+				fmt.Fprintf(&b, "  <candidate path=\"%s\" lines=\"%d-%d\" symbol=\"%s\"/>\n", html.EscapeString(m.Path), m.StartLine, m.EndLine, html.EscapeString(m.Symbol))
+			} else {
+				fmt.Fprintf(&b, "  <candidate path=\"%s\" lines=\"%d-%d\"/>\n", html.EscapeString(m.Path), m.StartLine, m.EndLine)
+			}
+		}
+		b.WriteString("</more_candidates>")
 	}
 	return b.String()
 }

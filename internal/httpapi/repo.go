@@ -1,8 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -177,12 +181,19 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		RepositoryID string `json:"repository_id"`
-		SnapshotID   string `json:"snapshot_id"`
-		Query        string `json:"query"`
-		MaxOutput    int    `json:"max_output_length"`
+		RepositoryID string   `json:"repository_id"`
+		SnapshotID   string   `json:"snapshot_id"`
+		Query        string   `json:"query"`
+		MaxOutput    int      `json:"max_output_length"`
+		PathPrefix   string   `json:"path_prefix"`
+		ExcludePaths []string `json:"exclude_paths"`
 	}
 	if !decode(w, r, &req) {
+		return
+	}
+	filter, err := indexer.NormalizeSearchFilter(req.PathPrefix, req.ExcludePaths)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// BCE project mode: the console inspects a checkpoint snapshot instead of
@@ -229,7 +240,7 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		result, err := s.indexer.SearchBlobNames(r.Context(), req.Query, snap.BlobNames, userMaxOutput(r, req.MaxOutput))
+		result, err := s.indexer.SearchBlobNamesWithFilter(r.Context(), req.Query, snap.BlobNames, userMaxOutput(r, req.MaxOutput), filter)
 		if err != nil {
 			refund()
 			writeError(w, 500, err.Error())
@@ -247,7 +258,7 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	result, err := s.indexer.SearchRepository(r.Context(), req.RepositoryID, req.Query, userMaxOutput(r, req.MaxOutput))
+	result, err := s.indexer.SearchRepositoryWithFilter(r.Context(), req.RepositoryID, req.Query, userMaxOutput(r, req.MaxOutput), filter)
 	if err != nil {
 		refund()
 		writeError(w, 500, err.Error())
@@ -255,6 +266,8 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, result)
 }
+
+const maxEvalCasesPerRun = 50
 
 func (s *Server) listEvalCases(w http.ResponseWriter, r *http.Request) {
 	repo, ok := s.authorizedRepo(w, r)
@@ -277,21 +290,32 @@ func (s *Server) createEvalCase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Query            string   `json:"query"`
 		ExpectedPaths    []string `json:"expected_paths"`
+		ExpectedSymbols  []string `json:"expected_symbols"`
 		ExpectedKeywords []string `json:"expected_keywords"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.Query) == "" || (len(req.ExpectedPaths) == 0 && len(req.ExpectedKeywords) == 0) {
-		writeError(w, 400, "query and at least one expected path or keyword are required")
+	req.ExpectedPaths = trimNonEmpty(req.ExpectedPaths)
+	req.ExpectedSymbols = trimNonEmpty(req.ExpectedSymbols)
+	req.ExpectedKeywords = trimNonEmpty(req.ExpectedKeywords)
+	if strings.TrimSpace(req.Query) == "" || (len(req.ExpectedPaths) == 0 && len(req.ExpectedSymbols) == 0 && len(req.ExpectedKeywords) == 0) {
+		writeError(w, 400, "query and at least one expected path, symbol or keyword are required")
 		return
 	}
-	const maxEvalCasesPerRepo = 50
-	if existing, err := s.store.ListEvalCases(r.Context(), repo.ID); err == nil && len(existing) >= maxEvalCasesPerRepo {
-		writeError(w, 400, fmt.Sprintf("at most %d eval cases per repository", maxEvalCasesPerRepo))
+	if existing, err := s.store.ListEvalCases(r.Context(), repo.ID); err == nil && len(existing) >= maxEvalCasesPerRun {
+		writeError(w, 400, fmt.Sprintf("at most %d eval cases per repository", maxEvalCasesPerRun))
 		return
 	}
-	c := domain.EvalCase{ID: identity.NewID("eval"), RepositoryID: repo.ID, Query: req.Query, ExpectedPaths: req.ExpectedPaths, ExpectedKeywords: req.ExpectedKeywords, CreatedAt: time.Now()}
+	c := domain.EvalCase{
+		ID:               identity.NewID("eval"),
+		RepositoryID:     repo.ID,
+		Query:            req.Query,
+		ExpectedPaths:    req.ExpectedPaths,
+		ExpectedSymbols:  req.ExpectedSymbols,
+		ExpectedKeywords: req.ExpectedKeywords,
+		CreatedAt:        time.Now(),
+	}
 	if err := s.store.CreateEvalCase(r.Context(), c); err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -317,53 +341,291 @@ func (s *Server) deleteEvalCase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-func (s *Server) runEval(w http.ResponseWriter, r *http.Request) {
-	repo, ok := s.authorizedRepo(w, r)
-	if !ok {
-		return
+type evalCaseInput struct {
+	ID               string   `json:"id,omitempty"`
+	Name             string   `json:"name,omitempty"`
+	Query            string   `json:"query"`
+	ExpectedPaths    []string `json:"expected_paths,omitempty"`
+	ExpectedSymbols  []string `json:"expected_symbols,omitempty"`
+	ExpectedKeywords []string `json:"expected_keywords,omitempty"`
+	PathPrefix       string   `json:"path_prefix,omitempty"`
+	ExcludePaths     []string `json:"exclude_paths,omitempty"`
+}
+
+type evalCaseResult struct {
+	Case           domain.EvalCase `json:"case"`
+	Name           string          `json:"name,omitempty"`
+	PathHit        bool            `json:"path_hit"`
+	AllPathsHit    bool            `json:"all_paths_hit"`
+	PathCoverage   float64         `json:"path_coverage"`
+	MatchedPaths   []string        `json:"matched_paths"`
+	MissedPaths    []string        `json:"missed_paths"`
+	MatchedSymbols []string        `json:"matched_symbols"`
+	MissedSymbols  []string        `json:"missed_symbols"`
+	SymbolCoverage float64         `json:"symbol_coverage"`
+	AllSymbolsHit  bool            `json:"all_symbols_hit"`
+	KeywordRecall  float64         `json:"keyword_recall"`
+	Complete       bool            `json:"complete"`
+	TokenEstimate  int             `json:"token_estimate"`
+	DurationMS     float64         `json:"duration_ms"`
+	Degraded       bool            `json:"degraded"`
+}
+
+func evalMaxOutput(requested int) (int, bool) {
+	if requested == 0 {
+		return indexer.DefaultMaxOutputTokens, true
 	}
-	cases, err := s.store.ListEvalCases(r.Context(), repo.ID)
+	if requested < 1600 || requested > 24000 {
+		return 0, false
+	}
+	return requested, true
+}
+
+func (s *Server) userCanAccessSnapshot(ctx context.Context, user domain.User, snapshotID string) (bool, error) {
+	if user.Role == domain.RoleAdmin {
+		return true, nil
+	}
+	owned, err := s.store.UserOwnsSnapshot(ctx, user.ID, snapshotID)
+	if err != nil {
+		return false, err
+	}
+	if owned {
+		return true, nil
+	}
+	managed, err := s.indexer.ListManagedProjects(ctx, user.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, p := range managed {
+		if p.SnapshotID == snapshotID {
+			return true, nil
+		}
+	}
+	repos, err := s.store.ListRepositories(ctx, user.ID, false)
+	if err != nil {
+		return false, err
+	}
+	for _, repo := range repos {
+		if repo.SnapshotID == snapshotID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Server) resolveEvalSnapshot(w http.ResponseWriter, r *http.Request, snapshotID, projectID string) (domain.Snapshot, bool) {
+	ctx := r.Context()
+	user := currentUser(r)
+	if snapshotID != "" && projectID != "" {
+		writeError(w, http.StatusBadRequest, "specify either snapshot_id or project_id, not both")
+		return domain.Snapshot{}, false
+	}
+	if projectID != "" {
+		project, err := s.store.ManagedProjectByID(ctx, user.ID, projectID)
+		if errors.Is(err, store.ErrNotFound) && user.Role == domain.RoleAdmin {
+			all, listErr := s.indexer.ListAllManagedProjects(ctx)
+			if listErr != nil {
+				writeError(w, 500, listErr.Error())
+				return domain.Snapshot{}, false
+			}
+			for _, p := range all {
+				if p.ID == projectID {
+					project = p
+					err = nil
+					break
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "project not found")
+			} else {
+				writeError(w, 500, err.Error())
+			}
+			return domain.Snapshot{}, false
+		}
+		if project.SnapshotID == "" {
+			writeErrorCode(w, http.StatusConflict, errProjectNotReady, "project has not been published yet")
+			return domain.Snapshot{}, false
+		}
+		snap, err := s.store.SnapshotByID(ctx, project.SnapshotID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "snapshot not found")
+			} else {
+				writeError(w, 500, err.Error())
+			}
+			return domain.Snapshot{}, false
+		}
+		return snap, true
+	}
+	allowed, err := s.userCanAccessSnapshot(ctx, user, snapshotID)
 	if err != nil {
 		writeError(w, 500, err.Error())
-		return
+		return domain.Snapshot{}, false
 	}
-	type caseResult struct {
-		Case          domain.EvalCase `json:"case"`
-		PathHit       bool            `json:"path_hit"`
-		MatchedPaths  []string        `json:"matched_paths"`
-		KeywordRecall float64         `json:"keyword_recall"`
-		DurationMS    float64         `json:"duration_ms"`
-		Degraded      bool            `json:"degraded"`
+	if !allowed {
+		writeError(w, http.StatusNotFound, "snapshot not found")
+		return domain.Snapshot{}, false
 	}
-	results := make([]caseResult, 0, len(cases))
-	pathCases, pathHits, keywordCases := 0, 0, 0
-	keywordTotal, latencyTotal := 0.0, 0.0
-	for _, c := range cases {
+	snap, err := s.store.SnapshotByID(ctx, snapshotID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "snapshot not found")
+		} else {
+			writeError(w, 500, err.Error())
+		}
+		return domain.Snapshot{}, false
+	}
+	return snap, true
+}
+
+func evalIdentByte(b byte) bool {
+	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func containsWholeIdent(content, sym string) bool {
+	if sym == "" {
+		return false
+	}
+	for start := 0; ; {
+		i := strings.Index(content[start:], sym)
+		if i < 0 {
+			return false
+		}
+		i += start
+		end := i + len(sym)
+		if (i == 0 || !evalIdentByte(content[i-1])) && (end >= len(content) || !evalIdentByte(content[end])) {
+			return true
+		}
+		start = i + 1
+	}
+}
+
+func evalSymbolMatched(hits []indexer.SearchHit, expected string) bool {
+	for _, hit := range hits {
+		if hit.Symbol != "" && strings.EqualFold(hit.Symbol, expected) {
+			return true
+		}
+	}
+	for _, hit := range hits {
+		if containsWholeIdent(hit.Content, expected) {
+			return true
+		}
+	}
+	return false
+}
+
+func trimNonEmpty(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(values))
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (s *Server) executeEvalCases(w http.ResponseWriter, r *http.Request, cases []evalCaseInput, rawCases []domain.EvalCase, maxOutput int, snapshotID string, runSearch func(ctx context.Context, query string, filter indexer.SearchFilter) (indexer.SearchResponse, error)) ([]evalCaseResult, map[string]any, bool) {
+	cleaned := make([]evalCaseInput, len(cases))
+	filters := make([]indexer.SearchFilter, len(cases))
+	for i, c := range cases {
+		c.ExpectedPaths = trimNonEmpty(c.ExpectedPaths)
+		c.ExpectedSymbols = trimNonEmpty(c.ExpectedSymbols)
+		c.ExpectedKeywords = trimNonEmpty(c.ExpectedKeywords)
+		if strings.TrimSpace(c.Query) == "" || (len(c.ExpectedPaths) == 0 && len(c.ExpectedSymbols) == 0 && len(c.ExpectedKeywords) == 0) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("case %d: query and at least one expected path, symbol or keyword are required", i+1))
+			return nil, nil, false
+		}
+		f, err := indexer.NormalizeSearchFilter(c.PathPrefix, c.ExcludePaths)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("case %d: %s", i+1, err.Error()))
+			return nil, nil, false
+		}
+		cleaned[i] = c
+		filters[i] = f
+	}
+	cases = cleaned
+	results := make([]evalCaseResult, 0, len(cases))
+	pathCases, pathHits, symbolCases, keywordCases, completeHits, degradedCases := 0, 0, 0, 0, 0, 0
+	pathCoverageTotal, symbolCoverageTotal, keywordTotal, latencyTotal := 0.0, 0.0, 0.0, 0.0
+	latencies := make([]float64, 0, len(cases))
+	for i, c := range cases {
 		refund, ok := s.reserveQuota(w, r, "retrieval", 0)
 		if !ok {
-			return
+			return nil, nil, false
 		}
-		search, err := s.indexer.SearchRepository(r.Context(), repo.ID, c.Query, 12000)
+		search, err := runSearch(r.Context(), c.Query, filters[i])
 		if err != nil {
 			refund()
 			writeError(w, 500, err.Error())
-			return
+			return nil, nil, false
 		}
-		item := caseResult{Case: c, MatchedPaths: []string{}, DurationMS: search.DurationMS, Degraded: search.Degraded}
+		var dc domain.EvalCase
+		if i < len(rawCases) {
+			dc = rawCases[i]
+		} else {
+			dc = domain.EvalCase{
+				ID:               c.ID,
+				Query:            c.Query,
+				ExpectedPaths:    c.ExpectedPaths,
+				ExpectedSymbols:  c.ExpectedSymbols,
+				ExpectedKeywords: c.ExpectedKeywords,
+			}
+		}
+		item := evalCaseResult{
+			Case:           dc,
+			Name:           c.Name,
+			MatchedPaths:   []string{},
+			MissedPaths:    []string{},
+			MatchedSymbols: []string{},
+			MissedSymbols:  []string{},
+			TokenEstimate:  search.TokenEstimate,
+			DurationMS:     search.DurationMS,
+			Degraded:       search.Degraded,
+		}
+		if search.Degraded {
+			degradedCases++
+		}
 		if len(c.ExpectedPaths) > 0 {
 			pathCases++
 			for _, expected := range c.ExpectedPaths {
+				matched := ""
 				for _, hit := range search.Hits {
 					if hit.Path == expected || strings.HasSuffix(hit.Path, expected) {
-						item.MatchedPaths = append(item.MatchedPaths, hit.Path)
+						matched = hit.Path
 						break
 					}
 				}
+				if matched != "" {
+					item.MatchedPaths = append(item.MatchedPaths, matched)
+				} else {
+					item.MissedPaths = append(item.MissedPaths, expected)
+				}
 			}
 			item.PathHit = len(item.MatchedPaths) > 0
+			item.AllPathsHit = len(item.MissedPaths) == 0
+			item.PathCoverage = float64(len(item.MatchedPaths)) / float64(len(c.ExpectedPaths))
 			if item.PathHit {
 				pathHits++
 			}
+			pathCoverageTotal += item.PathCoverage
+		}
+		if len(c.ExpectedSymbols) > 0 {
+			symbolCases++
+			for _, expected := range c.ExpectedSymbols {
+				if evalSymbolMatched(search.Hits, expected) {
+					item.MatchedSymbols = append(item.MatchedSymbols, expected)
+				} else {
+					item.MissedSymbols = append(item.MissedSymbols, expected)
+				}
+			}
+			item.AllSymbolsHit = len(item.MissedSymbols) == 0
+			item.SymbolCoverage = float64(len(item.MatchedSymbols)) / float64(len(c.ExpectedSymbols))
+			symbolCoverageTotal += item.SymbolCoverage
 		}
 		if len(c.ExpectedKeywords) > 0 {
 			keywordCases++
@@ -377,20 +639,162 @@ func (s *Server) runEval(w http.ResponseWriter, r *http.Request) {
 			item.KeywordRecall = float64(matched) / float64(len(c.ExpectedKeywords))
 			keywordTotal += item.KeywordRecall
 		}
+		complete := true
+		if len(c.ExpectedPaths) > 0 && !item.AllPathsHit {
+			complete = false
+		}
+		if len(c.ExpectedSymbols) > 0 && !item.AllSymbolsHit {
+			complete = false
+		}
+		if len(c.ExpectedPaths) == 0 && len(c.ExpectedSymbols) == 0 && len(c.ExpectedKeywords) > 0 && item.KeywordRecall < 1 {
+			complete = false
+		}
+		item.Complete = complete
+		if complete {
+			completeHits++
+		}
 		latencyTotal += search.DurationMS
+		latencies = append(latencies, search.DurationMS)
 		results = append(results, item)
 	}
-	summary := map[string]any{"cases": len(cases), "path_cases": pathCases, "keyword_cases": keywordCases}
+	summary := map[string]any{
+		"cases":          len(cases),
+		"path_cases":     pathCases,
+		"symbol_cases":   symbolCases,
+		"keyword_cases":  keywordCases,
+		"degraded_cases": degradedCases,
+		"max_output":     maxOutput,
+		"snapshot_id":    snapshotID,
+	}
 	if pathCases > 0 {
 		summary["path_recall"] = float64(pathHits) / float64(pathCases)
+		summary["avg_path_coverage"] = pathCoverageTotal / float64(pathCases)
+	}
+	if symbolCases > 0 {
+		summary["symbol_recall"] = symbolCoverageTotal / float64(symbolCases)
 	}
 	if keywordCases > 0 {
 		summary["keyword_recall"] = keywordTotal / float64(keywordCases)
 	}
 	if len(cases) > 0 {
+		summary["complete_rate"] = float64(completeHits) / float64(len(cases))
 		summary["avg_latency_ms"] = latencyTotal / float64(len(cases))
+		summary["p50_ms"] = percentile(latencies, .50)
+		summary["p95_ms"] = percentile(latencies, .95)
 	}
-	s.audit(r.Context(), currentUser(r), "eval.run", "repository", repo.ID, "success", map[string]any{"cases": len(cases)})
+	return results, summary, true
+}
+
+func (s *Server) runEval(w http.ResponseWriter, r *http.Request) {
+	repo, ok := s.authorizedRepo(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		SnapshotID string `json:"snapshot_id"`
+		ProjectID  string `json:"project_id"`
+		MaxOutput  int    `json:"max_output"`
+	}
+	if r.Body != nil {
+		defer r.Body.Close()
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+				return
+			}
+		}
+	}
+	maxOutput, ok := evalMaxOutput(req.MaxOutput)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "max_output must be between 1600 and 24000")
+		return
+	}
+	cases, err := s.store.ListEvalCases(r.Context(), repo.ID)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	inputs := make([]evalCaseInput, len(cases))
+	for i, c := range cases {
+		inputs[i] = evalCaseInput{
+			ID:               c.ID,
+			Query:            c.Query,
+			ExpectedPaths:    c.ExpectedPaths,
+			ExpectedSymbols:  c.ExpectedSymbols,
+			ExpectedKeywords: c.ExpectedKeywords,
+		}
+	}
+	snapshotID := repo.SnapshotID
+	runSearch := func(ctx context.Context, query string, filter indexer.SearchFilter) (indexer.SearchResponse, error) {
+		return s.indexer.SearchRepositoryWithFilter(ctx, repo.ID, query, maxOutput, filter)
+	}
+	if req.SnapshotID != "" || req.ProjectID != "" {
+		snap, ok := s.resolveEvalSnapshot(w, r, req.SnapshotID, req.ProjectID)
+		if !ok {
+			return
+		}
+		snapshotID = snap.ID
+		runSearch = func(ctx context.Context, query string, filter indexer.SearchFilter) (indexer.SearchResponse, error) {
+			return s.indexer.SearchBlobNamesWithFilter(ctx, query, snap.BlobNames, maxOutput, filter)
+		}
+	}
+	results, summary, ok := s.executeEvalCases(w, r, inputs, cases, maxOutput, snapshotID, runSearch)
+	if !ok {
+		return
+	}
+	s.audit(r.Context(), currentUser(r), "eval.run", "repository", repo.ID, "success", map[string]any{"cases": len(cases), "snapshot_id": snapshotID})
+	writeJSON(w, 200, map[string]any{"results": results, "summary": summary})
+}
+
+func (s *Server) runAdhocEval(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SnapshotID string          `json:"snapshot_id"`
+		ProjectID  string          `json:"project_id"`
+		MaxOutput  int             `json:"max_output"`
+		Cases      []evalCaseInput `json:"cases"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.SnapshotID == "" && req.ProjectID == "" {
+		writeError(w, http.StatusBadRequest, "snapshot_id or project_id is required")
+		return
+	}
+	if len(req.Cases) == 0 {
+		writeError(w, http.StatusBadRequest, "at least one eval case is required")
+		return
+	}
+	if len(req.Cases) > maxEvalCasesPerRun {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("at most %d eval cases per run", maxEvalCasesPerRun))
+		return
+	}
+	maxOutput, ok := evalMaxOutput(req.MaxOutput)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "max_output must be between 1600 and 24000")
+		return
+	}
+	snap, ok := s.resolveEvalSnapshot(w, r, req.SnapshotID, req.ProjectID)
+	if !ok {
+		return
+	}
+	results, summary, ok := s.executeEvalCases(w, r, req.Cases, nil, maxOutput, snap.ID, func(ctx context.Context, query string, filter indexer.SearchFilter) (indexer.SearchResponse, error) {
+		return s.indexer.SearchBlobNamesWithFilter(ctx, query, snap.BlobNames, maxOutput, filter)
+	})
+	if !ok {
+		return
+	}
+	targetType, targetID := "snapshot", snap.ID
+	if req.ProjectID != "" {
+		targetType, targetID = "managed_project", req.ProjectID
+	}
+	s.audit(r.Context(), currentUser(r), "eval.run", targetType, targetID, "success", map[string]any{"cases": len(req.Cases), "snapshot_id": snap.ID})
 	writeJSON(w, 200, map[string]any{"results": results, "summary": summary})
 }
 

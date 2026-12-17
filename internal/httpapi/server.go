@@ -166,6 +166,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/repositories/{id}/eval-cases", s.createEvalCase)
 	api.HandleFunc("DELETE /api/v1/repositories/{id}/eval-cases/{caseId}", s.deleteEvalCase)
 	api.HandleFunc("POST /api/v1/repositories/{id}/eval-run", s.runEval)
+	api.HandleFunc("POST /api/v1/eval/run", s.runAdhocEval)
 	api.HandleFunc("GET /api/v1/events", s.eventStream)
 	api.HandleFunc("GET /api/v1/admin/overview", s.adminOnly(s.adminOverview))
 	api.HandleFunc("GET /api/v1/admin/analytics", s.adminOnly(s.adminAnalytics))
