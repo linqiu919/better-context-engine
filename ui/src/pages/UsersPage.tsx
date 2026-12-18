@@ -15,8 +15,49 @@ import { bytes, formatDate } from '../lib/format'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 
-// UsersPage (admin): accounts with today's usage against the shared limits
-// returned alongside the list; filter and paging are client-side.
+const QUOTA_OVERRIDE_KEYS=[
+  'quota_storage_mb',
+  'quota_daily_retrieval',
+  'quota_daily_enhance',
+  'quota_daily_upload',
+  'rpm_retrieval',
+  'rpm_upload',
+  'rpm_enhance',
+] as const
+
+type QuotaOverrideKey = typeof QUOTA_OVERRIDE_KEYS[number]
+
+function effectiveLimits(user:User,defaults:QuotaSettings):QuotaSettings{
+  return {
+    storage_limit_mb: user.quota_storage_mb||defaults.storage_limit_mb,
+    daily_retrieval: user.quota_daily_retrieval||defaults.daily_retrieval,
+    daily_enhance: user.quota_daily_enhance||defaults.daily_enhance,
+    daily_upload: user.quota_daily_upload||defaults.daily_upload,
+    rpm_retrieval: user.rpm_retrieval||defaults.rpm_retrieval,
+    rpm_upload: user.rpm_upload||defaults.rpm_upload,
+    rpm_enhance: user.rpm_enhance||defaults.rpm_enhance,
+  }
+}
+
+function hasCustomQuota(user:User):boolean{
+  return QUOTA_OVERRIDE_KEYS.some(k=>(user[k]||0)>0)
+}
+
+function customQuotaSummary(user:User,t:(k:string)=>string):string{
+  const items:string[]=[]
+  if(user.quota_storage_mb)items.push(`${t('Storage limit (MB)')}: ${user.quota_storage_mb}`)
+  if(user.quota_daily_retrieval)items.push(`${t('Daily retrieval')}: ${user.quota_daily_retrieval}`)
+  if(user.quota_daily_enhance)items.push(`${t('Daily enhance')}: ${user.quota_daily_enhance}`)
+  if(user.quota_daily_upload)items.push(`${t('Daily upload')}: ${user.quota_daily_upload}`)
+  if(user.rpm_retrieval)items.push(`${t('Retrieval RPM')}: ${user.rpm_retrieval}`)
+  if(user.rpm_upload)items.push(`${t('Upload RPM')}: ${user.rpm_upload}`)
+  if(user.rpm_enhance)items.push(`${t('Enhance RPM')}: ${user.rpm_enhance}`)
+  return items.join(' · ')
+}
+
+// UsersPage (admin): accounts with today's usage against their effective limits
+// (per-user overrides layered on top of deployment defaults); filter and paging
+// are client-side.
 export function UsersPage(){
   const {t,language}=useI18n()
   const list=useResource(()=>api<{users:User[];limits:QuotaSettings}>('/api/v1/admin/users'),[])
@@ -40,6 +81,7 @@ export function UsersPage(){
     catch(e){setToggleError(`${user.username}: ${t((e as Error).message)}`)}
     finally{setToggling(null)}
   }
+  const [editingQuota,setEditingQuota]=useState<User|null>(null)
   const [pendingReset,setPendingReset]=useState<User|null>(null)
   const [resetting,setResetting]=useState(false)
   const [resetError,setResetError]=useState('')
@@ -73,37 +115,119 @@ export function UsersPage(){
           <th>{t('Last active')}</th>
           <th/>
         </tr></thead>
-        <tbody ref={body}>{userPager.paged.map(user=><tr key={user.id}>
-          <td><div className="user-cell">
-            <span className="avatar">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
-            <strong>{user.username}</strong>
-            {user.linuxdo_id!=null&&<span className="linuxdo-badge" title={`LinuxDo: ${user.linuxdo_username||''} · Lv${user.trust_level||0}`}><img src="/linuxdo.svg" alt="LinuxDo"/>Lv{user.trust_level||0}</span>}
-          </div></td>
-          <td>{user.email?<span className="user-email" title={user.email}>{user.email}</span>:<span className="quota-exempt">—</span>}</td>
-          <td><code className="inline-code">{t(user.role)}</code></td>
-          <td><Status value={user.disabled?'disabled':'healthy'}/></td>
-          <td>{user.repositories||0}</td>
-          <td>{user.role==='admin'||!limits?bytes(user.storage_bytes||0):`${bytes(user.storage_bytes||0)} / ${limits.storage_limit_mb} MB`}</td>
-          <td>{user.role==='admin'||!limits
-            ?<span className="quota-exempt">{t('Unlimited')}</span>
-            :<div className="usage-mini">
-              <span title={t('Retrieval today')}><i className="dot-blue"/>{user.retrieval_today||0}/{limits.daily_retrieval}</span>
-              <span title={t('Enhance today')}><i className="dot-warn"/>{user.enhance_today||0}/{limits.daily_enhance}</span>
-              <span title={t('Uploads today')}><i className="dot-ok"/>{user.upload_today||0}/{limits.daily_upload}</span>
-            </div>}</td>
-          <td>{formatDate(user.last_active_at,language)}</td>
-          <td><div className="row-actions">
-            {user.role!=='admin'&&<Button auto scale={.62} ghost onClick={()=>{setPendingReset(user);setResetError('')}}>{t('Reset')}</Button>}
-            {user.role!=='admin'&&<Button auto scale={.62} ghost loading={toggling===user.id} disabled={!!toggling&&toggling!==user.id} onClick={()=>toggle(user)}>{t(user.disabled?'Enable':'Disable')}</Button>}
-          </div></td>
-        </tr>)}</tbody>
+        <tbody ref={body}>{userPager.paged.map(user=>{
+          const eff=limits?effectiveLimits(user,limits):null
+          const custom=user.role!=='admin'&&hasCustomQuota(user)
+          return <tr key={user.id}>
+            <td><div className="user-cell">
+              <span className="avatar">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
+              <strong>{user.username}</strong>
+              {user.linuxdo_id!=null&&<span className="linuxdo-badge" title={`LinuxDo: ${user.linuxdo_username||''} · Lv${user.trust_level||0}`}><img src="/linuxdo.svg" alt="LinuxDo"/>Lv{user.trust_level||0}</span>}
+              {custom&&<span className="custom-quota-badge" title={customQuotaSummary(user,t)}>{t('Custom quota')}</span>}
+            </div></td>
+            <td>{user.email?<span className="user-email" title={user.email}>{user.email}</span>:<span className="quota-exempt">—</span>}</td>
+            <td><code className="inline-code">{t(user.role)}</code></td>
+            <td><Status value={user.disabled?'disabled':'healthy'}/></td>
+            <td>{user.repositories||0}</td>
+            <td>{user.role==='admin'||!eff?bytes(user.storage_bytes||0):`${bytes(user.storage_bytes||0)} / ${eff.storage_limit_mb} MB`}</td>
+            <td>{user.role==='admin'||!eff
+              ?<span className="quota-exempt">{t('Unlimited')}</span>
+              :<div className="usage-mini">
+                <span title={t('Retrieval today')}><i className="dot-blue"/>{user.retrieval_today||0}/{eff.daily_retrieval}</span>
+                <span title={t('Enhance today')}><i className="dot-warn"/>{user.enhance_today||0}/{eff.daily_enhance}</span>
+                <span title={t('Uploads today')}><i className="dot-ok"/>{user.upload_today||0}/{eff.daily_upload}</span>
+              </div>}</td>
+            <td>{formatDate(user.last_active_at,language)}</td>
+            <td><div className="row-actions">
+              {user.role!=='admin'&&limits&&<Button auto scale={.62} ghost onClick={()=>setEditingQuota(user)}>{t('Quota')}</Button>}
+              {user.role!=='admin'&&<Button auto scale={.62} ghost onClick={()=>{setPendingReset(user);setResetError('')}}>{t('Reset')}</Button>}
+              {user.role!=='admin'&&<Button auto scale={.62} ghost loading={toggling===user.id} disabled={!!toggling&&toggling!==user.id} onClick={()=>toggle(user)}>{t(user.disabled?'Enable':'Disable')}</Button>}
+            </div></td>
+          </tr>
+        })}</tbody>
       </table>
       {visible.length===0&&<Empty title={t('No matching users.')} text={t('Try a different keyword.')}/>}
     </div>
     <Pagination total={userPager.total} page={userPager.page} onChange={userPager.setPage} size={userPager.size}/>
     {creating&&<CreateUserModal onClose={()=>setCreating(false)} onCreated={()=>{setCreating(false);setQuery('');load()}}/>}
+    {editingQuota&&limits&&<UserQuotaModal user={editingQuota} defaults={limits} onClose={()=>setEditingQuota(null)} onSaved={()=>{setEditingQuota(null);load()}}/>}
     {pendingReset&&<ConfirmModal title={t('Reset quota')} target={pendingReset.username} text={t("Reset today's counters for this user?")} confirmLabel={t('Reset')} busy={resetting} error={resetError} onCancel={()=>setPendingReset(null)} onConfirm={confirmReset}/>}
   </>
+}
+
+// UserQuotaModal: per-user quota and RPM overrides (PATCH /api/v1/admin/users/{id}).
+// Empty or 0 clears an override back to the global default shown in each placeholder.
+function UserQuotaModal({user,defaults,onClose,onSaved}:{user:User;defaults:QuotaSettings;onClose:()=>void;onSaved:()=>void}){
+  const {t}=useI18n()
+  const initial=(n?:number)=>n&&n>0?String(n):''
+  const [form,setForm]=useState<Record<QuotaOverrideKey,string>>({
+    quota_storage_mb: initial(user.quota_storage_mb),
+    quota_daily_retrieval: initial(user.quota_daily_retrieval),
+    quota_daily_enhance: initial(user.quota_daily_enhance),
+    quota_daily_upload: initial(user.quota_daily_upload),
+    rpm_retrieval: initial(user.rpm_retrieval),
+    rpm_upload: initial(user.rpm_upload),
+    rpm_enhance: initial(user.rpm_enhance),
+  })
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  const cancel=()=>{if(!busy)onClose()}
+  const setField=(k:QuotaOverrideKey,v:string)=>{setForm(cur=>({...cur,[k]:v}));setError('')}
+  const clearAll=()=>{
+    setForm({quota_storage_mb:'',quota_daily_retrieval:'',quota_daily_enhance:'',quota_daily_upload:'',rpm_retrieval:'',rpm_upload:'',rpm_enhance:''})
+    setError('')
+  }
+  const anyFilled=QUOTA_OVERRIDE_KEYS.some(k=>form[k].trim()!=='')
+  const submit=async(e:React.FormEvent)=>{
+    e.preventDefault()
+    if(busy)return
+    const payload:Record<QuotaOverrideKey,number>={
+      quota_storage_mb:0,quota_daily_retrieval:0,quota_daily_enhance:0,quota_daily_upload:0,rpm_retrieval:0,rpm_upload:0,rpm_enhance:0,
+    }
+    for(const k of QUOTA_OVERRIDE_KEYS){
+      const raw=form[k].trim()
+      if(raw===''){payload[k]=0;continue}
+      if(!/^\d+$/.test(raw)){setError(t('Quota values must be whole numbers (0 or blank for default).'));return}
+      const n=Number(raw)
+      if(!Number.isSafeInteger(n)||n<0){setError(t('Quota values must be whole numbers (0 or blank for default).'));return}
+      payload[k]=n
+    }
+    setBusy(true);setError('')
+    try{
+      await api<User>(`/api/v1/admin/users/${user.id}`,{method:'PATCH',...jsonBody(payload)})
+      onSaved()
+    }catch(err){setError(t((err as Error).message));setBusy(false)}
+  }
+  const ph=(n:number)=>`${t('Default')} ${n}`
+  return <div className="modal-backdrop" onClick={cancel}><form className="modal-card quota-modal-card" role="dialog" aria-modal="true" aria-label={t('User quota')} onClick={e=>e.stopPropagation()} onSubmit={submit}>
+    <h3>{t('User quota')}</h3>
+    <p className="modal-target">{user.username}</p>
+    <p className="modal-text">{t('Leave blank or enter 0 to inherit the global default. Changes take effect immediately.')}</p>
+    <div className="modal-form">
+      <p className="quota-modal-section">{t('Quota limits')}</p>
+      <div className="modal-two-col">
+        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.storage_limit_mb)} value={form.quota_storage_mb} onChange={e=>setField('quota_storage_mb',e.target.value)}>{t('Storage limit (MB)')}</Input>
+        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.daily_upload)} value={form.quota_daily_upload} onChange={e=>setField('quota_daily_upload',e.target.value)}>{t('Daily upload')}</Input>
+        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.daily_retrieval)} value={form.quota_daily_retrieval} onChange={e=>setField('quota_daily_retrieval',e.target.value)}>{t('Daily retrieval')}</Input>
+        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.daily_enhance)} value={form.quota_daily_enhance} onChange={e=>setField('quota_daily_enhance',e.target.value)}>{t('Daily enhance')}</Input>
+      </div>
+      <p className="quota-modal-section">{t('Rate limits (per minute)')}</p>
+      <div className="modal-two-col">
+        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.rpm_retrieval)} value={form.rpm_retrieval} onChange={e=>setField('rpm_retrieval',e.target.value)}>{t('Retrieval RPM')}</Input>
+        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.rpm_upload)} value={form.rpm_upload} onChange={e=>setField('rpm_upload',e.target.value)}>{t('Upload RPM')}</Input>
+        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.rpm_enhance)} value={form.rpm_enhance} onChange={e=>setField('rpm_enhance',e.target.value)}>{t('Enhance RPM')}</Input>
+      </div>
+    </div>
+    {error&&<p className="form-error">{error}</p>}
+    <div className="modal-actions quota-modal-actions">
+      <Button auto scale={.8} ghost onClick={clearAll} disabled={busy||!anyFilled}>{t('Use defaults')}</Button>
+      <div className="quota-modal-actions-right">
+        <Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button>
+        <Button auto scale={.8} type="secondary" htmlType="submit" loading={busy}>{t('Save')}</Button>
+      </div>
+    </div>
+  </form></div>
 }
 
 // CreateUserModal: an administrator opens an account directly. Username and

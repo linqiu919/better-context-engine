@@ -368,7 +368,7 @@ func (s *Server) checkpointBlobs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "checkpoint_id or blob changes required")
 		return
 	}
-	if !s.enforceRPM(w, r, "checkpoint", s.quotaSettings(r.Context()).RPMUpload, "checkpoint") {
+	if !s.enforceRPM(w, r, "checkpoint", s.userQuotaSettings(r.Context(), currentUser(r)).RPMUpload, "checkpoint") {
 		return
 	}
 	newCheckpointID, blobNames, resolveMS, archiveMS, ok := s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(req.ProjectName, req.Git))

@@ -38,9 +38,45 @@ type User struct {
 	// AutoPurgeDays enables background cleanup of archived projects that saw
 	// no retrieval for this many days; 0 = off. New accounts start at
 	// DefaultAutoPurgeDays; user-editable from the account settings page.
-	AutoPurgeDays int       `json:"auto_purge_days"`
-	CreatedAt     time.Time `json:"created_at"`
-	LastActiveAt    time.Time `json:"last_active_at"`
+	AutoPurgeDays int `json:"auto_purge_days"`
+	// Per-user quota and RPM overrides; 0 means inherit the deployment default
+	// from system_settings. Admin-editable via PATCH /api/v1/admin/users/{id}.
+	QuotaStorageMB      int       `json:"quota_storage_mb,omitempty"`
+	QuotaDailyRetrieval int       `json:"quota_daily_retrieval,omitempty"`
+	QuotaDailyEnhance   int       `json:"quota_daily_enhance,omitempty"`
+	QuotaDailyUpload    int       `json:"quota_daily_upload,omitempty"`
+	RPMRetrieval        int       `json:"rpm_retrieval,omitempty"`
+	RPMUpload           int       `json:"rpm_upload,omitempty"`
+	RPMEnhance          int       `json:"rpm_enhance,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+	LastActiveAt        time.Time `json:"last_active_at"`
+}
+
+// EffectiveQuota applies any positive per-user quota/RPM overrides on top of
+// the deployment-wide defaults.
+func (u User) EffectiveQuota(base QuotaSettings) QuotaSettings {
+	if u.QuotaStorageMB > 0 {
+		base.StorageLimitMB = u.QuotaStorageMB
+	}
+	if u.QuotaDailyRetrieval > 0 {
+		base.DailyRetrieval = u.QuotaDailyRetrieval
+	}
+	if u.QuotaDailyEnhance > 0 {
+		base.DailyEnhance = u.QuotaDailyEnhance
+	}
+	if u.QuotaDailyUpload > 0 {
+		base.DailyUpload = u.QuotaDailyUpload
+	}
+	if u.RPMRetrieval > 0 {
+		base.RPMRetrieval = u.RPMRetrieval
+	}
+	if u.RPMUpload > 0 {
+		base.RPMUpload = u.RPMUpload
+	}
+	if u.RPMEnhance > 0 {
+		base.RPMEnhance = u.RPMEnhance
+	}
+	return base
 }
 
 // DefaultAutoPurgeDays is the idle-project cleanup window every new account

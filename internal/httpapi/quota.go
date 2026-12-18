@@ -31,6 +31,12 @@ func (s *Server) quotaSettings(ctx context.Context) domain.QuotaSettings {
 	}
 }
 
+// userQuotaSettings resolves the effective quota and RPM limits for a user by
+// layering positive per-user overrides on top of the deployment defaults.
+func (s *Server) userQuotaSettings(ctx context.Context, user domain.User) domain.QuotaSettings {
+	return user.EffectiveQuota(s.quotaSettings(ctx))
+}
+
 // reserveQuota atomically enforces RPM, daily call quota and (for uploads)
 // daily upload volume + storage ceiling before doing work, eliminating the
 // check-then-act TOCTOU race. DB errors fail closed. The returned refund
@@ -41,7 +47,7 @@ func (s *Server) reserveQuota(w http.ResponseWriter, r *http.Request, kind strin
 	if user.ID == "" || user.Role == domain.RoleAdmin {
 		return noop, true
 	}
-	q := s.quotaSettings(r.Context())
+	q := s.userQuotaSettings(r.Context(), user)
 	var rpm, daily int
 	switch kind {
 	case "retrieval":
@@ -208,7 +214,7 @@ func (s *Server) meQuota(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	used, _ := s.store.QuotaUsageToday(r.Context(), user.ID)
 	writeJSON(w, 200, map[string]any{
-		"limits":    s.quotaSettings(r.Context()),
+		"limits":    s.userQuotaSettings(r.Context(), user),
 		"unlimited": user.Role == domain.RoleAdmin,
 		"usage": map[string]any{
 			"storage_bytes": s.userStorageBytes(r.Context(), user.ID),
