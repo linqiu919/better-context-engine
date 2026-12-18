@@ -141,11 +141,42 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Disabled *bool       `json:"disabled"`
-		Role     domain.Role `json:"role"`
-		Password string      `json:"password"`
+		Disabled            *bool       `json:"disabled"`
+		Role                domain.Role `json:"role"`
+		Password            string      `json:"password"`
+		QuotaStorageMB      *int        `json:"quota_storage_mb"`
+		QuotaDailyRetrieval *int        `json:"quota_daily_retrieval"`
+		QuotaDailyEnhance   *int        `json:"quota_daily_enhance"`
+		QuotaDailyUpload    *int        `json:"quota_daily_upload"`
+		RPMRetrieval        *int        `json:"rpm_retrieval"`
+		RPMUpload           *int        `json:"rpm_upload"`
+		RPMEnhance          *int        `json:"rpm_enhance"`
 	}
 	if !decode(w, r, &req) {
+		return
+	}
+	quotaChanged := false
+	applyOverride := func(dst *int, v *int, maxV int, name string) bool {
+		if v == nil {
+			return true
+		}
+		if *v < 0 || *v > maxV {
+			writeError(w, 400, fmt.Sprintf("%s must be 0 (default) or between 1 and %d", name, maxV))
+			return false
+		}
+		if *dst != *v {
+			*dst = *v
+			quotaChanged = true
+		}
+		return true
+	}
+	if !applyOverride(&target.QuotaStorageMB, req.QuotaStorageMB, 1048576, "storage limit (MB)") ||
+		!applyOverride(&target.QuotaDailyRetrieval, req.QuotaDailyRetrieval, 1000000, "daily retrieval quota") ||
+		!applyOverride(&target.QuotaDailyEnhance, req.QuotaDailyEnhance, 1000000, "daily enhance quota") ||
+		!applyOverride(&target.QuotaDailyUpload, req.QuotaDailyUpload, 1000000, "daily upload quota") ||
+		!applyOverride(&target.RPMRetrieval, req.RPMRetrieval, 100000, "retrieval RPM") ||
+		!applyOverride(&target.RPMUpload, req.RPMUpload, 100000, "upload RPM") ||
+		!applyOverride(&target.RPMEnhance, req.RPMEnhance, 100000, "enhance RPM") {
 		return
 	}
 	if req.Disabled != nil {
@@ -191,10 +222,25 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
+	if quotaChanged {
+		s.clearQuotaBlock(r.Context(), target.ID)
+	}
 	if target.Disabled || req.Password != "" {
 		_ = s.store.DeleteUserSessions(r.Context(), target.ID)
 	}
-	s.audit(r.Context(), currentUser(r), "user.update", "user", target.ID, "success", map[string]any{"disabled": target.Disabled, "role": target.Role})
+	meta := map[string]any{"disabled": target.Disabled, "role": target.Role}
+	if quotaChanged {
+		meta["quota_overrides"] = map[string]int{
+			"storage_limit_mb": target.QuotaStorageMB,
+			"daily_retrieval":  target.QuotaDailyRetrieval,
+			"daily_enhance":    target.QuotaDailyEnhance,
+			"daily_upload":     target.QuotaDailyUpload,
+			"rpm_retrieval":    target.RPMRetrieval,
+			"rpm_upload":       target.RPMUpload,
+			"rpm_enhance":      target.RPMEnhance,
+		}
+	}
+	s.audit(r.Context(), currentUser(r), "user.update", "user", target.ID, "success", meta)
 	writeJSON(w, 200, target)
 }
 

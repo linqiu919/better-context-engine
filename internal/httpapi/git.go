@@ -648,7 +648,7 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 	// this sync would add (mirroring batchUpload accounting).
 	var incoming int64
 	if user.Role != domain.RoleAdmin {
-		q := s.quotaSettings(ctx)
+		q := s.userQuotaSettings(ctx, user)
 		if q.StorageLimitMB > 0 {
 			held, err := s.store.UserHeldBlobNames(ctx, user.ID, names)
 			if err != nil {

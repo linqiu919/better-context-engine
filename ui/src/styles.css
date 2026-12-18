@@ -368,6 +368,18 @@ body {
   flex: 0 0 auto;
 }
 .linuxdo-badge img { width: 11px; height: 11px; border-radius: 50%; }
+.custom-quota-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  font: 500 10px/1.4 var(--font-sans);
+  color: var(--text);
+  background: var(--surface-2);
+  flex: 0 0 auto;
+}
 /* Signed-in presence dot on the sidebar identity avatar. */
 .identity .avatar { position: relative; }
 .identity .avatar::after {
@@ -3945,6 +3957,10 @@ html[lang="en"] .slogan em { font-size: .8em; }
 .modal-mode-switch { margin: 10px 0 4px; }
 .modal-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: end; }
 @media (max-width: 560px) { .modal-two-col { grid-template-columns: 1fr; } }
+.quota-modal-card { width: min(500px, 100%); }
+.quota-modal-section { margin: 4px 0 0; font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
+.quota-modal-actions { justify-content: space-between; align-items: center; }
+.quota-modal-actions-right { display: flex; gap: 8px; }
 .probe-block { display: flex; flex-direction: column; gap: 6px; }
 .probe-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .probe-status { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }

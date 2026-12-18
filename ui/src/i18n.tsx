@@ -51,7 +51,7 @@ const zh:Record<string,string> = {
   'Storage limit (MB)':'存储上限 (MB)','Daily retrieval':'每日检索次数','Daily enhance':'每日增强次数','Daily upload':'每日上传次数',
   'Rate limits (per minute)':'每分钟请求上限 (RPM)','Requests beyond the limit receive an immediate rate-limit error.':'超出上限的请求将立即返回频率限制错误，不进入检索。',
   'Retrieval RPM':'检索 RPM','Upload RPM':'上传 RPM','Enhance RPM':'增强 RPM','Save quotas':'保存配额',
-  'Today usage':'今日用量','Unlimited':'不受限','Reset':'重置',"Reset today's counters for this user?":'重置该用户今日的检索 / 增强 / 上传计数？重置后其今日额度立即恢复。',
+  'Today usage':'今日用量','Unlimited':'不受限','Reset':'重置','Quota':'配额','User quota':'用户配额','Custom quota':'自定义配额','Quota limits':'配额上限','Default':'默认','Use defaults':'恢复默认','Leave blank or enter 0 to inherit the global default. Changes take effect immediately.':'留空或填 0 表示沿用全站默认；保存后立即生效。','Quota values must be whole numbers (0 or blank for default).':'配额数值必须为非负整数（留空或填 0 表示沿用默认）。',"Reset today's counters for this user?":'重置该用户今日的检索 / 增强 / 上传计数？重置后其今日额度立即恢复。',
   'Cells show calls · units. Units: retrieval = context tokens served, upload = blobs, enhance = output tokens.':'单元格为 调用次数 · 规模。规模含义：检索 = 返回上下文 Token 数，上传 = Blob 数，增强 = 输出 Token 数。','Filter by username':'搜索用户名','No matching users.':'没有匹配的用户。','No MCP calls recorded yet.':'暂无 MCP 调用记录。','Endpoint':'端点','Calls':'调用次数','Units':'规模','Last day':'最近活跃日','shared-token':'共享令牌','retrieval':'检索','upload':'上传','enhance':'增强',
   'MCP usage':'MCP 用量','MCP management':'MCP 管理','Your MCP / BCE client traffic for this account.':'当前账号的 MCP / BCE 客户端调用统计。','MCP traffic and trends across all accounts.':'全部账号的 MCP 调用统计与趋势。',
   'Total calls':'总调用','Active days':'活跃天数','Active accounts':'活跃账号','Daily activity':'每日调用','Per-user usage':'按用户明细',
