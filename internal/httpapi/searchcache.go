@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -30,18 +32,35 @@ type searchCacheEntry struct {
 }
 
 // Bump when retrieval semantics or output shape change so stale results cannot
-// hide the new behavior for another six hours. v3: appends <more_candidates>
-// leads and keys stateless path_prefix / exclude_paths filters.
+// hide the new behavior for another six hours. v4 separates encrypted
+// entries from legacy JSON during rolling upgrades.
 // The same key also isolates the single-flight group used by bceSearch.
-const searchCacheRevision = "more-candidates-v3"
+const searchCacheRevision = "encrypted-v4"
 
 func searchCacheKey(checkpointID, query string, maxOutput int, configFP string, filter indexer.SearchFilter) string {
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s|%s", searchCacheRevision, configFP, checkpointID, maxOutput, filter.CacheKey(), query)))
 	return redisKeyPrefix + "scache:" + hex.EncodeToString(h[:])
 }
 
+// The shared Redis instance must not hold plaintext source snippets.
+func searchCacheCipher(secret string) cipher.AEAD {
+	if secret == "" {
+		return nil
+	}
+	key := sha256.Sum256([]byte("bce-search-cache-v1\x00" + secret))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		panic(err)
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		panic(err)
+	}
+	return aead
+}
+
 func (s *Server) searchCacheGet(ctx context.Context, key string) (searchCacheEntry, bool) {
-	if !s.redisUsable() {
+	if !s.redisUsable() || s.cacheCipher == nil {
 		return searchCacheEntry{}, false
 	}
 	rctx, cancel := redisCtx(ctx)
@@ -54,14 +73,15 @@ func (s *Server) searchCacheGet(ctx context.Context, key string) (searchCacheEnt
 		return searchCacheEntry{}, false
 	}
 	var entry searchCacheEntry
-	if json.Unmarshal([]byte(raw), &entry) != nil || entry.Formatted == "" {
+	plain, err := s.cacheCipher.Open(nil, nil, []byte(raw), []byte(key))
+	if err != nil || json.Unmarshal(plain, &entry) != nil || entry.Formatted == "" {
 		return searchCacheEntry{}, false
 	}
 	return entry, true
 }
 
 func (s *Server) searchCachePut(ctx context.Context, key string, entry searchCacheEntry) {
-	if !s.redisUsable() {
+	if !s.redisUsable() || s.cacheCipher == nil {
 		return
 	}
 	raw, err := json.Marshal(entry)
@@ -70,7 +90,8 @@ func (s *Server) searchCachePut(ctx context.Context, key string, entry searchCac
 	}
 	rctx, cancel := redisCtx(ctx)
 	defer cancel()
-	if err := s.redis.Set(rctx, key, raw, searchCacheTTL).Err(); err != nil {
+	sealed := s.cacheCipher.Seal(nil, nil, raw, []byte(key))
+	if err := s.redis.Set(rctx, key, sealed, searchCacheTTL).Err(); err != nil {
 		s.noteRedisError(ctx, "search-cache", err)
 	}
 }
