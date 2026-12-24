@@ -271,7 +271,7 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 }
 
 // TestLanguageModels sends one tiny chat completion to the enhancer model and
-// the summary model (when distinct and not "none"), with the same thinking
+// the summary model (when the model or overrides differ), with the same thinking
 // and OpenRouter provider options the live calls carry.
 func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSettings) []ModelCheck {
 	if strings.TrimSpace(rs.EnhancerURL) == "" {
@@ -291,7 +291,7 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 		Providers: ParseProviderList(strings.Join(rs.EnhancerProviders, ",")),
 		Reasoning: Reasoning{Effort: strings.TrimSpace(rs.EnhancerReasoningEffort), Headroom: headroom},
 	}
-	chat := func(model string, reasoning Reasoning) func(context.Context) (string, error) {
+	chat := func(model string, reasoning Reasoning, overrides string) func(context.Context) (string, error) {
 		return func(ctx context.Context) (string, error) {
 			url := strings.TrimSuffix(cfg.URL, "/")
 			if !strings.HasSuffix(url, "/v1") {
@@ -311,7 +311,9 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 				"stream":     false,
 				"max_tokens": 16,
 			}
-			if err := cfg.postChatWithPolicy(ctx, url, body, &response, reasoning, false); err != nil {
+			probe := cfg
+			probe.Overrides = overrides
+			if err := probe.postChatWithPolicy(ctx, url, body, &response, reasoning, false); err != nil {
 				return "", err
 			}
 			if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
@@ -321,10 +323,13 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 			return fmt.Sprintf("replied %q", reply), nil
 		}
 	}
-	checks := []ModelCheck{runCheck(ctx, "enhancer", rs.EnhancerModel, chat(rs.EnhancerModel, cfg.Reasoning))}
+	checks := []ModelCheck{runCheck(ctx, "enhancer", rs.EnhancerModel, chat(rs.EnhancerModel, cfg.Reasoning, rs.EnhancerOverrides))}
 	summary := strings.TrimSpace(rs.SummaryModel)
-	if summary != "" && !strings.EqualFold(summary, "none") && summary != rs.EnhancerModel {
-		checks = append(checks, runCheck(ctx, "summary", summary, chat(summary, reasoningOff)))
+	if summary == "" {
+		summary = rs.EnhancerModel
+	}
+	if !strings.EqualFold(summary, "none") && (summary != rs.EnhancerModel || rs.SummaryOverrides != rs.EnhancerOverrides) {
+		checks = append(checks, runCheck(ctx, "summary", summary, chat(summary, reasoningOff, rs.SummaryOverrides)))
 	}
 	return checks
 }

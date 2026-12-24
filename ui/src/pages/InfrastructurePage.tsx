@@ -10,6 +10,28 @@ import { Setting } from '../components/Setting'
 import { LoadError } from '../components/LoadError'
 import { useResource } from '../hooks/useResource'
 
+function validOverrides(raw:string){
+  if(!raw?.trim())return true
+  try{
+    const value=JSON.parse(raw)
+    return value!==null&&typeof value==='object'&&!Array.isArray(value)
+  }catch{return false}
+}
+
+function ParameterOverrides({label,value,example,onChange}:{label:string;value:string;example:string;onChange:(value:string)=>void}){
+  const {t}=useI18n()
+  const invalid=!validOverrides(value)
+  return <Setting label={label}>
+    <textarea className="api-keys-input" rows={3} spellCheck={false} aria-invalid={invalid}
+      placeholder={example} value={value??''} onChange={e=>onChange(e.target.value)}/>
+    {invalid&&<small role="alert" className="form-error">{t('Enter a JSON object or leave blank.')}</small>}
+  </Setting>
+}
+
+function invalidOverrides(settings:RetrievalSettings){
+  return !validOverrides(settings.enhancer_overrides)||!validOverrides(settings.summary_overrides)
+}
+
 export function InfrastructurePage(){
   const {t}=useI18n()
   const loaded=useResource(()=>api<RetrievalSettings>('/api/v1/admin/settings/retrieval'),[])
@@ -27,6 +49,7 @@ export function InfrastructurePage(){
   const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);setSaved(false);setError('')}
   const save=async()=>{
     if(!settings)return
+    if(invalidOverrides(settings)){setError(t('Enter a JSON object or leave blank.'));return}
     if(settings.reranker_enabled&&settings.reranker_separate&&!settings.reranker_url.trim()){setSaved(false);setError(t('A separate reranker needs its own service URL.'));return}
     const coarseMode=settings.vector_coarse_mode||'on'
     if(coarseMode!=='off'&&(settings.vector_coarse_n<200||settings.vector_coarse_n>20000)){setSaved(false);setError(t('Coarse candidates (N) must be between 200 and 20000.'));return}
@@ -153,16 +176,20 @@ export function InfrastructurePage(){
           <div className="mc-cluster">
             <span className="mc-cluster-label">{t('Models')}</span>
             <Setting label={t('Enhancer model')}><input value={settings.enhancer_model} onChange={e=>update('enhancer_model',e.target.value)} placeholder="Qwen/Qwen3.5-9B"/></Setting>
-            {/* Thinking applies to prompt enhancement only and is an OpenRouter
-                request field; retrieval-path calls always keep it off. */}
+            {/* The built-in reasoning selector is specific to OpenRouter. */}
             {settings.enhancer_url.includes('openrouter')&&<div className="mc-row mc-row-model">
               <Setting label={t('Enhancer reasoning effort')}><select value={settings.enhancer_reasoning_effort??''} onChange={e=>update('enhancer_reasoning_effort',e.target.value)}><option value="">{t('Auto (off when allowed)')}</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></Setting>
               <Setting label={t('Reasoning tokens')}><input type="number" min="0" max="8192" value={settings.enhancer_reasoning_tokens??1536} onChange={e=>update('enhancer_reasoning_tokens',Number(e.target.value)||0)}/></Setting>
             </div>}
+            <ParameterOverrides label={t('Enhancer parameter overrides')} value={settings.enhancer_overrides}
+              example='{"reasoning_effort":"none","max_completion_tokens":256}' onChange={v=>update('enhancer_overrides',v)}/>
             <div className="mc-row mc-row-model">
               <Setting label={t('Summary model')}><input value={settings.summary_model} onChange={e=>update('summary_model',e.target.value)} placeholder="Qwen/Qwen3-8B"/></Setting>
               <Setting label={t('Summary budget')}><input type="number" min="0" max="500" value={settings.summary_budget} onChange={e=>update('summary_budget',Number(e.target.value)||0)}/></Setting>
             </div>
+            <ParameterOverrides label={t('Summary parameter overrides')} value={settings.summary_overrides}
+              example='{"enable_thinking":false}' onChange={v=>update('summary_overrides',v)}/>
+            <small>{t('JSON fields replace request defaults. Use null to remove a field or leave blank to reset. Keep API keys out of these fields.')}</small>
           </div>
           <ModelTest target="language" settings={settings}/>
         </section>
@@ -305,7 +332,7 @@ function ModelTest({target,settings}:{target:'semantic'|'language';settings:Retr
   return <div className="mc-test">
     <div className="mc-test-head">
       <small>{t('Tests the values in this card before saving.')}</small>
-      <Button auto scale={0.7} loading={busy} onClick={run}>{t('Test connection')}</Button>
+      <Button auto scale={0.7} loading={busy} disabled={target==='language'&&invalidOverrides(settings)} onClick={run}>{t('Test connection')}</Button>
     </div>
     {error&&<p className="form-error">{error}</p>}
     {result&&<ul className="mc-test-results">
