@@ -22,9 +22,6 @@ func ParseChatOverrides(raw string) (ChatOverrides, error) {
 			return nil, fmt.Errorf("%s is managed by BCE", k)
 		}
 	}
-	if params["max_tokens"] != nil && params["max_completion_tokens"] != nil {
-		return nil, fmt.Errorf("choose either max_tokens or max_completion_tokens")
-	}
 	return params, nil
 }
 
@@ -34,9 +31,6 @@ func (p ChatOverrides) controlsThinking() bool {
 
 // Apply last on each attempt. A top-level null removes a provider default.
 func (p ChatOverrides) apply(body map[string]any) {
-	if p["max_completion_tokens"] != nil {
-		delete(body, "max_tokens")
-	}
 	for k, v := range p {
 		if string(v) == "null" {
 			delete(body, k)
