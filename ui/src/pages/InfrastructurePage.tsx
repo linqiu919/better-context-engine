@@ -182,7 +182,7 @@ export function InfrastructurePage(){
               <Setting label={t('Reasoning tokens')}><input type="number" min="0" max="8192" value={settings.enhancer_reasoning_tokens??1536} onChange={e=>update('enhancer_reasoning_tokens',Number(e.target.value)||0)}/></Setting>
             </div>}
             <ParameterOverrides label={t('Enhancer parameter overrides')} value={settings.enhancer_overrides}
-              example='{"reasoning_effort":"none","max_completion_tokens":256}' onChange={v=>update('enhancer_overrides',v)}/>
+              example='{"reasoning_effort":"none","max_completion_tokens":256,"max_tokens":null}' onChange={v=>update('enhancer_overrides',v)}/>
             <div className="mc-row mc-row-model">
               <Setting label={t('Summary model')}><input value={settings.summary_model} onChange={e=>update('summary_model',e.target.value)} placeholder="Qwen/Qwen3-8B"/></Setting>
               <Setting label={t('Summary budget')}><input type="number" min="0" max="500" value={settings.summary_budget} onChange={e=>update('summary_budget',Number(e.target.value)||0)}/></Setting>

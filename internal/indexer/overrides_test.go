@@ -13,7 +13,7 @@ import (
 )
 
 func TestChatOverrides(t *testing.T) {
-	for _, raw := range []string{"{", "[]", "null", "1", `{"model":"other"}`, `{"messages":[]}`, `{"stream":true}`, `{"max_tokens":1,"max_completion_tokens":2}`} {
+	for _, raw := range []string{"{", "[]", "null", "1", `{"model":"other"}`, `{"messages":[]}`, `{"stream":true}`} {
 		if _, err := ParseChatOverrides(raw); err == nil {
 			t.Errorf("accepted %s", raw)
 		}
@@ -24,6 +24,26 @@ func TestChatOverrides(t *testing.T) {
 		p.apply(body)
 		if err != nil || len(body) != 2 || body["max_tokens"] != 16 {
 			t.Fatalf("defaults changed: %v %v", body, err)
+		}
+	}
+}
+
+func TestIndependentTokenOverrides(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{"max_completion_tokens":256}`, `{"max_completion_tokens":256,"max_tokens":16}`},
+		{`{"max_completion_tokens":256,"max_tokens":32}`, `{"max_completion_tokens":256,"max_tokens":32}`},
+		{`{"reasoning_effort":"none","max_completion_tokens":256,"max_tokens":null}`, `{"max_completion_tokens":256,"reasoning_effort":"none"}`},
+	} {
+		p, err := ParseChatOverrides(tc.raw)
+		if err != nil {
+			t.Errorf("%s: %v", tc.raw, err)
+			continue
+		}
+		body := map[string]any{"max_tokens": 16}
+		p.apply(body)
+		got, err := json.Marshal(body)
+		if err != nil || string(got) != tc.want {
+			t.Errorf("%s: got %s, want %s (err %v)", tc.raw, got, tc.want, err)
 		}
 	}
 }
@@ -41,7 +61,7 @@ func TestChatOverrideRoles(t *testing.T) {
 	defer srv.Close()
 	s := &Service{settingsExp: time.Now().Add(time.Minute), settingsCache: map[string]string{
 		"enhancer_model": "shared", "summary_model": "shared", "enhancer_url": srv.URL, "summary_budget": "1",
-		"enhancer_overrides": `{"reasoning_effort":"none","max_completion_tokens":256,"temperature":0}`,
+		"enhancer_overrides": `{"reasoning_effort":"none","max_completion_tokens":256,"max_tokens":null,"temperature":0}`,
 		"summary_overrides":  `{"enable_thinking":false,"max_tokens":42,"provider":null,"extra":{"nested":true}}`,
 	}}
 	cfg := s.enhanceConfig(t.Context())
@@ -49,7 +69,7 @@ func TestChatOverrideRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := <-requests
-	if got["reasoning_effort"] != "none" || got["max_completion_tokens"] != float64(256) || got["temperature"] != float64(0) || got["max_tokens"] != nil || got["reasoning"] != nil || got["enable_thinking"] != nil {
+	if _, present := got["max_tokens"]; present || got["reasoning_effort"] != "none" || got["max_completion_tokens"] != float64(256) || got["temperature"] != float64(0) || got["reasoning"] != nil || got["enable_thinking"] != nil {
 		t.Fatalf("enhancer: %v", got)
 	}
 	cfg.URL += "/openrouter"
