@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -52,6 +53,7 @@ type Server struct {
 	loginFails     map[string]failEntry
 	regCodes       map[string]regCodeEntry
 	redis          *redis.Client
+	cacheCipher    cipher.AEAD
 	redisDownUntil time.Time
 	trustedProxies []netip.Prefix
 
@@ -101,7 +103,8 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 		storageCache:   map[string]storageCacheEntry{},
 		loginFails:     map[string]failEntry{},
 		regCodes:       map[string]regCodeEntry{},
-		redis:          newRedisClient(cfg.RedisAddr, cfg.RedisPassword),
+		cacheCipher:    searchCacheCipher(cfg.EncryptionKey),
+		redis:          newRedisClient(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB),
 		trustedProxies: parseTrustedProxies(cfg.TrustedProxies),
 		gitWake:        make(chan struct{}, 1),
 		stopCtx:        stopCtx,
