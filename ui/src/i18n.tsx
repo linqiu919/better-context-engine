@@ -4,6 +4,10 @@ export type Language = 'en' | 'zh'
 type I18nContextValue = { language:Language; setLanguage:(language:Language)=>void; toggleLanguage:()=>void; t:(key:string, values?:Record<string,string|number>)=>string }
 
 const zh:Record<string,string> = {
+  'Enhancer parameter overrides':'提示增强模型覆盖参数',
+  'Summary parameter overrides':'摘要模型覆盖参数',
+  'Enter a JSON object or leave blank.':'请输入 JSON 对象或留空。',
+  'JSON fields replace request defaults. Use null to remove a field or leave blank to reset. Keep API keys out of these fields.':'JSON 字段会覆盖默认请求参数。设为 null 可移除字段，留空恢复默认。请勿填写 API Key。',
   'Overview':'概览','Search inspect':'检索调试','Account settings':'账户设置',
   'User management':'用户管理','System settings':'系统设置','Audit log':'审计日志',
   'Repositories':'仓库','User':'用户','Users':'用户',

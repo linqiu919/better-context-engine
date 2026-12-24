@@ -27,7 +27,7 @@ type EmbeddingConfig struct {
 	// Multiple keys (newline/comma-separated in settings) are round-robined
 	// per HTTP request so heavy backfill embedding and search-time rerank
 	// spread across the accounts' separate TPM pools instead of exhausting one.
-	APIKeys    []string
+	APIKeys []string
 	// Dimensions is optional (0 = the model's default width). When set it is
 	// requested from OpenAI-compatible providers using DimensionsField and
 	// enforced on the result.
@@ -60,7 +60,7 @@ func (c EmbeddingConfig) requestDimensions() int {
 	return 0
 }
 
-func (c EmbeddingConfig) enabled() bool { return c.URL != "" && c.Model != "" }
+func (c EmbeddingConfig) enabled() bool  { return c.URL != "" && c.Model != "" }
 func (c EmbeddingConfig) apiKey() string { return pickAPIKey(c.APIKeys) }
 
 // keyCursor is the global round-robin position over multi-key credential
@@ -489,16 +489,18 @@ func isCloudflareAI(url string) bool {
 // (order wins over sort; sort ranks the fallbacks), and fallbacks stay
 // allowed so OpenRouter still serves the request when all of them are
 // down. The field is gated to OpenRouter like "reasoning" above.
-func (c EnhanceConfig) applyChatOptions(body map[string]any, url string, r Reasoning) {
-	disableThinking(body, url, r)
-	if !isOpenRouter(url) {
-		return
+func (c EnhanceConfig) applyChatOptions(body map[string]any, url string, r Reasoning, overrides ChatOverrides) {
+	if !overrides.controlsThinking() {
+		disableThinking(body, url, r)
 	}
-	provider := map[string]any{"sort": "throughput", "allow_fallbacks": true}
-	if len(c.Providers) > 0 {
-		provider["order"] = c.Providers
+	if isOpenRouter(url) {
+		provider := map[string]any{"sort": "throughput", "allow_fallbacks": true}
+		if len(c.Providers) > 0 {
+			provider["order"] = c.Providers
+		}
+		body["provider"] = provider
 	}
-	body["provider"] = provider
+	overrides.apply(body)
 }
 
 // postChat sends an enhancer-side chat completion with thinking off.
@@ -527,9 +529,13 @@ func (c EnhanceConfig) postChatReasoning(ctx context.Context, url string, body m
 }
 
 func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body map[string]any, output any, r Reasoning, persistMandatory bool) error {
-	c.applyChatOptions(body, url, r)
-	err := postJSON(ctx, url+"/chat/completions", c.apiKey(), body, output)
-	if err == nil || r.Effort != "" || !isOpenRouter(url) || !strings.Contains(strings.ToLower(err.Error()), "reasoning is mandatory") {
+	overrides, err := ParseChatOverrides(c.Overrides)
+	if err != nil {
+		return err
+	}
+	c.applyChatOptions(body, url, r, overrides)
+	err = postJSON(ctx, url+"/chat/completions", c.apiKey(), body, output)
+	if err == nil || overrides.controlsThinking() || r.Effort != "" || !isOpenRouter(url) || !strings.Contains(strings.ToLower(err.Error()), "reasoning is mandatory") {
 		return err
 	}
 	// The refusal only happens with reasoning off, so the retry (now minimal
@@ -538,13 +544,13 @@ func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body 
 	model, _ := body["model"].(string)
 	if persistMandatory {
 		mandatoryReasoning.Store(model, true)
-		c.applyChatOptions(body, url, r)
+		c.applyChatOptions(body, url, r, overrides)
 	} else {
 		// Probe paths must not mutate process-wide runtime state: retry
 		// locally with minimal effort without recording into mandatoryReasoning.
 		retry := r
 		retry.Effort = "minimal"
-		c.applyChatOptions(body, url, retry)
+		c.applyChatOptions(body, url, retry, overrides)
 	}
 	return postJSON(ctx, url+"/chat/completions", c.apiKey(), body, output)
 }

@@ -1,0 +1,105 @@
+package indexer
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/linqiu919/better-context-engine/internal/domain"
+)
+
+func TestChatOverrides(t *testing.T) {
+	for _, raw := range []string{"{", "[]", "null", "1", `{"model":"other"}`, `{"messages":[]}`, `{"stream":true}`, `{"max_tokens":1,"max_completion_tokens":2}`} {
+		if _, err := ParseChatOverrides(raw); err == nil {
+			t.Errorf("accepted %s", raw)
+		}
+	}
+	for _, raw := range []string{" ", "{}"} {
+		p, err := ParseChatOverrides(raw)
+		body := map[string]any{"enable_thinking": false, "max_tokens": 16}
+		p.apply(body)
+		if err != nil || len(body) != 2 || body["max_tokens"] != 16 {
+			t.Fatalf("defaults changed: %v %v", body, err)
+		}
+	}
+}
+
+func TestChatOverrideRoles(t *testing.T) {
+	requests := make(chan map[string]any, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		requests <- body
+		w.Write([]byte(`{"choices":[{"message":{"content":"1. Project configuration"}}]}`))
+	}))
+	defer srv.Close()
+	s := &Service{settingsExp: time.Now().Add(time.Minute), settingsCache: map[string]string{
+		"enhancer_model": "shared", "summary_model": "shared", "enhancer_url": srv.URL, "summary_budget": "1",
+		"enhancer_overrides": `{"reasoning_effort":"none","max_completion_tokens":256,"temperature":0}`,
+		"summary_overrides":  `{"enable_thinking":false,"max_tokens":42,"provider":null,"extra":{"nested":true}}`,
+	}}
+	cfg := s.enhanceConfig(t.Context())
+	if err := cfg.postChat(t.Context(), cfg.URL+"/openrouter", map[string]any{"model": cfg.Model, "max_tokens": 16}, &struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	got := <-requests
+	if got["reasoning_effort"] != "none" || got["max_completion_tokens"] != float64(256) || got["temperature"] != float64(0) || got["max_tokens"] != nil || got["reasoning"] != nil || got["enable_thinking"] != nil {
+		t.Fatalf("enhancer: %v", got)
+	}
+	cfg.URL += "/openrouter"
+	summaries := s.summarizeChunks(t.Context(), cfg, []domain.Chunk{{ID: "1", BlobName: "blob"}}, []string{"# Project"}, map[string]string{"blob": "README.md"})
+	if summaries["1"] == "" {
+		t.Fatal("missing summary")
+	}
+	got = <-requests
+	nested, _ := got["extra"].(map[string]any)
+	if got["model"] != "shared" || got["enable_thinking"] != false || got["max_tokens"] != float64(42) || nested["nested"] != true || got["reasoning_effort"] != nil || got["provider"] != nil {
+		t.Fatalf("summary: %v", got)
+	}
+}
+
+func TestExplicitThinkingOverridePreventsRetry(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "reasoning is mandatory", 400)
+	}))
+	defer srv.Close()
+	cfg := EnhanceConfig{Overrides: `{"reasoning_effort":"none"}`}
+	const model = "explicit-thinking-test"
+	defer mandatoryReasoning.Delete(model)
+	err := cfg.postChat(t.Context(), srv.URL+"/openrouter", map[string]any{"model": model}, &struct{}{})
+	if _, learned := mandatoryReasoning.Load(model); learned || err == nil {
+		t.Fatalf("unexpected fallback: learned=%v err=%v", learned, err)
+	}
+}
+
+type overrideProbeTransport struct{ limits []float64 }
+
+func (p *overrideProbeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	var body struct {
+		Limit float64 `json:"max_tokens"`
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	p.limits = append(p.limits, body.Limit)
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"ok"}}]}`))}, nil
+}
+
+func TestOverrideProbeSameModel(t *testing.T) {
+	transport := &overrideProbeTransport{}
+	old := probeHTTP
+	probeHTTP = &http.Client{Transport: transport}
+	defer func() { probeHTTP = old }()
+	s := &Service{}
+	checks := s.TestLanguageModels(t.Context(), domain.RetrievalSettings{EnhancerURL: "https://provider.example", EnhancerAPIKey: "test", EnhancerModel: "shared", SummaryModel: "shared", EnhancerOverrides: `{"max_tokens":12}`, SummaryOverrides: `{"max_tokens":24}`})
+	if len(checks) != 2 || !checks[0].OK || !checks[1].OK || len(transport.limits) != 2 || transport.limits[0] != 12 || transport.limits[1] != 24 {
+		t.Fatalf("checks=%v limits=%v", checks, transport.limits)
+	}
+}

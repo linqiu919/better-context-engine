@@ -61,3 +61,27 @@ func TestBCEUploadAndSearch(t *testing.T) {
 		t.Fatalf("expected formatted retrieval, got %s", rec.Body.String())
 	}
 }
+
+func TestOverrideSettingsPatch(t *testing.T) {
+	st := store.NewMemory()
+	s := &Server{store: st, indexer: indexer.New(st, nil, indexer.ModelDefaults{}), config: config.Config{RerankerTopK: 10}}
+	patch := func(body string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.updateRetrievalSettings(w, httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(body)))
+		if w.Code != want {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+	}
+	patch(`{"enhancer_overrides":"{\"temperature\":0}","summary_overrides":"{\"enable_thinking\":false}"}`, 200)
+	patch(`{"summary_overrides":"[]"}`, 400)
+	rs := s.retrievalSettings(t.Context())
+	if rs.EnhancerOverrides != `{"temperature":0}` || rs.SummaryOverrides != `{"enable_thinking":false}` {
+		t.Fatal("overrides did not persist")
+	}
+	patch(`{"enhancer_overrides":""}`, 200)
+	rs = s.retrievalSettings(t.Context())
+	if rs.EnhancerOverrides != "" || rs.SummaryOverrides == "" {
+		t.Fatal("clear changed the wrong settings")
+	}
+}

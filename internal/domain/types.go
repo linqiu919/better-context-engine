@@ -201,7 +201,7 @@ type ChunkEmbedding struct {
 // keeps workspace correctness decoupled from index freshness.
 type Snapshot struct {
 	ID           string    `json:"id"`
-	RepositoryID string `json:"repository_id,omitempty"`
+	RepositoryID string    `json:"repository_id,omitempty"`
 	ParentID     string    `json:"parent_id,omitempty"`
 	BlobNames    []string  `json:"blob_names,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -453,9 +453,9 @@ type QuotaSettings struct {
 }
 
 type RetrievalSettings struct {
-	EmbeddingProvider   string `json:"embedding_provider"`
-	EmbeddingURL        string `json:"embedding_url"`
-	EmbeddingModel      string `json:"embedding_model"`
+	EmbeddingProvider string `json:"embedding_provider"`
+	EmbeddingURL      string `json:"embedding_url"`
+	EmbeddingModel    string `json:"embedding_model"`
 	// EmbeddingDimensions is optional: 0 keeps the model's default width;
 	// a value is requested from the provider (using EmbeddingDimensionsField,
 	// default "dimensions") and enforced on the returned vectors.
@@ -486,10 +486,12 @@ type RetrievalSettings struct {
 	// The enhancer/summary path mirrors the embedding block: its own
 	// provider, endpoint and dedicated key(s). Provider is informational for
 	// now (every option speaks the OpenAI chat protocol, ollama included).
-	EnhancerProvider string `json:"enhancer_provider"`
-	EnhancerURL      string `json:"enhancer_url"`
-	EnhancerModel    string `json:"enhancer_model"`
-	SummaryModel     string `json:"summary_model"`
+	EnhancerProvider  string `json:"enhancer_provider"`
+	EnhancerURL       string `json:"enhancer_url"`
+	EnhancerModel     string `json:"enhancer_model"`
+	SummaryModel      string `json:"summary_model"`
+	EnhancerOverrides string `json:"enhancer_overrides"`
+	SummaryOverrides  string `json:"summary_overrides"`
 	// SummaryBudget caps LLM summary calls per embedding round; 0 keeps only
 	// the free rule-based file descriptions.
 	SummaryBudget int `json:"summary_budget"`

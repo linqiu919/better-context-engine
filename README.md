@@ -295,6 +295,12 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 
 </details>
 
+### Chat parameter overrides
+
+Under **System settings → Enhancer & summaries**, enter a JSON object for each model. The enhancer settings also apply to query expansion and decomposition. Summary settings are independent even when both model names match. Test the unsaved settings with **Test connection**.
+
+For example, use `{"reasoning_effort":"none","max_completion_tokens":256}` or `{"enable_thinking":false}` according to the provider. Explicit thinking controls replace automatic thinking options. `max_completion_tokens` replaces `max_tokens`. Top-level fields replace defaults, including whole nested objects. Use `null` to remove a field or leave the editor blank to reset. BCE manages `model`, `messages` and `stream`. Keep secrets out of these fields.
+
 ### Development
 
 ```bash

@@ -115,6 +115,8 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 	if limit := cfg.SummaryBudget * summarizeBatch; len(items) > limit {
 		items = items[:limit]
 	}
+	// Select by role even when both paths use the same model.
+	cfg.Overrides = cfg.SummaryOverrides
 	url := strings.TrimSuffix(cfg.URL, "/")
 	if !strings.HasSuffix(url, "/v1") {
 		url += "/v1"
