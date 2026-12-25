@@ -129,6 +129,9 @@ func (m *Memory) CreateManagedProjectWithGit(_ context.Context, mp domain.Manage
 	mp.UpdatedAt = mp.CreatedAt
 	mp.Git = nil
 	g.ProjectID = mp.ID
+	if g.Status == "" {
+		g.Status = domain.GitSyncQueued
+	}
 	if g.SyncTrigger == "" && g.SyncRequestedAt != nil {
 		g.SyncTrigger = domain.GitTriggerInitial
 	}

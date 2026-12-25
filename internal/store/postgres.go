@@ -3,17 +3,11 @@ package store
 import (
 	"cmp"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"slices"
@@ -34,13 +28,13 @@ type statsKey struct {
 }
 
 type Postgres struct {
+	textCipher
 	// db serves latency-sensitive online requests (auth, search, upload, console);
 	// bgDB isolates heavy background loops (migrations, orphan GC, project purge,
 	// snapshot_stats refreshes, backfill scans) so background IO never starves
 	// online searches while keeping total open connections bounded at 20.
 	db   *sql.DB
 	bgDB *sql.DB
-	aead cipher.AEAD
 	// legacyHashVec / legacyChunkVec track each pre-pgvector bytea table
 	// independently so dropping one table never leaves reads probing it.
 	legacyHashVec  atomic.Bool
@@ -59,16 +53,10 @@ type Postgres struct {
 	bgWG       sync.WaitGroup
 }
 
-func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string) (*Postgres, error) {
-	if len(encryptionSecret) < 20 {
-		return nil, errors.New("BCE_ENCRYPTION_KEY must contain at least 20 characters when PostgreSQL is enabled")
-	}
-	key := sha256.Sum256([]byte(encryptionSecret))
-	block, err := aes.NewCipher(key[:])
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCM(block)
+// NewPostgres opens the PostgreSQL store; blobCacheMB <= 0 keeps the default
+// in-process cache budget.
+func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string, blobCacheMB int) (*Postgres, error) {
+	sealer, err := newTextCipher(encryptionSecret, "PostgreSQL")
 	if err != nil {
 		return nil, err
 	}
@@ -102,9 +90,9 @@ func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string) (*Po
 	p := &Postgres{
 		db:           db,
 		bgDB:         bgDB,
-		aead:         aead,
+		textCipher:   sealer,
 		statsPending: map[statsKey]struct{}{},
-		cache:        newBlobCache(),
+		cache:        newBlobCache(blobCacheMB),
 		stopCtx:      stopCtx,
 		stopCancel:   stopCancel,
 	}
@@ -338,18 +326,6 @@ func mapSQLError(err error) error {
 	return err
 }
 
-func blobAAD(name string) string        { return "blob:" + name }
-func userTokenAAD(userID string) string { return "user_ace_token:" + userID }
-
-// sealToken encrypts a personal token bound to its owning user ID; empty stays
-// empty so users without a token do not produce a ciphertext.
-func (p *Postgres) sealToken(userID, token string) (string, error) {
-	if token == "" {
-		return "", nil
-	}
-	return p.encryptWithAAD(token, userTokenAAD(userID))
-}
-
 // userColumns is the single source of truth for the users column list; keep
 // it in sync with scanUser, CreateUser and UpdateUser.
 const userColumns = "id,username,role,disabled,password_hash,ace_token_hash,ace_token_cipher,email,avatar_url,linuxdo_id,linuxdo_username,trust_level,created_at,last_active_at,max_output_tokens,auto_purge_days,quota_storage_mb,quota_daily_retrieval,quota_daily_enhance,quota_daily_upload,rpm_retrieval,rpm_upload,rpm_enhance"
@@ -377,7 +353,7 @@ func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
 	}
 	return nil
 }
-func (p *Postgres) scanUser(row interface{ Scan(...any) error }) (domain.User, error) {
+func (c textCipher) scanUser(row interface{ Scan(...any) error }) (domain.User, error) {
 	var u domain.User
 	var cipherToken string
 	if err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.PasswordHash, &u.BCETokenHash, &cipherToken, &u.Email, &u.AvatarURL, &u.LinuxDoID, &u.LinuxDoUsername, &u.TrustLevel, &u.CreatedAt, &u.LastActiveAt, &u.MaxOutputTokens, &u.AutoPurgeDays, &u.QuotaStorageMB, &u.QuotaDailyRetrieval, &u.QuotaDailyEnhance, &u.QuotaDailyUpload, &u.RPMRetrieval, &u.RPMUpload, &u.RPMEnhance); err != nil {
@@ -385,7 +361,7 @@ func (p *Postgres) scanUser(row interface{ Scan(...any) error }) (domain.User, e
 	}
 	if cipherToken != "" {
 		var err error
-		if u.BCEToken, err = p.decryptWithAAD(cipherToken, userTokenAAD(u.ID), true); err != nil {
+		if u.BCEToken, err = c.decryptWithAAD(cipherToken, userTokenAAD(u.ID), true); err != nil {
 			return u, err
 		}
 	}
@@ -663,65 +639,6 @@ func (p *Postgres) RepositoryFiles(ctx context.Context, repo string) ([]domain.R
 		out = append(out, f)
 	}
 	return out, rows.Err()
-}
-
-// encryptWithAAD still writes the legacy enc:v1: format (no AAD): releases up
-// to v0.2.59 only understand enc:v1: and return any other prefix verbatim as
-// plaintext, so writing enc:v2: would make a rollback serve ciphertext as file
-// content. aad is accepted for the future switch; decryptWithAAD already
-// reads both formats.
-func (p *Postgres) encryptWithAAD(plaintext, _ string) (string, error) {
-	nonce := make([]byte, p.aead.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-	ciphertext := p.aead.Seal(nonce, nonce, []byte(plaintext), nil)
-	return "enc:v1:" + base64.RawStdEncoding.EncodeToString(ciphertext), nil
-}
-
-// EstimatedStoredSize is the byte length encryptWithAAD produces for a
-// plaintext of the given size: "enc:v1:" (7 bytes)
-// plus unpadded base64 of nonce(12)||plaintext||tag(16). Quota accounting uses
-// it so incoming uploads are measured in the same ciphertext units the
-// database reports back. Keep it in lockstep with encryptWithAAD above.
-func EstimatedStoredSize(plain int64) int64 {
-	if plain < 0 {
-		plain = 0
-	}
-	return (4*(plain+28)+2)/3 + 7
-}
-
-// decryptWithAAD opens enc:v2: ciphertexts bound to aad, and keeps backward
-// compatibility with legacy enc:v1: (no AAD) rows. Plaintext fallback is only
-// permitted for legacy unencrypted blobs, never for secret token columns.
-func (p *Postgres) decryptWithAAD(value, aad string, allowPlaintext bool) (string, error) {
-	var encoded string
-	var authData []byte
-	switch {
-	case strings.HasPrefix(value, "enc:v2:"):
-		encoded = strings.TrimPrefix(value, "enc:v2:")
-		authData = []byte(aad)
-	case strings.HasPrefix(value, "enc:v1:"):
-		encoded = strings.TrimPrefix(value, "enc:v1:")
-	default:
-		if allowPlaintext {
-			return value, nil
-		}
-		return "", fmt.Errorf("unexpected unencrypted secret value")
-	}
-	raw, err := base64.RawStdEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", err
-	}
-	nonceSize := p.aead.NonceSize()
-	if len(raw) < nonceSize {
-		return "", fmt.Errorf("encrypted value is truncated")
-	}
-	plaintext, err := p.aead.Open(nil, raw[:nonceSize], raw[nonceSize:], authData)
-	if err != nil {
-		return "", fmt.Errorf("decrypt value: %w", err)
-	}
-	return string(plaintext), nil
 }
 
 func insertChunksTx(ctx context.Context, tx *sql.Tx, blobName string, chunks []domain.Chunk, postings []domain.ChunkPosting) (bool, error) {
@@ -1116,44 +1033,17 @@ func (p *Postgres) VectorScores(ctx context.Context, chunks []domain.Chunk, mode
 	return out, nil
 }
 
-// CoarseVectorScores implements store.CoarseVectorScorer. Stage one reads
-// only the inline 128-byte sketches (no TOAST detoasting) and keeps the n
-// hashes nearest by hamming distance — sketch-less rows first, so a backfill
-// gap never drops a chunk — with ties broken by hash for reproducibility.
-// Stage two is plain VectorScores over those plus every legacy chunk.
-func (p *Postgres) CoarseVectorScores(ctx context.Context, chunks []domain.Chunk, modelID string, query []float32, n int) (map[string]float64, []string, error) {
-	seen := map[string]bool{}
-	hashes := []string{}
-	for _, c := range chunks {
-		if c.ContentHash != "" && !seen[c.ContentHash] {
-			seen[c.ContentHash] = true
-			hashes = append(hashes, c.ContentHash)
-		}
-	}
-	if n <= 0 || len(hashes) <= n || len(query) == 0 {
-		scores, err := p.VectorScores(ctx, chunks, modelID, query)
-		return scores, nil, err
-	}
-	type coarseRow struct {
-		hash string
-		dist sql.NullFloat64
-	}
-	rows := make([]coarseRow, 0, len(hashes))
-	err := p.queryIndexed(ctx, `
-		WITH q AS (SELECT binary_quantize($1::vector) AS s)
-		SELECT content_hash, sketch <~> (SELECT s FROM q) FROM hash_vectors
-		 WHERE model_id=$2 AND dims=$3 AND content_hash = ANY($4)`,
-		[]any{formatVector(query), modelID, len(query), hashes}, func(r *sql.Rows) error {
-			var row coarseRow
-			if err := r.Scan(&row.hash, &row.dist); err != nil {
-				return err
-			}
-			rows = append(rows, row)
-			return nil
-		})
-	if err != nil {
-		return nil, nil, err
-	}
+// coarseRow is one hash's hamming distance to the query sketch; invalid means
+// the row has a vector but no sketch yet.
+type coarseRow struct {
+	hash string
+	dist sql.NullFloat64
+}
+
+// selectCoarse splits the candidates into the chunks to score exactly (the n
+// hashes nearest by sketch, plus every hash-less chunk) and the IDs that have
+// a vector but were left out.
+func selectCoarse(chunks []domain.Chunk, rows []coarseRow, n int) (refine []domain.Chunk, skipped []string) {
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
 		if a.dist.Valid != b.dist.Valid {
@@ -1172,8 +1062,8 @@ func (p *Postgres) CoarseVectorScores(ctx context.Context, chunks []domain.Chunk
 	for _, row := range rows {
 		present[row.hash] = true
 	}
-	refine := make([]domain.Chunk, 0, n)
-	skipped := []string{}
+	refine = make([]domain.Chunk, 0, n)
+	skipped = []string{}
 	for _, c := range chunks {
 		switch {
 		case c.ContentHash == "" || keep[c.ContentHash]:
@@ -1182,6 +1072,44 @@ func (p *Postgres) CoarseVectorScores(ctx context.Context, chunks []domain.Chunk
 			skipped = append(skipped, c.ID)
 		}
 	}
+	return refine, skipped
+}
+
+// CoarseVectorScores implements store.CoarseVectorScorer. Stage one reads
+// only the inline 128-byte sketches (no TOAST detoasting) and keeps the n
+// hashes nearest by hamming distance — sketch-less rows first, so a backfill
+// gap never drops a chunk — with ties broken by hash for reproducibility.
+// Stage two is plain VectorScores over those plus every legacy chunk.
+func (p *Postgres) CoarseVectorScores(ctx context.Context, chunks []domain.Chunk, modelID string, query []float32, n int) (map[string]float64, []string, error) {
+	seen := map[string]bool{}
+	hashes := []string{}
+	for _, c := range chunks {
+		if c.ContentHash != "" && !seen[c.ContentHash] {
+			seen[c.ContentHash] = true
+			hashes = append(hashes, c.ContentHash)
+		}
+	}
+	if n <= 0 || len(hashes) <= n || len(query) == 0 {
+		scores, err := p.VectorScores(ctx, chunks, modelID, query)
+		return scores, nil, err
+	}
+	rows := make([]coarseRow, 0, len(hashes))
+	err := p.queryIndexed(ctx, `
+		WITH q AS (SELECT binary_quantize($1::vector) AS s)
+		SELECT content_hash, sketch <~> (SELECT s FROM q) FROM hash_vectors
+		 WHERE model_id=$2 AND dims=$3 AND content_hash = ANY($4)`,
+		[]any{formatVector(query), modelID, len(query), hashes}, func(r *sql.Rows) error {
+			var row coarseRow
+			if err := r.Scan(&row.hash, &row.dist); err != nil {
+				return err
+			}
+			rows = append(rows, row)
+			return nil
+		})
+	if err != nil {
+		return nil, nil, err
+	}
+	refine, skipped := selectCoarse(chunks, rows, n)
 	scores, err := p.VectorScores(ctx, refine, modelID, query)
 	return scores, skipped, err
 }

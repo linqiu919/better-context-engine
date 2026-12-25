@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -62,6 +64,12 @@ func NewMemory() *Memory {
 }
 
 func (m *Memory) Close() error { return nil }
+
+func sortedUnique(names []string) []string {
+	out := append([]string(nil), names...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 func (m *Memory) CreateUser(_ context.Context, user domain.User) error {
 	m.mu.Lock()
@@ -319,7 +327,7 @@ func (m *Memory) BlobsByNames(_ context.Context, names []string) ([]domain.Blob,
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]domain.Blob, 0, len(names))
-	for _, name := range names {
+	for _, name := range sortedUnique(names) {
 		if b, ok := m.blobs[name]; ok {
 			out = append(out, b)
 		}
@@ -399,8 +407,11 @@ func (m *Memory) ChunksByBlobNames(_ context.Context, names []string) ([]domain.
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := []domain.Chunk{}
-	for _, name := range names {
+	for _, name := range sortedUnique(names) {
+		start := len(out)
 		out = append(out, m.chunks[name]...)
+		blob := out[start:]
+		sort.SliceStable(blob, func(i, j int) bool { return blob[i].Seq < blob[j].Seq })
 	}
 	return out, nil
 }
@@ -421,6 +432,11 @@ func (m *Memory) UpdateChunkSummaries(_ context.Context, summaries map[string]st
 	return nil
 }
 func (m *Memory) PutEmbeddings(_ context.Context, embeddings []domain.ChunkEmbedding) error {
+	for _, e := range embeddings {
+		if !validVector(e.Vector, e.Dims) {
+			return fmt.Errorf("invalid embedding vector for chunk %s (dims=%d len=%d)", e.ChunkID, e.Dims, len(e.Vector))
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range embeddings {
@@ -467,7 +483,10 @@ func (m *Memory) VectorScores(_ context.Context, chunks []domain.Chunk, modelID 
 	out := map[string]float64{}
 	for _, c := range chunks {
 		id := c.ID
-		v, ok := m.vectorForChunk(id, modelID)
+		v, ok := m.embeddings[modelID][id]
+		if c.ContentHash != "" {
+			v, ok = m.hashEmb[modelID][c.ContentHash]
+		}
 		if !ok || len(v) != len(query) {
 			continue
 		}
@@ -505,7 +524,7 @@ func (m *Memory) BlobSymbols(_ context.Context, names []string) (map[string][]st
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := map[string][]string{}
-	for _, n := range names {
+	for _, n := range sortedUnique(names) {
 		seen := map[string]bool{}
 		for _, c := range m.chunks[n] {
 			if c.Symbol != "" && !seen[c.Symbol] {
@@ -612,7 +631,16 @@ func (m *Memory) EvalCaseByID(_ context.Context, id string) (domain.EvalCase, er
 func (m *Memory) CreateSnapshot(_ context.Context, s domain.Snapshot) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s.BlobNames = append([]string(nil), s.BlobNames...)
+	s.BlobNames = sortedUnique(s.BlobNames)
+	// Checkpoint IDs are content-addressed: minting one again only refreshes
+	// its timestamp (and adds names, though equal IDs mean equal names).
+	if old, ok := m.snapshots[s.ID]; ok {
+		old.BlobNames = sortedUnique(append(append([]string(nil), old.BlobNames...), s.BlobNames...))
+		if s.CreatedAt.After(old.CreatedAt) {
+			old.CreatedAt = s.CreatedAt
+		}
+		s = old
+	}
 	m.snapshots[s.ID] = s
 	return nil
 }

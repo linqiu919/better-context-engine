@@ -93,23 +93,6 @@ func (p *Postgres) TouchAPIToken(ctx context.Context, id string, at time.Time) e
 	return err
 }
 
-func gitCredentialAAD(projectID string) string { return "managed_git_cred:" + projectID }
-func gitWebhookAAD(projectID string) string    { return "managed_git_webhook:" + projectID }
-
-func (p *Postgres) sealGitSecret(aad, secret string) (string, error) {
-	if secret == "" {
-		return "", nil
-	}
-	return p.encryptWithAAD(secret, aad)
-}
-
-func (p *Postgres) openGitSecret(aad, ciphertext string) (string, error) {
-	if ciphertext == "" {
-		return "", nil
-	}
-	return p.decryptWithAAD(ciphertext, aad, true)
-}
-
 const managedSelectFrom = `FROM managed_projects m JOIN users u ON u.id=m.owner_id LEFT JOIN managed_project_git g ON g.project_id=m.id`
 
 const managedColumns = `m.id, m.owner_id, u.username, m.name, m.branch, m.snapshot_id, m.commit_sha, m.published_at, m.created_at, m.updated_at,
@@ -245,7 +228,7 @@ func (p *Postgres) UpdateManagedProjectGit(ctx context.Context, ownerID, project
 	return p.ManagedProjectByID(ctx, ownerID, projectID)
 }
 
-func (p *Postgres) scanManagedGitFull(row interface{ Scan(...any) error }) (domain.ManagedProject, domain.ManagedProjectGit, error) {
+func (c textCipher) scanManagedGitFull(row interface{ Scan(...any) error }) (domain.ManagedProject, domain.ManagedProjectGit, error) {
 	var m domain.ManagedProject
 	var g domain.ManagedProjectGit
 	var published, lastSync, nextSync, syncReq sql.NullTime
@@ -258,10 +241,10 @@ func (p *Postgres) scanManagedGitFull(row interface{ Scan(...any) error }) (doma
 		return m, g, mapSQLError(err)
 	}
 	var err error
-	if g.Credential, err = p.openGitSecret(gitCredentialAAD(m.ID), credCipher); err != nil {
+	if g.Credential, err = c.openGitSecret(gitCredentialAAD(m.ID), credCipher); err != nil {
 		return m, g, err
 	}
-	if g.WebhookSecret, err = p.openGitSecret(gitWebhookAAD(m.ID), hookCipher); err != nil {
+	if g.WebhookSecret, err = c.openGitSecret(gitWebhookAAD(m.ID), hookCipher); err != nil {
 		return m, g, err
 	}
 	g.HasCredential = credCipher != ""

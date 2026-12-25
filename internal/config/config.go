@@ -9,9 +9,12 @@ import (
 )
 
 type Config struct {
-	Addr                   string
-	DatabaseURL            string
-	EncryptionKey          string
+	Addr          string
+	DatabaseURL   string
+	EncryptionKey string
+	// In-process cache budgets in MB; 0 = the storage backend's default.
+	TFCacheMB              int
+	BlobCacheMB            int
 	CookieSecure           bool
 	SessionTTL             time.Duration
 	BootstrapAdminUsername string
@@ -127,6 +130,8 @@ func Load() Config {
 		Addr:                   env("BCE_ADDR", ":18181"),
 		DatabaseURL:            os.Getenv("BCE_DATABASE_URL"),
 		EncryptionKey:          os.Getenv("BCE_ENCRYPTION_KEY"),
+		TFCacheMB:              envInt("BCE_TF_CACHE_MB", 0),
+		BlobCacheMB:            envInt("BCE_BLOB_CACHE_MB", 0),
 		CookieSecure:           envBool("COOKIE_SECURE", false),
 		SessionTTL:             envDuration("SESSION_TTL", 24*time.Hour),
 		BootstrapAdminUsername: env("BOOTSTRAP_ADMIN_USERNAME", "admin"),
