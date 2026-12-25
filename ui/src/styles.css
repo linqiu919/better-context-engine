@@ -1774,6 +1774,8 @@ code::after {
 }
 .model-card-head h3 { margin: 0; font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
 .model-card-head p { margin: 2px 0 0; font-size: 11px; color: var(--muted); line-height: 1.55; }
+.mc-overrides > summary { cursor: pointer; font-weight: 600; }
+.mc-overrides[open] > summary { margin-bottom: 12px; }
 .mc-cluster { display: flex; flex-direction: column; gap: 12px; }
 .mc-cluster-label {
   display: flex;

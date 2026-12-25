@@ -4,6 +4,14 @@ export type Language = 'en' | 'zh'
 type I18nContextValue = { language:Language; setLanguage:(language:Language)=>void; toggleLanguage:()=>void; t:(key:string, values?:Record<string,string|number>)=>string }
 
 const zh:Record<string,string> = {
+  'Enhancer parameter overrides':'提示增强模型覆盖参数',
+  'Summary parameter overrides':'摘要模型覆盖参数',
+  'Advanced parameter overrides':'高级参数覆盖',
+  'Enter a JSON object of up to 4096 bytes or leave blank.':'请输入不超过 4096 字节的 JSON 对象，或留空。',
+  'Enhancer overrides only affect prompt enhancement. Query expansion and decomposition keep their own settings.':'提示增强覆盖参数仅用于改写提示词，不影响检索扩词和查询分解。',
+  'JSON thinking parameters take priority over the OpenRouter options above.':'JSON 中的思考参数优先于上方的 OpenRouter 思考选项。',
+  'Overriding token limits changes the default output length and can truncate prompts or summaries.':'覆盖 Token 上限会改变默认输出长度，可能导致提示词或摘要被截断。',
+  'Each JSON object can use up to 4096 bytes. Use null to remove a field or leave blank to reset. Keep API keys out of these fields.':'每个 JSON 对象最多 4096 字节。设为 null 可移除字段，留空恢复默认。请勿填写 API Key。',
   'Overview':'概览','Search inspect':'检索调试','Account settings':'账户设置',
   'User management':'用户管理','System settings':'系统设置','Audit log':'审计日志',
   'Repositories':'仓库','User':'用户','Users':'用户',
