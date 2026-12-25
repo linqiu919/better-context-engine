@@ -25,6 +25,7 @@ type Config struct {
 	RerankerTopK           int
 	EnhancerURL            string
 	EnhancerModel          string
+	ExpansionConcurrency   int
 	SummaryModel           string
 	ModelAPIKey            string
 	RedisAddr              string
@@ -139,11 +140,12 @@ func Load() Config {
 		EmbeddingDimensions: envInt("EMBEDDING_DIMENSIONS", 0), // 0 = model default width
 		// The reranker shares the embedding provider/URL/key; only the model
 		// name (and top-K) is its own.
-		RerankerModel: env("RERANKER_MODEL", "Qwen/Qwen3-Reranker-8B"),
-		RerankerTopK:  envInt("RERANKER_TOP_K", 24),
-		EnhancerURL:   env("ENHANCER_URL", "https://api.siliconflow.cn/v1"),
-		EnhancerModel: env("ENHANCER_MODEL", "Qwen/Qwen3.5-9B"),
-		SummaryModel:  env("SUMMARY_MODEL", "Qwen/Qwen3-8B"),
+		RerankerModel:        env("RERANKER_MODEL", "Qwen/Qwen3-Reranker-8B"),
+		RerankerTopK:         envInt("RERANKER_TOP_K", 24),
+		EnhancerURL:          env("ENHANCER_URL", "https://api.siliconflow.cn/v1"),
+		ExpansionConcurrency: envInt("BCE_EXPANSION_CONCURRENCY", 0),
+		EnhancerModel:        env("ENHANCER_MODEL", "Qwen/Qwen3.5-9B"),
+		SummaryModel:         env("SUMMARY_MODEL", "Qwen/Qwen3-8B"),
 		// Shared Bearer token for cloud model platforms (SiliconFlow etc.);
 		// empty for local-only deployments.
 		ModelAPIKey: os.Getenv("MODEL_API_KEY"),

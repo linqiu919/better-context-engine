@@ -270,7 +270,10 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `RERANKER_TOP_K` | `24` | Number of fused candidates sent to the reranker |
 | `ENHANCER_URL` | `https://api.siliconflow.cn/v1` | Prompt-enhancer LLM endpoint |
 | `ENHANCER_MODEL` | `Qwen/Qwen3.5-9B` | Prompt-enhancer, term-expansion, and broad-query decomposition model |
+| `BCE_EXPANSION_CONCURRENCY` | `0` | Positive values enable a per-process limit for shared term expansion (try 2). At capacity, new queries skip expansion. Zero keeps request cancellation and disables reuse. |
 | `SUMMARY_MODEL` | `Qwen/Qwen3-8B` | Chunk-summary model (shares enhancer endpoint/key); `none` disables summaries |
+
+When enabled, a term expansion may finish after the search returns, up to 5 seconds total. Identical requests share a call. Each process keeps up to 2048 completed expansions for 6 hours. Redis can still serve the first result until it expires. Reuse can affect ranking on a later cache miss, so evaluate it on representative queries before rollout.
 
 **Sign-up, email & OAuth**
 
