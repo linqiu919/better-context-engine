@@ -27,6 +27,7 @@ type Config struct {
 	EnhancerModel          string
 	SummaryModel           string
 	ModelAPIKey            string
+	RedisDB                int
 	RedisAddr              string
 	RedisPassword          string
 	// TrustedProxies is a comma-separated list of proxy IPs/CIDRs whose
@@ -149,6 +150,7 @@ func Load() Config {
 		ModelAPIKey: os.Getenv("MODEL_API_KEY"),
 		// Optional Redis for cross-instance rate-limit counters and caches;
 		// empty keeps every counter in-process (single-binary default).
+		RedisDB:        redisDB(),
 		RedisAddr:      os.Getenv("BCE_REDIS_ADDR"),
 		RedisPassword:  os.Getenv("BCE_REDIS_PASSWORD"),
 		TrustedProxies: env("BCE_TRUSTED_PROXIES", "127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,cloudflare"),
@@ -170,6 +172,14 @@ func Load() Config {
 		GitMaxRepoMB:         envInt("BCE_GIT_MAX_REPO_MB", 200),
 		GitSyncTimeout:       envDuration("BCE_GIT_SYNC_TIMEOUT", 3*time.Minute),
 	}
+}
+
+// An invalid selector must not silently put shared counters in database zero.
+func redisDB() int {
+	if os.Getenv("BCE_REDIS_DB") == "" {
+		return 0
+	}
+	return envInt("BCE_REDIS_DB", -1)
 }
 
 func envInt(key string, fallback int) int {

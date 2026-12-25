@@ -257,6 +257,7 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `SESSION_TTL` | `24h` | Local session lifetime |
 | `DEMO_DATA` | `true` | Seed a demo repository and developer account |
 | `BCE_REDIS_PASSWORD` | empty | Redis password |
+| `BCE_REDIS_DB` | `0` | Redis logical database for all BCE keys. Use a separate database when sharing an instance. Redis result caching requires `BCE_ENCRYPTION_KEY` and stores encrypted snippets for up to six hours. |
 
 **Model endpoints & tuning**
 
