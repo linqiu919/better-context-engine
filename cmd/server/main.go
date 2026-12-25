@@ -28,17 +28,20 @@ func main() {
 		os.Exit(1)
 	}
 	ctx := context.Background()
-	var st store.Store
-	var err error
-	if cfg.DatabaseURL != "" {
-		st, err = store.NewPostgres(ctx, cfg.DatabaseURL, cfg.EncryptionKey)
-		if err != nil {
-			logger.Error("connect database", "error", err)
-			os.Exit(1)
-		}
-	} else {
-		st = store.NewMemory()
+	st, err := store.Open(ctx, store.Options{DatabaseURL: cfg.DatabaseURL, EncryptionKey: cfg.EncryptionKey, BlobCacheMB: cfg.BlobCacheMB})
+	if err != nil {
+		logger.Error("open store", "error", err)
+		os.Exit(1)
+	}
+	tfCacheMB := cfg.TFCacheMB
+	switch {
+	case cfg.DatabaseURL == "":
 		logger.Warn("using in-memory store; set BCE_DATABASE_URL for persistence")
+	case store.IsSQLite(cfg.DatabaseURL):
+		logger.Info("using SQLite store (experimental, single process only)")
+		if tfCacheMB <= 0 {
+			tfCacheMB = store.SQLiteTFCacheMB
+		}
 	}
 	defer st.Close()
 	password := cfg.BootstrapAdminPassword
@@ -48,7 +51,7 @@ func main() {
 	}
 	admin := ensureUser(ctx, st, cfg.BootstrapAdminUsername, password, domain.RoleAdmin)
 	broker := events.New()
-	idx := indexer.New(st, broker, indexer.ModelDefaults{EmbeddingProvider: cfg.EmbeddingProvider, EmbeddingURL: cfg.EmbeddingURL, EmbeddingModel: cfg.EmbeddingModel, EmbeddingDimensions: cfg.EmbeddingDimensions, RerankerModel: cfg.RerankerModel, RerankerTopK: cfg.RerankerTopK, EnhancerURL: cfg.EnhancerURL, EnhancerModel: cfg.EnhancerModel, ExpansionConcurrency: cfg.ExpansionConcurrency, SummaryModel: cfg.SummaryModel, ModelAPIKey: cfg.ModelAPIKey})
+	idx := indexer.New(st, broker, indexer.ModelDefaults{EmbeddingProvider: cfg.EmbeddingProvider, EmbeddingURL: cfg.EmbeddingURL, EmbeddingModel: cfg.EmbeddingModel, EmbeddingDimensions: cfg.EmbeddingDimensions, RerankerModel: cfg.RerankerModel, RerankerTopK: cfg.RerankerTopK, EnhancerURL: cfg.EnhancerURL, EnhancerModel: cfg.EnhancerModel, ExpansionConcurrency: cfg.ExpansionConcurrency, TFCacheMB: tfCacheMB, SummaryModel: cfg.SummaryModel, ModelAPIKey: cfg.ModelAPIKey})
 	if cfg.DemoData {
 		seedDemo(ctx, st, idx, admin)
 	}

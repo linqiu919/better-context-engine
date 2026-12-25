@@ -133,6 +133,8 @@ type ModelDefaults struct {
 	// enhancer); local servers such as ollama simply ignore the Bearer header.
 	ModelAPIKey          string
 	ExpansionConcurrency int
+	// TFCacheMB is the BM25 term-frequency cache budget; <= 0 = default.
+	TFCacheMB int
 }
 
 type Service struct {
@@ -167,7 +169,7 @@ const settingsCacheTTL = 5 * time.Second
 
 func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, stopCtx: stopCtx, stopCancel: stopCancel}
+	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, stopCtx: stopCtx, stopCancel: stopCancel, tfCache: tfLRU{max: max(0, defaults.TFCacheMB) << 20}}
 }
 
 // Close cancels background work and waits for it until ctx expires.
@@ -545,13 +547,26 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	if err != nil || len(chunks) == 0 {
 		return 0, err
 	}
-	ids := make([]string, 0, len(chunks))
-	for _, c := range chunks {
-		ids = append(ids, c.ID)
-	}
-	existing, err := s.store.EmbeddingsByChunkIDs(ctx, ids, cfg.Model)
-	if err != nil {
-		return 0, err
+	// Only presence and width matter here. Look them up in batches: a publish
+	// passes every file of the project, and holding all its vectors at once
+	// costs hundreds of megabytes. A vector of another width than the
+	// configured one is stale (the width setting changed) and gets
+	// re-embedded; the upsert replaces it.
+	want := cfg.requestDimensions()
+	embedded := make(map[string]bool, len(chunks))
+	for start := 0; start < len(chunks); start += embedLookupBatch {
+		batch := chunks[start:min(start+embedLookupBatch, len(chunks))]
+		ids := make([]string, len(batch))
+		for i, c := range batch {
+			ids[i] = c.ID
+		}
+		vectors, err := s.store.EmbeddingsByChunkIDs(ctx, ids, cfg.Model)
+		if err != nil {
+			return 0, err
+		}
+		for id, v := range vectors {
+			embedded[id] = want == 0 || len(v) == want
+		}
 	}
 	// Vectors are keyed by content hash, so chunks sharing a hash need only
 	// one embedding call — keep the first of each (hash-less legacy chunks
@@ -559,11 +574,8 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	// a file are pending at once and most chunks are shared between them.
 	seenHash := map[string]bool{}
 	pending := make([]domain.Chunk, 0, len(chunks))
-	want := cfg.requestDimensions()
 	for _, c := range chunks {
-		// A vector of another width than the configured one is stale (the
-		// width setting changed) and gets re-embedded; the upsert replaces it.
-		if v, ok := existing[c.ID]; ok && (want == 0 || len(v) == want) {
+		if embedded[c.ID] {
 			continue
 		}
 		if c.ContentHash != "" {
