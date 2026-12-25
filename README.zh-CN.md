@@ -19,7 +19,7 @@
   <sub><a href="https://bce-doc.wxnext.top">完整文档</a> · <a href="https://github.com/linqiu919/bce-tool-rs">bce-tool（MCP / CLI）</a> · 友链 · <a href="https://linux.do">🐧 LinuxDO</a></sub>
 </p>
 
-Better Context Engine（BCE）是以 Go 编写的单二进制代码上下文引擎，实时索引代码库，在 **5 秒延迟预算**内为 AI 编程助手返回精选代码片段。仅依赖 **PostgreSQL（含 pgvector）** 与一个模型端点，无需独立向量数据库或消息队列。
+Better Context Engine（BCE）是以 Go 编写的单二进制代码上下文引擎，实时索引代码库，在 **5 秒延迟预算**内为 AI 编程助手返回精选代码片段。仅依赖 **PostgreSQL（含 pgvector）** 与一个模型端点（个人使用也可换成 SQLite 单文件，实验性），无需独立向量数据库或消息队列。
 
 > [!NOTE]
 > 上传的源码以 **AES-256-GCM** 加密落库。blob 按内容寻址（`sha256(path+content)`）跨用户去重，同一仓库的兄弟分支与 worktree 仅按差异占用存储。
@@ -97,7 +97,7 @@ BCE 内置控制台（`go:embed` 嵌入，支持中英双语与明暗主题）�
 - **检索与缓存** – RRF 三路融合、交叉编码器重排、无状态 `path_prefix`/`exclude_paths` 路径过滤、输出尾 `<more_candidates>` 截断候选线索、并发相同请求自动合并（single-flight），配置 Redis 后支持同快照结果缓存。
 - **索引与生命周期** – tree-sitter AST 结构分块（8 种语言方法级 grammar，正则与滑窗兜底）、按模型 ID 隔离向量且换模型自动补嵌、闲置项目自动清理（默认 60 天，用户可在账户设置中调整或关闭）。
 - **接入与安全** – 兼容 ace-tool-rs 类客户端（`/blobs/missing`、`/batch-upload`、`/checkpoint-blobs`、`/agents/codebase-retrieval`、`/prompt-enhancer`），个人令牌（`bce_`）与受限 API 令牌（`bcek_`）仅存 SHA-256，支持每用户 RPM / 日配额 / 存储上限、可选邮箱验证码注册（Turnstile、域名白名单）与 LinuxDo OAuth、Argon2id 密码、CSRF、RBAC 与审计日志。
-- **技术栈与生态** – Go 1.26（CGO，tree-sitter）+ 嵌入式 React 17 控制台 · PostgreSQL 16 + pgvector（可选 Redis） · 多架构镜像（`amd64` / `arm64`，端口 `18181`） · 配套生态：[bce-tool](https://github.com/linqiu919/bce-tool-rs)（MCP / CLI）、[dsh-bce](https://github.com/linqiu919/dsh-bce)（DeepSeek Harness 一键提示增强插件）。
+- **技术栈与生态** – Go 1.26（CGO，tree-sitter）+ 嵌入式 React 17 控制台 · PostgreSQL 16 + pgvector，或 SQLite（实验性）（可选 Redis） · 多架构镜像（`amd64` / `arm64`，端口 `18181`） · 配套生态：[bce-tool](https://github.com/linqiu919/bce-tool-rs)（MCP / CLI）、[dsh-bce](https://github.com/linqiu919/dsh-bce)（DeepSeek Harness 一键提示增强插件）。
 
 ---
 
@@ -116,6 +116,26 @@ docker compose up -d
 
 > [!TIP]
 > 需要一并启动本地 Ollama 时：`docker compose --profile models up -d`。
+
+### SQLite 轻量部署（实验性）
+
+只有一台小机器、个人或几个人使用时，可以不装 PostgreSQL，数据全部保存在一个 SQLite 文件里：
+
+```bash
+cp .env.example .env    # 替换其中的密钥与 MODEL_API_KEY
+docker compose -f compose.sqlite.yaml up -d
+```
+
+| | PostgreSQL（默认，推荐） | SQLite（实验性） |
+| :--- | :--- | :--- |
+| 适合 | 多人团队、公网服务、大量仓库 | 个人或小团队的单台机器 |
+| 组件 | BCE + PostgreSQL（pgvector） | 仅 BCE 一个容器 |
+| 检索流程 | 完整的混合检索 | 相同，向量在 BCE 进程内精确打分 |
+| 限制 | 无特殊限制 | 只允许一个 BCE 进程；写入串行；不能放在网络盘上 |
+
+- **启用方式**：`BCE_DATABASE_URL=sqlite:///data/bce.db`（三个斜杠后是绝对路径），且必须设置 `BCE_ENCRYPTION_KEY`。
+- **备份**：先停止 BCE，再复制整个数据目录（包括 `bce.db-wal`、`bce.db-shm`），不要在运行中只复制 `bce.db`。`BCE_ENCRYPTION_KEY` 要另外保管，丢失后代码内容无法解密。
+- **切换后端**：两种后端之间没有数据迁移工具，切换后客户端会在下次检索时重新上传并索引，账号与配置需要重新设置。
 
 ### 本地开发
 
@@ -237,8 +257,8 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | 变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
 | `BCE_ADDR` | `:18181` | HTTP 监听地址 |
-| `BCE_DATABASE_URL` | 空 | PostgreSQL 连接 URL；留空使用内存存储 |
-| `BCE_ENCRYPTION_KEY` | 空 | AES-256-GCM 源码加密密钥（使用 PostgreSQL 时必填） |
+| `BCE_DATABASE_URL` | 空 | PostgreSQL 连接 URL，或 `sqlite:///data/bce.db`（实验性）；留空使用内存存储 |
+| `BCE_ENCRYPTION_KEY` | 空 | AES-256-GCM 源码加密密钥（使用 PostgreSQL 或 SQLite 时必填） |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | 首个管理员用户名 |
 | `BOOTSTRAP_ADMIN_PASSWORD` | 自动生成 | 首个管理员密码（省略时生成值打印到日志） |
 | `COOKIE_SECURE` | `false` | 部署在 HTTPS 之后时设为 `true` |
@@ -258,6 +278,13 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `DEMO_DATA` | `true` | 播种演示仓库与开发者账户 |
 | `BCE_REDIS_PASSWORD` | 空 | Redis 密码 |
 | `BCE_REDIS_DB` | `0` | 所有 BCE 键使用的 Redis 逻辑库编号，共用实例时建议选择独立库。检索结果缓存需要 `BCE_ENCRYPTION_KEY`，加密保存代码片段，最长六小时。 |
+
+**进程内缓存**
+
+| 变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `BCE_TF_CACHE_MB` | `0` | BM25 词频缓存上限（MB）；`0` 表示默认值：PostgreSQL 为 192，SQLite 为 48 |
+| `BCE_BLOB_CACHE_MB` | `0` | 文件内容与分块缓存上限（MB），路径与快照清单另占其 1/4 和 1/8；`0` 表示默认值：PostgreSQL 为 256，SQLite 为 64 |
 
 **模型端点与微调**
 

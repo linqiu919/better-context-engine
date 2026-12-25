@@ -19,7 +19,7 @@
   <sub><a href="https://bce-doc.wxnext.top">Docs</a> · <a href="https://github.com/linqiu919/bce-tool-rs">bce-tool (MCP / CLI)</a> · Friends · <a href="https://linux.do">🐧 LinuxDO</a></sub>
 </p>
 
-Better Context Engine (BCE) is a single-binary code context engine written in Go. It indexes codebases in real time and delivers relevant, curated code fragments to AI coding assistants within a **5-second latency budget** — requiring only **PostgreSQL (with pgvector)** and one model endpoint, with no separate vector database or message queue.
+Better Context Engine (BCE) is a single-binary code context engine written in Go. It indexes codebases in real time and delivers relevant, curated code fragments to AI coding assistants within a **5-second latency budget** — requiring only **PostgreSQL (with pgvector)** and one model endpoint (or, for personal use, a single SQLite file — experimental), with no separate vector database or message queue.
 
 > [!NOTE]
 > Uploaded source is encrypted at rest with **AES-256-GCM**. Blobs are content-addressed (`sha256(path+content)`) and deduplicated across users, branches, and worktrees so sibling branches only cost their diff.
@@ -97,7 +97,7 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 - **Retrieval & caching** – RRF hybrid recall, cross-encoder reranking, stateless `path_prefix`/`exclude_paths` filters, `<more_candidates>` truncated-hit clues, request single-flight coalescing, and optional Redis snapshot-level result caching.
 - **Indexing & lifecycle** – tree-sitter AST chunking (8 language grammars, method-level, regex/window fallback), model-isolated vector storage with automatic backfill on model switch, and configurable idle project cleanup (60 days default).
 - **Access & security** – ace-tool-rs-compatible endpoints (`/blobs/missing`, `/batch-upload`, `/checkpoint-blobs`, `/agents/codebase-retrieval`, `/prompt-enhancer`), personal (`bce_`) and scoped API (`bcek_`) tokens stored as SHA-256, per-user RPM/daily/storage quotas, optional email-code sign-up (Turnstile, domain allowlist) & LinuxDo OAuth, Argon2id passwords, CSRF protection, RBAC, and audit log.
-- **Stack at a glance** – Go 1.26 (CGO, tree-sitter) + embedded React 17 console · PostgreSQL 16 + pgvector (optional Redis) · multi-arch Docker image (`amd64` / `arm64`, port `18181`) · ecosystem: [bce-tool](https://github.com/linqiu919/bce-tool-rs) (MCP / CLI) and [dsh-bce](https://github.com/linqiu919/dsh-bce) (DeepSeek Harness prompt enhancer).
+- **Stack at a glance** – Go 1.26 (CGO, tree-sitter) + embedded React 17 console · PostgreSQL 16 + pgvector, or SQLite (experimental), with optional Redis · multi-arch Docker image (`amd64` / `arm64`, port `18181`) · ecosystem: [bce-tool](https://github.com/linqiu919/bce-tool-rs) (MCP / CLI) and [dsh-bce](https://github.com/linqiu919/dsh-bce) (DeepSeek Harness prompt enhancer).
 
 ---
 
@@ -116,6 +116,26 @@ Open [http://localhost:18181](http://localhost:18181) and sign in as `admin` (pa
 
 > [!TIP]
 > To start a local Ollama alongside BCE: `docker compose --profile models up -d`.
+
+### SQLite, single-container (experimental)
+
+On one small machine, for yourself or a few people, BCE can run without PostgreSQL and keep everything in a single SQLite file:
+
+```bash
+cp .env.example .env    # replace secrets and MODEL_API_KEY
+docker compose -f compose.sqlite.yaml up -d
+```
+
+| | PostgreSQL (default, recommended) | SQLite (experimental) |
+| :--- | :--- | :--- |
+| Best for | Teams, public instances, many repositories | One machine, personal or small-team use |
+| Components | BCE + PostgreSQL (pgvector) | One BCE container |
+| Retrieval | Full hybrid pipeline | Same pipeline; exact vector scores computed inside BCE |
+| Limits | None in particular | One BCE process only, serialized writes, no network drives |
+
+- **Enable it** with `BCE_DATABASE_URL=sqlite:///data/bce.db` (an absolute path follows the third slash). `BCE_ENCRYPTION_KEY` is required.
+- **Back up** by stopping BCE and copying the whole data directory, including `bce.db-wal` and `bce.db-shm`. Do not copy just `bce.db` from a running server. Keep `BCE_ENCRYPTION_KEY` somewhere else: without it the stored source cannot be decrypted.
+- **Switching backends** starts empty, as there is no migration tool. Clients upload and index again on their next retrieval; accounts and settings have to be set up again.
 
 ### Local development
 
@@ -229,7 +249,7 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 ---
 
 <p align="center" id="configuration">
-  <img src=".github/assets/readme/en/section-05-config.svg" width="100%" alt="05 Configuration and development: PostgreSQL only, minimal knobs." />
+  <img src=".github/assets/readme/en/section-05-config.svg" width="100%" alt="05 Configuration and development: No separate vector DB, minimal knobs." />
 </p>
 
 ### Essential environment variables
@@ -237,8 +257,8 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `BCE_ADDR` | `:18181` | HTTP listen address |
-| `BCE_DATABASE_URL` | empty | PostgreSQL connection URL; empty uses in-memory store |
-| `BCE_ENCRYPTION_KEY` | empty | AES-256-GCM key for source encryption (required with PostgreSQL) |
+| `BCE_DATABASE_URL` | empty | PostgreSQL connection URL, or `sqlite:///data/bce.db` (experimental); empty uses in-memory store |
+| `BCE_ENCRYPTION_KEY` | empty | AES-256-GCM key for source encryption (required with PostgreSQL and SQLite) |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | First administrator username |
 | `BOOTSTRAP_ADMIN_PASSWORD` | generated | First administrator password (printed to logs if omitted) |
 | `COOKIE_SECURE` | `false` | Set to `true` when deployed behind HTTPS |
@@ -258,6 +278,13 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `DEMO_DATA` | `true` | Seed a demo repository and developer account |
 | `BCE_REDIS_PASSWORD` | empty | Redis password |
 | `BCE_REDIS_DB` | `0` | Redis logical database for all BCE keys. Use a separate database when sharing an instance. Redis result caching requires `BCE_ENCRYPTION_KEY` and stores encrypted snippets for up to six hours. |
+
+**In-process caches**
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `BCE_TF_CACHE_MB` | `0` | BM25 term-frequency cache budget in MB; `0` uses the default: 192 with PostgreSQL, 48 with SQLite |
+| `BCE_BLOB_CACHE_MB` | `0` | File content and chunk cache budget in MB (paths and snapshot manifests take another 1/4 and 1/8 of it); `0` uses the default: 256 with PostgreSQL, 64 with SQLite |
 
 **Model endpoints & tuning**
 

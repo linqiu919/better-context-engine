@@ -1,0 +1,34 @@
+# 轻量单机部署（实验性）：SQLite 单文件存储，不需要 PostgreSQL，适合个人或小团队。
+#   docker compose -f compose.sqlite.yaml up -d
+# 同一个数据库文件只能由一个 bce 进程使用：不要扩容副本，也不要放在网络盘上。
+# 备份：先停容器，再复制整个 /data 目录，并单独保管 BCE_ENCRYPTION_KEY。
+name: bce-sqlite
+
+services:
+  bce:
+    image: bifang1199/better-context-engine:${BCE_IMAGE_TAG:-latest}
+    ports:
+      - "18181:18181"
+    env_file:
+      # 其余可选项（模型、SMTP、OAuth 等）直接写在 .env 里，见 .env.example
+      - .env
+    environment:
+      BCE_ADDR: :18181
+      BCE_DATABASE_URL: sqlite:///data/bce.db
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?set BOOTSTRAP_ADMIN_PASSWORD in .env}
+      BCE_ENCRYPTION_KEY: ${BCE_ENCRYPTION_KEY:?set BCE_ENCRYPTION_KEY in .env}
+      DEMO_DATA: ${DEMO_DATA:-false}
+      # Go 运行时的内存软上限，按 1 GB 内存的机器设置；内存更大时可调高
+      GOMEMLIMIT: ${GOMEMLIMIT:-600MiB}
+    volumes:
+      # 若改为绑定宿主机目录，需先 chown 65532:65532 <目录>
+      - bce-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:18181/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  bce-data:

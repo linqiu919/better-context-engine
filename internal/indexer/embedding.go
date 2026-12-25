@@ -137,6 +137,8 @@ const (
 	// chunks, with this many groups embedding in parallel.
 	embedCommitSize        = 64
 	embedCommitConcurrency = 3
+	// Chunks per "which already have a vector" query of the backfill.
+	embedLookupBatch = 2000
 	// Cap model API response bodies so a misbehaving or hostile upstream
 	// cannot exhaust process memory while decoding JSON.
 	maxModelResponseBytes = 32 << 20
