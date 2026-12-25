@@ -11,6 +11,7 @@ import { LoadError } from '../components/LoadError'
 import { useResource } from '../hooks/useResource'
 
 function validOverrides(raw:string){
+  if(raw&&new TextEncoder().encode(raw).length>4096)return false
   if(!raw?.trim())return true
   try{
     const value=JSON.parse(raw)
@@ -24,7 +25,7 @@ function ParameterOverrides({label,value,example,onChange}:{label:string;value:s
   return <Setting label={label}>
     <textarea className="api-keys-input" rows={3} spellCheck={false} aria-invalid={invalid}
       placeholder={example} value={value??''} onChange={e=>onChange(e.target.value)}/>
-    {invalid&&<small role="alert" className="form-error">{t('Enter a JSON object or leave blank.')}</small>}
+    {invalid&&<small role="alert" className="form-error">{t('Enter a JSON object of up to 4096 bytes or leave blank.')}</small>}
   </Setting>
 }
 
@@ -42,6 +43,7 @@ export function InfrastructurePage(){
   // Track explicit API-key edits separately: the server never sends plaintext
   // keys back, so untouched key fields are omitted from PATCH to preserve the
   // stored credentials while an explicit edit or clear sends the new value.
+  const [overridesOpen,setOverridesOpen]=useState<boolean>()
   const [embedKeyDirty,setEmbedKeyDirty]=useState(false)
   const [enhancerKeyDirty,setEnhancerKeyDirty]=useState(false)
   const [rerankKeyDirty,setRerankKeyDirty]=useState(false)
@@ -49,7 +51,7 @@ export function InfrastructurePage(){
   const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);setSaved(false);setError('')}
   const save=async()=>{
     if(!settings)return
-    if(invalidOverrides(settings)){setError(t('Enter a JSON object or leave blank.'));return}
+    if(invalidOverrides(settings)){setError(t('Enter a JSON object of up to 4096 bytes or leave blank.'));return}
     if(settings.reranker_enabled&&settings.reranker_separate&&!settings.reranker_url.trim()){setSaved(false);setError(t('A separate reranker needs its own service URL.'));return}
     const coarseMode=settings.vector_coarse_mode||'on'
     if(coarseMode!=='off'&&(settings.vector_coarse_n<200||settings.vector_coarse_n>20000)){setSaved(false);setError(t('Coarse candidates (N) must be between 200 and 20000.'));return}
@@ -181,15 +183,24 @@ export function InfrastructurePage(){
               <Setting label={t('Enhancer reasoning effort')}><select value={settings.enhancer_reasoning_effort??''} onChange={e=>update('enhancer_reasoning_effort',e.target.value)}><option value="">{t('Auto (off when allowed)')}</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></Setting>
               <Setting label={t('Reasoning tokens')}><input type="number" min="0" max="8192" value={settings.enhancer_reasoning_tokens??1536} onChange={e=>update('enhancer_reasoning_tokens',Number(e.target.value)||0)}/></Setting>
             </div>}
-            <ParameterOverrides label={t('Enhancer parameter overrides')} value={settings.enhancer_overrides}
-              example='{"reasoning_effort":"none","max_completion_tokens":256,"max_tokens":null}' onChange={v=>update('enhancer_overrides',v)}/>
             <div className="mc-row mc-row-model">
               <Setting label={t('Summary model')}><input value={settings.summary_model} onChange={e=>update('summary_model',e.target.value)} placeholder="Qwen/Qwen3-8B"/></Setting>
               <Setting label={t('Summary budget')}><input type="number" min="0" max="500" value={settings.summary_budget} onChange={e=>update('summary_budget',Number(e.target.value)||0)}/></Setting>
             </div>
-            <ParameterOverrides label={t('Summary parameter overrides')} value={settings.summary_overrides}
-              example='{"enable_thinking":false}' onChange={v=>update('summary_overrides',v)}/>
-            <small>{t('JSON fields replace request defaults. Use null to remove a field or leave blank to reset. Keep API keys out of these fields.')}</small>
+            <details className="mc-overrides" open={overridesOpen??!!(settings.enhancer_overrides||settings.summary_overrides)}
+              onToggle={e=>setOverridesOpen(e.currentTarget.open)}>
+              <summary>{t('Advanced parameter overrides')}</summary>
+              <div className="mc-cluster">
+                <small>{t('Enhancer overrides only affect prompt enhancement. Query expansion and decomposition keep their own settings.')}</small>
+                {settings.enhancer_url.includes('openrouter')&&<small>{t('JSON thinking parameters take priority over the OpenRouter options above.')}</small>}
+                <ParameterOverrides label={t('Enhancer parameter overrides')} value={settings.enhancer_overrides}
+                  example='{"reasoning_effort":"none"}' onChange={v=>update('enhancer_overrides',v)}/>
+                <ParameterOverrides label={t('Summary parameter overrides')} value={settings.summary_overrides}
+                  example='{"enable_thinking":false}' onChange={v=>update('summary_overrides',v)}/>
+                <small>{t('Overriding token limits changes the default output length and can truncate prompts or summaries.')}</small>
+                <small>{t('Each JSON object can use up to 4096 bytes. Use null to remove a field or leave blank to reset. Keep API keys out of these fields.')}</small>
+              </div>
+            </details>
           </div>
           <ModelTest target="language" settings={settings}/>
         </section>

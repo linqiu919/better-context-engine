@@ -30,9 +30,9 @@ type EnhanceConfig struct {
 	// SummaryModel serves the high-volume chunk-summary path: summaries send
 	// every chunk's code through the LLM, so a small free-tier model here cuts
 	// most of the enhancer bill. Empty falls back to Model.
-	SummaryModel     string
-	Overrides        string
-	SummaryOverrides string
+	SummaryModel      string
+	EnhancerOverrides string
+	SummaryOverrides  string
 	// SummaryBudget caps LLM summary calls per embedding round (batches of
 	// summarizeBatch chunks, best-scored first). 0 disables the LLM tier
 	// entirely — rule-based file descriptions still apply. enhanceConfig
@@ -98,15 +98,15 @@ func (s *Service) enhanceConfig(ctx context.Context) EnhanceConfig {
 		}
 	}
 	cfg := EnhanceConfig{
-		URL:              get("enhancer_url", s.defaults.EnhancerURL),
-		Model:            get("enhancer_model", s.defaults.EnhancerModel),
-		APIKeys:          splitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
-		SummaryModel:     get("summary_model", s.defaults.SummaryModel),
-		SummaryBudget:    budget,
-		Overrides:        values["enhancer_overrides"],
-		SummaryOverrides: values["summary_overrides"],
-		Providers:        ParseProviderList(values["enhancer_providers"]),
-		Reasoning:        Reasoning{Effort: strings.TrimSpace(values["enhancer_reasoning_effort"]), Headroom: ReasoningTokensValue(values["enhancer_reasoning_tokens"])},
+		URL:               get("enhancer_url", s.defaults.EnhancerURL),
+		Model:             get("enhancer_model", s.defaults.EnhancerModel),
+		APIKeys:           splitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
+		SummaryModel:      get("summary_model", s.defaults.SummaryModel),
+		SummaryBudget:     budget,
+		EnhancerOverrides: values["enhancer_overrides"],
+		SummaryOverrides:  values["summary_overrides"],
+		Providers:         ParseProviderList(values["enhancer_providers"]),
+		Reasoning:         Reasoning{Effort: strings.TrimSpace(values["enhancer_reasoning_effort"]), Headroom: ReasoningTokensValue(values["enhancer_reasoning_tokens"])},
 	}
 	// Same credential resolution as the embedding/rerank paths: dedicated
 	// key(s) win, the legacy shared model_api_key is only a fallback.
@@ -334,7 +334,7 @@ func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws Workspace
 	// otherwise bill/emit reasoning tokens before any content.
 	body := map[string]any{"model": cfg.Model, "messages": messages, "stream": false, "max_tokens": enhanceMaxTokens}
 	modelStart := time.Now()
-	err := cfg.postChatReasoning(cctx, url, body, &response, cfg.Reasoning)
+	err := cfg.postEnhance(cctx, url, body, &response)
 	finish := ""
 	if len(response.Choices) > 0 {
 		finish = response.Choices[0].FinishReason
