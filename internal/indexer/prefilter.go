@@ -207,7 +207,7 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 			}
 			vStart := time.Now()
 			vctx, cancel := context.WithTimeout(ctx, vTTL)
-			top, err := s.store.TopVectorBlobs(vctx, names, out.embed.cfg.Model, out.embed.vec, prefilterVectorFiles)
+			top, err := s.vectors.TopVectorBlobs(vctx, names, out.embed.cfg.Model, out.embed.vec, prefilterVectorFiles)
 			cancel()
 			out.vectorMS = int(time.Since(vStart).Milliseconds())
 			if err == nil {

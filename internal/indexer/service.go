@@ -137,6 +137,7 @@ type ModelDefaults struct {
 
 type Service struct {
 	store    store.Store
+	vectors  store.VectorStore
 	events   *events.Broker
 	defaults ModelDefaults
 
@@ -167,7 +168,7 @@ const settingsCacheTTL = 5 * time.Second
 
 func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, stopCtx: stopCtx, stopCancel: stopCancel}
+	return &Service{store: st, vectors: st, events: broker, defaults: defaults, embedding: map[string]bool{}, stopCtx: stopCtx, stopCancel: stopCancel}
 }
 
 // Close cancels background work and waits for it until ctx expires.
@@ -507,7 +508,7 @@ func (s *Service) drainMissingEmbeddings() {
 			cancel()
 			return
 		}
-		names, err := s.store.BlobsMissingEmbeddings(ctx, cfg.Model, cfg.requestDimensions(), 100)
+		names, err := s.vectors.BlobsMissingEmbeddings(ctx, cfg.Model, cfg.requestDimensions(), 100)
 		if err != nil {
 			slog.Warn("embedding backfill: listing missing blobs failed", "error", err)
 		}
@@ -549,7 +550,7 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	for _, c := range chunks {
 		ids = append(ids, c.ID)
 	}
-	existing, err := s.store.EmbeddingsByChunkIDs(ctx, ids, cfg.Model)
+	existing, err := s.vectors.EmbeddingsByChunkIDs(ctx, ids, cfg.Model)
 	if err != nil {
 		return 0, err
 	}
@@ -666,7 +667,7 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 				for i, c := range group {
 					puts = append(puts, domain.ChunkEmbedding{ChunkID: c.ID, ContentHash: c.ContentHash, ModelID: cfg.Model, Dims: len(vectors[i]), Vector: vectors[i]})
 				}
-				if err = s.store.PutEmbeddings(ctx, puts); err == nil {
+				if err = s.vectors.PutEmbeddings(ctx, puts); err == nil {
 					mu.Lock()
 					done += len(puts)
 					mu.Unlock()
@@ -1609,7 +1610,7 @@ func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidat
 		// metric can subtract it (cold first queries would otherwise dominate
 		// the overview P95/P99).
 		inlineStart := time.Now()
-		vectors, err := s.store.EmbeddingsByChunkIDs(ctx, missing, q.cfg.Model)
+		vectors, err := s.vectors.EmbeddingsByChunkIDs(ctx, missing, q.cfg.Model)
 		if err != nil {
 			vectors = map[string][]float32{}
 		}
@@ -1712,7 +1713,7 @@ func (s *Service) embedCandidatesNow(ctx context.Context, cfg EmbeddingConfig, c
 		}
 	}
 	if len(puts) > 0 {
-		_ = s.store.PutEmbeddings(ctx, puts)
+		_ = s.vectors.PutEmbeddings(ctx, puts)
 	}
 	// Everything not embedded inline (overflow, deadline, or failure) still
 	// backfills asynchronously together with the rest of each touched blob

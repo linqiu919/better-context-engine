@@ -25,17 +25,6 @@ type OrphanCollector interface {
 	CollectOrphans(ctx context.Context, grace time.Duration) (OrphanCounts, error)
 }
 
-// CoarseVectorScorer is implemented by stores that keep a binary-quantized
-// sketch next to each full-precision vector. CoarseVectorScores is
-// VectorScores narrowed by the sketch: only the n hash-keyed chunks nearest by
-// hamming distance (plus legacy and sketch-less ones) get exact scores;
-// skipped lists the chunks that do have a vector but fell outside the n, so
-// callers must not treat them as missing. Approximate by design — controlled
-// through the vector_coarse_mode setting (enabled by default).
-type CoarseVectorScorer interface {
-	CoarseVectorScores(ctx context.Context, chunks []domain.Chunk, modelID string, query []float32, n int) (scores map[string]float64, skipped []string, err error)
-}
-
 // OrphanCounts reports what one CollectOrphans sweep removed (partial counts
 // when it stops early).
 type OrphanCounts struct {
@@ -102,20 +91,7 @@ type Store interface {
 	// passed whole so the store can key the read by what it indexes on (the
 	// persisted rid) instead of re-resolving text IDs.
 	ChunkPostings(context.Context, []string, []domain.Chunk) (map[string]map[string]int, error)
-	PutEmbeddings(context.Context, []domain.ChunkEmbedding) error
-	// EmbeddingsByChunkIDs returns raw vectors. The scoring hot path is
-	// VectorScores (in-database); this remains for existence checks in the
-	// embedding pipeline and as the legacy-table fallback while the pgvector
-	// migration is still copying old rows.
-	EmbeddingsByChunkIDs(context.Context, []string, string) (map[string][]float32, error)
-	// VectorScores computes inner-product similarity between the query vector
-	// and each candidate chunk's stored vector inside the database (pgvector),
-	// so a search ships one query vector in and gets scalars back instead of
-	// pulling megabytes of float32 out to score in Go. Chunks without a vector
-	// for the model (or with mismatched dims) are simply absent from the map,
-	// which is keyed by chunk ID. Chunks are passed whole so hashed ones are
-	// scored by content_hash directly.
-	VectorScores(ctx context.Context, chunks []domain.Chunk, modelID string, query []float32) (map[string]float64, error)
+	VectorStore
 	// BlobPaths returns name -> path for the given blob names without loading
 	// or decrypting content: the cheap manifest view the large-workspace
 	// search prefilter works from.
@@ -134,18 +110,6 @@ type Store interface {
 	// probing it per chunk costs ~200k index probes for a 12k-file project —
 	// both measured in seconds. Symbols are a narrow indexed read.)
 	BlobSymbols(ctx context.Context, names []string) (map[string][]string, error)
-	// TopVectorBlobs returns up to k blob names (among names) ranked by their
-	// best head chunk's inner-product similarity to the query vector, computed
-	// in-database — the prefilter's semantic signal. Only each file's head
-	// chunks (seq < 4) participate: this is file selection, not chunk ranking,
-	// and a 5x smaller scan is worth the approximation because the surviving
-	// subset gets full per-chunk scoring in the pipeline anyway.
-	TopVectorBlobs(ctx context.Context, names []string, modelID string, query []float32, k int) ([]string, error)
-	// BlobsMissingEmbeddings lists up to limit blob names that still have
-	// chunks without a vector for the given model — the restart-recovery
-	// backfill's work queue. dims > 0 also counts vectors of any other width
-	// as missing (a requested width changed); 0 ignores width.
-	BlobsMissingEmbeddings(ctx context.Context, modelID string, dims, limit int) ([]string, error)
 	CreateSnapshot(context.Context, domain.Snapshot) error
 	SnapshotByID(context.Context, string) (domain.Snapshot, error)
 	// SnapshotExists checks whether a snapshot header row exists without

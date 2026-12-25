@@ -62,12 +62,12 @@ func (s *Service) vectorCoarse(ctx context.Context) (mode string, n int) {
 // skipped lists chunks that have a vector but were not refined (on mode only).
 func (s *Service) vectorScores(ctx context.Context, chunks []domain.Chunk, model string, vec []float32) (map[string]float64, []string, error) {
 	mode, n := s.vectorCoarse(ctx)
-	coarse, ok := s.store.(store.CoarseVectorScorer)
+	coarse, ok := s.vectors.(store.CoarseVectorScorer)
 	if ok && mode == "on" {
 		return coarse.CoarseVectorScores(ctx, chunks, model, vec, n)
 	}
 	start := time.Now()
-	scores, err := s.store.VectorScores(ctx, chunks, model, vec)
+	scores, err := s.vectors.VectorScores(ctx, chunks, model, vec)
 	if err != nil || !ok || mode != "shadow" || len(chunks) <= n {
 		return scores, nil, err
 	}
