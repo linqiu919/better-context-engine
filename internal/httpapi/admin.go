@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -338,6 +339,7 @@ func (s *Server) retrievalSettings(ctx context.Context) domain.RetrievalSettings
 		return v
 	}
 	return domain.RetrievalSettings{
+		RRFWeights:               indexer.RRFWeightsValue(values["rrf_weights"]),
 		EmbeddingProvider:        get("embedding_provider", s.config.EmbeddingProvider),
 		EmbeddingURL:             get("embedding_url", s.config.EmbeddingURL),
 		EmbeddingModel:           get("embedding_model", s.config.EmbeddingModel),
@@ -500,9 +502,18 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		EnhancerReasoningEffort *string `json:"enhancer_reasoning_effort"`
 		EnhancerReasoningTokens *int    `json:"enhancer_reasoning_tokens"`
 	}
+	// A weights-only PATCH must also preserve the reranker switches.
+	req.RerankerEnabled = current.RerankerEnabled
+	req.RerankerSeparate = current.RerankerSeparate
+	req.RRFWeights = current.RRFWeights
 	if !decode(w, r, &req) {
 		return
 	}
+	if !req.RRFWeights.Valid() {
+		writeError(w, 400, "RRF weights must be non-negative and at least one must be positive")
+		return
+	}
+	current.RRFWeights = req.RRFWeights
 	if req.EmbeddingProvider != "" {
 		current.EmbeddingProvider = req.EmbeddingProvider
 	}
@@ -615,7 +626,13 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		writeError(w, 400, "reasoning tokens must be between 0 and 8192")
 		return
 	}
+	weights, err := json.Marshal(current.RRFWeights)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
 	values := map[string]string{
+		"rrf_weights":                string(weights),
 		"embedding_provider":         current.EmbeddingProvider,
 		"embedding_url":              current.EmbeddingURL,
 		"embedding_model":            current.EmbeddingModel,

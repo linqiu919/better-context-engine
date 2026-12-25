@@ -452,10 +452,21 @@ type QuotaSettings struct {
 	RPMEnhance     int `json:"rpm_enhance"`
 }
 
+type RRFWeights struct {
+	Lexical    float64 `json:"lexical"`
+	Structural float64 `json:"structural"`
+	Semantic   float64 `json:"semantic"`
+}
+
+func (w RRFWeights) Valid() bool {
+	return w.Lexical >= 0 && w.Structural >= 0 && w.Semantic >= 0 && w != (RRFWeights{})
+}
+
 type RetrievalSettings struct {
-	EmbeddingProvider string `json:"embedding_provider"`
-	EmbeddingURL      string `json:"embedding_url"`
-	EmbeddingModel    string `json:"embedding_model"`
+	RRFWeights        RRFWeights `json:"rrf_weights"`
+	EmbeddingProvider string     `json:"embedding_provider"`
+	EmbeddingURL      string     `json:"embedding_url"`
+	EmbeddingModel    string     `json:"embedding_model"`
 	// EmbeddingDimensions is optional: 0 keeps the model's default width;
 	// a value is requested from the provider (using EmbeddingDimensionsField,
 	// default "dimensions") and enforced on the returned vectors.
