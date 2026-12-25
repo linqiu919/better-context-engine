@@ -257,6 +257,7 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `SESSION_TTL` | `24h` | 本地会话有效期 |
 | `DEMO_DATA` | `true` | 播种演示仓库与开发者账户 |
 | `BCE_REDIS_PASSWORD` | 空 | Redis 密码 |
+| `BCE_REDIS_DB` | `0` | 所有 BCE 键使用的 Redis 逻辑库编号，共用实例时建议选择独立库。检索结果缓存需要 `BCE_ENCRYPTION_KEY`，加密保存代码片段，最长六小时。 |
 
 **模型端点与微调**
 

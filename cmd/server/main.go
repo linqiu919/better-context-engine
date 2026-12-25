@@ -23,6 +23,10 @@ func main() {
 	cfg := config.Load()
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	slog.SetDefault(logger)
+	if cfg.RedisAddr != "" && cfg.RedisDB < 0 {
+		logger.Error("BCE_REDIS_DB must be a non-negative integer")
+		os.Exit(1)
+	}
 	ctx := context.Background()
 	var st store.Store
 	var err error

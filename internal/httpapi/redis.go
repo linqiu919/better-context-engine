@@ -40,11 +40,11 @@ type failEntry struct {
 	expires time.Time
 }
 
-func newRedisClient(addr, password string) *redis.Client {
+func newRedisClient(addr, password string, db int) *redis.Client {
 	if addr == "" {
 		return nil
 	}
-	return redis.NewClient(&redis.Options{Addr: addr, Password: password, DialTimeout: redisTimeout, ReadTimeout: redisTimeout, WriteTimeout: redisTimeout})
+	return redis.NewClient(&redis.Options{DB: db, Addr: addr, Password: password, DialTimeout: redisTimeout, ReadTimeout: redisTimeout, WriteTimeout: redisTimeout})
 }
 
 func (s *Server) redisUsable() bool {

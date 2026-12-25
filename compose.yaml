@@ -20,6 +20,7 @@ services:
       # 可选 Redis：跨实例限流计数与缓存；留空则全部保存在进程内。
       BCE_REDIS_ADDR: ${BCE_REDIS_ADDR:-}
       BCE_REDIS_PASSWORD: ${BCE_REDIS_PASSWORD:-}
+      BCE_REDIS_DB: ${BCE_REDIS_DB:-0}
       # 对外访问地址（拼接 LinuxDo OAuth 回调）
       BCE_PUBLIC_URL: ${BCE_PUBLIC_URL:-}
       # 验证码发件邮箱（谷歌邮箱需使用应用专用密码）；自助注册开关
