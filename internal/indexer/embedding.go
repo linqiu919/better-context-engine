@@ -27,7 +27,7 @@ type EmbeddingConfig struct {
 	// Multiple keys (newline/comma-separated in settings) are round-robined
 	// per HTTP request so heavy backfill embedding and search-time rerank
 	// spread across the accounts' separate TPM pools instead of exhausting one.
-	APIKeys []string
+	APIKeys    []string
 	// Dimensions is optional (0 = the model's default width). When set it is
 	// requested from OpenAI-compatible providers using DimensionsField and
 	// enforced on the result.
@@ -60,7 +60,7 @@ func (c EmbeddingConfig) requestDimensions() int {
 	return 0
 }
 
-func (c EmbeddingConfig) enabled() bool  { return c.URL != "" && c.Model != "" }
+func (c EmbeddingConfig) enabled() bool { return c.URL != "" && c.Model != "" }
 func (c EmbeddingConfig) apiKey() string { return pickAPIKey(c.APIKeys) }
 
 // keyCursor is the global round-robin position over multi-key credential
@@ -262,20 +262,20 @@ func embedQuery(ctx context.Context, cfg EmbeddingConfig, query string) ([]float
 }
 
 const (
-	queryCacheMax = 2048
-	queryCacheTTL = 6 * time.Hour
+	queryEmbedCacheMax = 2048
+	queryEmbedCacheTTL = 6 * time.Hour
 )
 
-type queryCacheEntry[T any] struct {
-	key   string
-	value T
-	exp   time.Time
+type queryEmbedCacheEntry struct {
+	key string
+	vec []float32
+	exp time.Time
 }
 
-// queryLRU caches vectors and expansions across snapshots so repeated
+// queryEmbedLRU caches normalized query vectors across snapshots so repeated
 // questions (or follow-up searches after a file edit mints a new checkpoint)
 // skip the external embedding round trip and unblock TopVectorBlobs immediately.
-type queryLRU[T any] struct {
+type queryEmbedLRU struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element
 	lru     *list.List
@@ -285,29 +285,28 @@ func queryEmbedCacheKey(cfg EmbeddingConfig, query string) string {
 	return fmt.Sprintf("%s|%s|%s|%d|%t|%s|%s", cfg.Provider, cfg.URL, cfg.Model, cfg.requestDimensions(), cfg.InputType, NormalizeEmbeddingDimensionsField(cfg.DimensionsField), query)
 }
 
-func (c *queryLRU[T]) get(key string) (T, bool) {
-	var zero T
+func (c *queryEmbedLRU) get(key string) ([]float32, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
-		return zero, false
+		return nil, false
 	}
 	el, ok := c.entries[key]
 	if !ok {
-		return zero, false
+		return nil, false
 	}
-	e := el.Value.(*queryCacheEntry[T])
+	e := el.Value.(*queryEmbedCacheEntry)
 	if time.Now().After(e.exp) {
 		c.lru.Remove(el)
 		delete(c.entries, key)
-		return zero, false
+		return nil, false
 	}
 	c.lru.MoveToFront(el)
-	return e.value, true
+	return e.vec, true
 }
 
-func (c *queryLRU[T]) put(key string, value T) {
-	if key == "" {
+func (c *queryEmbedLRU) put(key string, vec []float32) {
+	if key == "" || len(vec) == 0 {
 		return
 	}
 	c.mu.Lock()
@@ -316,28 +315,28 @@ func (c *queryLRU[T]) put(key string, value T) {
 		c.entries = map[string]*list.Element{}
 		c.lru = list.New()
 	}
-	exp := time.Now().Add(queryCacheTTL)
+	exp := time.Now().Add(queryEmbedCacheTTL)
 	if el, ok := c.entries[key]; ok {
-		e := el.Value.(*queryCacheEntry[T])
-		e.value = value
+		e := el.Value.(*queryEmbedCacheEntry)
+		e.vec = vec
 		e.exp = exp
 		c.lru.MoveToFront(el)
 		return
 	}
-	el := c.lru.PushFront(&queryCacheEntry[T]{key: key, value: value, exp: exp})
+	el := c.lru.PushFront(&queryEmbedCacheEntry{key: key, vec: vec, exp: exp})
 	c.entries[key] = el
-	for len(c.entries) > queryCacheMax {
+	for len(c.entries) > queryEmbedCacheMax {
 		back := c.lru.Back()
 		if back == nil {
 			break
 		}
-		ev := back.Value.(*queryCacheEntry[T])
+		ev := back.Value.(*queryEmbedCacheEntry)
 		c.lru.Remove(back)
 		delete(c.entries, ev.key)
 	}
 }
 
-func (c *queryLRU[T]) flush() {
+func (c *queryEmbedLRU) flush() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.entries = nil

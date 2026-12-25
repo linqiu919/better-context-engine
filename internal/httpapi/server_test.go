@@ -61,3 +61,27 @@ func TestBCEUploadAndSearch(t *testing.T) {
 		t.Fatalf("expected formatted retrieval, got %s", rec.Body.String())
 	}
 }
+
+func TestRedisSearchCacheWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cfg      config.Config
+		warnings int
+	}{
+		{"no Redis", config.Config{}, 0},
+		{"missing key", config.Config{RedisAddr: "localhost:6379"}, 1},
+		{"encrypted", config.Config{RedisAddr: "localhost:6379", EncryptionKey: "test-only"}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			st := store.NewMemory()
+			defer st.Close()
+			srv := New(tc.cfg, st, nil, nil, nil, logger)
+			srv.Close(t.Context())
+			if got := strings.Count(logs.String(), "BCE_ENCRYPTION_KEY"); got != tc.warnings {
+				t.Fatalf("got %d cache warnings, want %d", got, tc.warnings)
+			}
+		})
+	}
+}
