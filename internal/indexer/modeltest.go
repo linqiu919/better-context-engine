@@ -311,9 +311,7 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 				"stream":     false,
 				"max_tokens": 16,
 			}
-			probe := cfg
-			probe.Overrides = overrides
-			if err := probe.postChatWithPolicy(ctx, url, body, &response, reasoning, false); err != nil {
+			if err := cfg.postChatWithPolicy(ctx, url, body, &response, reasoning, overrides, false); err != nil {
 				return "", err
 			}
 			if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {

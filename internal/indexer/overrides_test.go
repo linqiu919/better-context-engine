@@ -65,7 +65,7 @@ func TestChatOverrideRoles(t *testing.T) {
 		"summary_overrides":  `{"enable_thinking":false,"max_tokens":42,"provider":null,"extra":{"nested":true}}`,
 	}}
 	cfg := s.enhanceConfig(t.Context())
-	if err := cfg.postChat(t.Context(), cfg.URL+"/openrouter", map[string]any{"model": cfg.Model, "max_tokens": 16}, &struct{}{}); err != nil {
+	if err := cfg.postEnhance(t.Context(), cfg.URL+"/openrouter", map[string]any{"model": cfg.Model, "max_tokens": 16}, &struct{}{}); err != nil {
 		t.Fatal(err)
 	}
 	got := <-requests
@@ -89,10 +89,10 @@ func TestExplicitThinkingOverridePreventsRetry(t *testing.T) {
 		http.Error(w, "reasoning is mandatory", 400)
 	}))
 	defer srv.Close()
-	cfg := EnhanceConfig{Overrides: `{"reasoning_effort":"none"}`}
+	cfg := EnhanceConfig{EnhancerOverrides: `{"reasoning_effort":"none"}`}
 	const model = "explicit-thinking-test"
 	defer mandatoryReasoning.Delete(model)
-	err := cfg.postChat(t.Context(), srv.URL+"/openrouter", map[string]any{"model": model}, &struct{}{})
+	err := cfg.postEnhance(t.Context(), srv.URL+"/openrouter", map[string]any{"model": model}, &struct{}{})
 	if _, learned := mandatoryReasoning.Load(model); learned || err == nil {
 		t.Fatalf("unexpected fallback: learned=%v err=%v", learned, err)
 	}
@@ -121,5 +121,48 @@ func TestOverrideProbeSameModel(t *testing.T) {
 	checks := s.TestLanguageModels(t.Context(), domain.RetrievalSettings{EnhancerURL: "https://provider.example", EnhancerAPIKey: "test", EnhancerModel: "shared", SummaryModel: "shared", EnhancerOverrides: `{"max_tokens":12}`, SummaryOverrides: `{"max_tokens":24}`})
 	if len(checks) != 2 || !checks[0].OK || !checks[1].OK || len(transport.limits) != 2 || transport.limits[0] != 12 || transport.limits[1] != 24 {
 		t.Fatalf("checks=%v limits=%v", checks, transport.limits)
+	}
+}
+
+func TestOverrideByteLimit(t *testing.T) {
+	raw := `{"x":"` + strings.Repeat("界", 1362) + `aa"}`
+	if len(raw) != 4096 {
+		t.Fatal(len(raw))
+	}
+	if _, err := ParseChatOverrides(raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseChatOverrides(raw + " "); err == nil {
+		t.Fatal("accepted 4097 bytes")
+	}
+}
+
+func TestRetrievalIgnoresChatOverrides(t *testing.T) {
+	requests := make(chan map[string]any, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		requests <- body
+		w.Write([]byte(`{"choices":[]}`))
+	}))
+	defer srv.Close()
+	s := &Service{settingsExp: time.Now().Add(time.Minute), settingsCache: map[string]string{
+		"enhancer_model": "shared", "enhancer_url": srv.URL,
+		"enhancer_overrides": `{"reasoning_effort":"medium","max_tokens":700,"temperature":1}`,
+		"summary_overrides":  `{"enable_thinking":true,"max_tokens":42}`,
+	}}
+	<-s.startTermExpand(t.Context(), "查找缓存")
+	<-s.startDecompose(t.Context(), "查找缓存")
+	for _, limit := range []float64{256, 300} {
+		select {
+		case body := <-requests:
+			if body["max_tokens"] != limit || body["enable_thinking"] != false || body["reasoning_effort"] != nil || body["temperature"] != nil {
+				t.Errorf("want retrieval budget %v with thinking off, got %v", limit, body)
+			}
+		default:
+			t.Fatal("missing retrieval request")
+		}
 	}
 }

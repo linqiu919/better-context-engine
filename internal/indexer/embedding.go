@@ -503,10 +503,10 @@ func (c EnhanceConfig) applyChatOptions(body map[string]any, url string, r Reaso
 	overrides.apply(body)
 }
 
-// postChat sends an enhancer-side chat completion with thinking off.
+// postChat keeps retrieval helpers independent of both editors.
 // url is the /v1 base.
 func (c EnhanceConfig) postChat(ctx context.Context, url string, body map[string]any, output any) error {
-	return c.postChatReasoning(ctx, url, body, output, reasoningOff)
+	return c.postChatWithPolicy(ctx, url, body, output, reasoningOff, "", true)
 }
 
 type httpClientKey struct{}
@@ -522,14 +522,12 @@ func httpClientFrom(ctx context.Context) *http.Client {
 	return embedHTTP
 }
 
-// postChatReasoning is postChat under an explicit thinking policy, with one
-// retry at minimal effort when the model turns out to require reasoning.
-func (c EnhanceConfig) postChatReasoning(ctx context.Context, url string, body map[string]any, output any, r Reasoning) error {
-	return c.postChatWithPolicy(ctx, url, body, output, r, true)
+func (c EnhanceConfig) postEnhance(ctx context.Context, url string, body map[string]any, output any) error {
+	return c.postChatWithPolicy(ctx, url, body, output, c.Reasoning, c.EnhancerOverrides, true)
 }
 
-func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body map[string]any, output any, r Reasoning, persistMandatory bool) error {
-	overrides, err := ParseChatOverrides(c.Overrides)
+func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body map[string]any, output any, r Reasoning, rawOverrides string, persistMandatory bool) error {
+	overrides, err := ParseChatOverrides(rawOverrides)
 	if err != nil {
 		return err
 	}

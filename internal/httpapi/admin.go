@@ -554,15 +554,17 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		current.SummaryModel = req.SummaryModel
 	}
 	if req.EnhancerOverrides != nil {
-		current.EnhancerOverrides = strings.TrimSpace(*req.EnhancerOverrides)
+		current.EnhancerOverrides = *req.EnhancerOverrides
 	}
 	if req.SummaryOverrides != nil {
-		current.SummaryOverrides = strings.TrimSpace(*req.SummaryOverrides)
+		current.SummaryOverrides = *req.SummaryOverrides
 	}
 	if err := validateOverrides(current); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
+	current.EnhancerOverrides = strings.TrimSpace(current.EnhancerOverrides)
+	current.SummaryOverrides = strings.TrimSpace(current.SummaryOverrides)
 	if req.SummaryBudget != nil {
 		current.SummaryBudget = *req.SummaryBudget
 	}

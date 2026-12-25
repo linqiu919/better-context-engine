@@ -115,8 +115,6 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 	if limit := cfg.SummaryBudget * summarizeBatch; len(items) > limit {
 		items = items[:limit]
 	}
-	// Select by role even when both paths use the same model.
-	cfg.Overrides = cfg.SummaryOverrides
 	url := strings.TrimSuffix(cfg.URL, "/")
 	if !strings.HasSuffix(url, "/v1") {
 		url += "/v1"
@@ -159,7 +157,7 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 			}
 			// Hybrid models spend the whole max_tokens budget on <think>
 			// reasoning and return empty content unless suppressed.
-			if err := cfg.postChat(cctx, url, body, &response); err != nil || len(response.Choices) == 0 {
+			if err := cfg.postChatWithPolicy(cctx, url, body, &response, reasoningOff, cfg.SummaryOverrides, true); err != nil || len(response.Choices) == 0 {
 				return
 			}
 			parsed := parseSummaries(response.Choices[0].Message.Content, len(batch))

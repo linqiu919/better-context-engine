@@ -10,6 +10,9 @@ type ChatOverrides map[string]json.RawMessage
 
 // ParseChatOverrides accepts a blank field to restore the provider defaults.
 func ParseChatOverrides(raw string) (ChatOverrides, error) {
+	if len(raw) > 4096 {
+		return nil, fmt.Errorf("parameter overrides must not exceed 4096 bytes")
+	}
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}

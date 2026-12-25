@@ -297,9 +297,11 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 
 ### Chat parameter overrides
 
-Under **System settings → Enhancer & summaries**, enter a JSON object for each model. The enhancer settings also apply to query expansion and decomposition. Summary settings are independent even when both model names match. Test the unsaved settings with **Test connection**.
+Under **System settings → Enhancer & summaries → Advanced parameter overrides**, enter a JSON object of up to 4096 bytes per role. Prompt overrides apply only to `/prompt-enhancer`. Query expansion and decomposition keep their own settings. Summaries use separate overrides even when both models share a name. Use **Test connection** before saving.
 
-For example, use `{"reasoning_effort":"none","max_completion_tokens":256,"max_tokens":null}` or `{"enable_thinking":false}` according to the provider. Explicit thinking controls replace automatic thinking options. Adding `max_completion_tokens` keeps the default `max_tokens` unless you explicitly set `max_tokens` to `null`. Top-level fields replace defaults, including whole nested objects. Use `null` to remove a field or leave the editor blank to reset. BCE manages `model`, `messages` and `stream`. Keep secrets out of these fields.
+To disable thinking, use `{"reasoning_effort":"none"}` or `{"enable_thinking":false}` as required by the provider. Explicit thinking parameters take priority over the OpenRouter controls above the editors.
+
+Overriding token limits can truncate output. Prompt enhancement normally allows 700 tokens and summaries use 80 tokens per chunk in the batch. Adding `max_completion_tokens` keeps `max_tokens` unless you set it to `null`. Top-level fields replace defaults, including whole nested objects. Use `null` to remove a field or leave the editor blank to reset. BCE manages `model`, `messages` and `stream`. Keep secrets out of these fields.
 
 ### Development
 
