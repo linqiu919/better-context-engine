@@ -1839,6 +1839,31 @@ code::after {
 .coarse-controls input[type="number"] {
   width: 132px;
 }
+.rrf-panel {
+  margin-top: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.rrf-head {
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+.rrf-head > div:first-child {
+  flex: 1 1 280px;
+}
+.rrf-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.rrf-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rrf-error {
+  margin: 0;
+}
 .settings-section + .settings-section {
   margin-top: 22px;
   padding-top: 20px;
@@ -1886,6 +1911,15 @@ code::after {
 .setting-field select:focus {
   border-color: var(--blue);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
+}
+.setting-field input[aria-invalid="true"],
+.setting-field textarea[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+.setting-field input[aria-invalid="true"]:focus,
+.setting-field textarea[aria-invalid="true"]:focus {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 16%, transparent);
 }
 .setting-field input:disabled { opacity: .62; cursor: not-allowed; }
 /* Multi-line credential field (one API key per line, load-balanced). */
@@ -3627,6 +3661,7 @@ html[lang="en"] .slogan em { font-size: .8em; }
   .search-hit pre { max-height: 260px; }
 
   .settings-grid { grid-template-columns: 1fr; }
+  .rrf-grid { grid-template-columns: 1fr; }
   .mc-row-provider, .mc-row-model { grid-template-columns: 1fr; }
   .settings-actions {
     align-items: stretch;
