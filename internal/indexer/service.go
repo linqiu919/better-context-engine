@@ -223,11 +223,14 @@ func (s *Service) InvalidateSettingsCache() {
 }
 
 // RetrievalConfigFingerprint summarizes active retrieval model settings so the
-// Redis search cache isolates results across model/reranker changes.
+// Redis search cache isolates results across model, reranker and fusion changes.
 func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 	ecfg := s.embeddingConfig(ctx)
 	rcfg := s.rerankConfig(ctx)
 	fp := fmt.Sprintf("%s|%s|%d|%t|%t|%s|%s|%d", ecfg.Provider, ecfg.Model, ecfg.Dimensions, ecfg.InputType, rcfg.Enabled, rcfg.URL, rcfg.Model, rcfg.TopK)
+	if w := RRFWeightsValue(s.cachedSettings(ctx)["rrf_weights"]); w != defaultRRFWeights() {
+		fp += fmt.Sprintf("|rrf:%g:%g:%g", w.Lexical, w.Structural, w.Semantic)
+	}
 	// Coarse scoring can change results, so cached answers never cross the
 	// switch; off and shadow keep the exact path and the old fingerprint.
 	if mode, n := s.vectorCoarse(ctx); mode == "on" {
@@ -1220,11 +1223,10 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	lexRank := rankBy(candidates, func(c *candidate) float64 { return c.lex })
 
 	fused := map[int]float64{}
-	for _, rank := range [][]int{lexRank, structRank, semRank} {
-		for r, idx := range rank {
-			fused[idx] += 1.0 / float64(rrfK+r+1)
-		}
-	}
+	weights := RRFWeightsValue(s.cachedSettings(ctx)["rrf_weights"])
+	addRank(fused, lexRank, weights.Lexical)
+	addRank(fused, structRank, weights.Structural)
+	addRank(fused, semRank, weights.Semantic)
 	// Expanded terms fold in before the first rerank when they are already in
 	// hand — a zero-blocking drain, not a bounded wait. Production showed the
 	// expansion LLM taking 1.9–5.5s (median ~3.4s) while the old 1.5s wait
@@ -1240,7 +1242,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 			stages.ExpandReady = true
 			if len(expansion.Terms) > 0 {
 				fuseStart := time.Now()
-				s.fuseExpandedTerms(ctx, candidates, expansion.Terms, fused)
+				s.fuseExpandedTerms(ctx, candidates, expansion.Terms, fused, weights)
 				stages.FuseMS = int(time.Since(fuseStart).Milliseconds())
 			}
 		default:
@@ -1263,9 +1265,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 		for i, c := range candidates {
 			boost[i] = manifestBoost(logicalPath(c.path))
 		}
-		for r, idx := range rankByValues(candidates, boost) {
-			fused[idx] += 1.0 / float64(rrfK+r+1)
-		}
+		addRank(fused, rankByValues(candidates, boost), weights.Structural)
 	}
 	if structuralIntent {
 		applyManifestPrior()
@@ -1367,7 +1367,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 			case expansion = <-expandCh:
 				expandCh = nil
 				if len(expansion.Terms) > 0 {
-					s.fuseExpandedTerms(ctx, candidates, expansion.Terms, fused)
+					s.fuseExpandedTerms(ctx, candidates, expansion.Terms, fused, weights)
 				}
 			default:
 			}
@@ -1376,7 +1376,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 			applyManifestPrior()
 		}
 		stages.BroadSubs = len(subQueries)
-		stages.BroadBM25MS = s.fuseSubQueries(ctx, candidates, subQueries, fused)
+		stages.BroadBM25MS = s.fuseSubQueries(ctx, candidates, subQueries, fused, weights)
 		order = pinHead(buildOrder(candidates, fused), firstHead)
 		if o, top, _, ok := s.applyRerank(ctx, query, expandQueries(subQueries), candidates, order, true, time.Until(deadline)-finishReserve); ok {
 			order, rerankTop, reranked = o, top, ok
