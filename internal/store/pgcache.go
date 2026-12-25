@@ -10,7 +10,7 @@ import (
 )
 
 // blobCache keeps the content-addressed, effectively immutable search inputs
-// in process: decrypted blobs and their chunk lists (heavy, 256MiB LRU), plus
+// in process: decrypted blobs and their chunk lists (heavy, 256MiB LRU by default), plus
 // the prefilter's per-blob manifest facts — path, chunk count, symbols
 // (light, 64MiB LRU). Blob names are sha256(path+content), so a cached entry
 // can only go stale through writes that touch an existing blob's rows:
@@ -35,6 +35,8 @@ type blobCache struct {
 	snapLRU   *list.List
 	snapSize  int
 	snapGen   uint64
+	// Byte budgets: heavy, light and snapshot entries (ratio 8:2:1).
+	maxHeavy, maxLight, maxSnap int
 }
 
 type cacheSnap struct {
@@ -66,18 +68,23 @@ type snapEntry struct {
 }
 
 const (
-	blobCacheShards        = 64
-	blobCacheMaxBytes      = 256 << 20
-	blobCacheMaxLightBytes = 64 << 20
-	snapshotCacheMaxBytes  = 32 << 20
-	chunkOverheadBytes     = 192
-	blobOverheadBytes      = 128
-	lightOverheadBytes     = 128
-	snapOverheadBytes      = 128
+	blobCacheShards    = 64
+	defaultBlobCacheMB = 256 // light entries get 1/4 of it, snapshots 1/8
+	chunkOverheadBytes = 192
+	blobOverheadBytes  = 128
+	lightOverheadBytes = 128
+	snapOverheadBytes  = 128
 )
 
-func newBlobCache() *blobCache {
+func newBlobCache(budgetMB int) *blobCache {
+	if budgetMB <= 0 {
+		budgetMB = defaultBlobCacheMB
+	}
+	budget := budgetMB << 20
 	return &blobCache{
+		maxHeavy: budget,
+		maxLight: budget / 4,
+		maxSnap:  budget / 8,
 		heavy:    map[string]*list.Element{},
 		lru:      list.New(),
 		light:    map[string]*list.Element{},
@@ -316,7 +323,7 @@ func (c *blobCache) putSnapshot(gen uint64, s domain.Snapshot) {
 	for _, n := range s.BlobNames {
 		size += len(n)
 	}
-	if size > snapshotCacheMaxBytes {
+	if size > c.maxSnap {
 		return
 	}
 	copied := s
@@ -337,7 +344,7 @@ func (c *blobCache) putSnapshot(gen uint64, s domain.Snapshot) {
 		c.snaps[s.ID] = c.snapLRU.PushFront(e)
 		c.snapSize += size
 	}
-	for c.snapSize > snapshotCacheMaxBytes {
+	for c.snapSize > c.maxSnap {
 		el := c.snapLRU.Back()
 		if el == nil {
 			break
@@ -432,7 +439,7 @@ func (c *blobCache) removeLightLocked(el *list.Element) {
 }
 
 func (c *blobCache) evictHeavyLocked() {
-	for c.heavySize > blobCacheMaxBytes {
+	for c.heavySize > c.maxHeavy {
 		el := c.lru.Back()
 		if el == nil {
 			return
@@ -442,7 +449,7 @@ func (c *blobCache) evictHeavyLocked() {
 }
 
 func (c *blobCache) evictLightLocked() {
-	for c.lightSize > blobCacheMaxLightBytes {
+	for c.lightSize > c.maxLight {
 		el := c.lightLRU.Back()
 		if el == nil {
 			return

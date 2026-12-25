@@ -33,6 +33,9 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git wget && rm -rf /var/lib/apt/lists/*
 COPY --from=go-build /out/bce-server /usr/local/bin/bce-server
 COPY --from=go-build /out/bce-agent /usr/local/bin/bce-agent
+# Writable by the runtime user, so a named volume mounted here works for the
+# SQLite backend (BCE_DATABASE_URL=sqlite:///data/bce.db).
+RUN install -d -o 65532 -g 65532 -m 0700 /data
 EXPOSE 18181
 USER 65532:65532
 ENTRYPOINT ["bce-server"]

@@ -26,7 +26,7 @@ const (
 	bm25B              = 0.75
 	prefixTermMin      = 7
 	prefixTermChars    = 6
-	tfCacheMaxBytes    = 192 << 20
+	defaultTFCacheMB   = 192
 	tfEntryOverhead    = 128
 	tfTermEntryBytes   = 24
 	tfParallelMinMiss  = 128
@@ -58,6 +58,7 @@ type tfLRU struct {
 	entries map[string]*list.Element
 	lru     *list.List
 	size    int
+	max     int // byte budget; 0 = defaultTFCacheMB
 }
 
 type tfLRUEntry struct {
@@ -95,12 +96,16 @@ func (c *tfLRU) putBatch(items []tfLRUEntry) {
 		c.entries = map[string]*list.Element{}
 		c.lru = list.New()
 	}
+	budget := c.max
+	if budget <= 0 {
+		budget = defaultTFCacheMB << 20
+	}
 	for _, item := range items {
 		if item.key == "" || item.stats == nil {
 			continue
 		}
 		sz := tfEntryOverhead + len(item.key) + item.stats.bytes
-		if sz > tfCacheMaxBytes {
+		if sz > budget {
 			continue
 		}
 		if el, ok := c.entries[item.key]; ok {
@@ -110,7 +115,7 @@ func (c *tfLRU) putBatch(items []tfLRUEntry) {
 		entry := &tfLRUEntry{key: item.key, stats: item.stats, size: sz}
 		c.entries[item.key] = c.lru.PushFront(entry)
 		c.size += sz
-		for c.size > tfCacheMaxBytes {
+		for c.size > budget {
 			back := c.lru.Back()
 			if back == nil {
 				break
