@@ -131,7 +131,8 @@ type ModelDefaults struct {
 	SummaryModel  string
 	// ModelAPIKey is shared by all three model paths (embedding / reranker /
 	// enhancer); local servers such as ollama simply ignore the Bearer header.
-	ModelAPIKey string
+	ModelAPIKey          string
+	ExpansionConcurrency int
 }
 
 type Service struct {
@@ -145,7 +146,8 @@ type Service struct {
 	rerankDownUntil time.Time
 
 	tfCache         tfLRU
-	queryEmbedCache queryEmbedLRU
+	queryEmbedCache queryLRU[[]float32]
+	expansions      expansionPool
 
 	purgeMu sync.Mutex
 
@@ -168,10 +170,11 @@ func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service
 	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, stopCtx: stopCtx, stopCancel: stopCancel}
 }
 
-// Close stops the orphan GC loop and waits for an in-flight sweep until ctx
-// expires.
+// Close cancels background work and waits for it until ctx expires.
 func (s *Service) Close(ctx context.Context) {
+	s.expansions.mu.Lock()
 	s.stopCancel()
+	s.expansions.mu.Unlock()
 	done := make(chan struct{})
 	go func() {
 		s.bgWG.Wait()
@@ -214,6 +217,7 @@ func (s *Service) InvalidateSettingsCache() {
 	s.settingsExp = time.Time{}
 	s.settingsMu.Unlock()
 	s.queryEmbedCache.flush()
+	s.expansions.invalidate()
 }
 
 // RetrievalConfigFingerprint summarizes active retrieval model settings so the
@@ -226,6 +230,12 @@ func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 	// switch; off and shadow keep the exact path and the old fingerprint.
 	if mode, n := s.vectorCoarse(ctx); mode == "on" {
 		fp += fmt.Sprintf("|coarse%d", n)
+	}
+	// Keep opt-in results separate in mixed deployments. Cache warmth and
+	// concurrency limits must not fragment the Redis result cache.
+	if s.defaults.ExpansionConcurrency > 0 {
+		cfg := s.enhanceConfig(ctx)
+		fp += fmt.Sprintf("|expand-v1:%q:%q:%q", cfg.URL, cfg.Model, cfg.Providers)
 	}
 	return fp
 }
@@ -1148,7 +1158,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// concurrently with the semantic path; each writes only its own candidate
 	// field (lex vs semantic).
 	lexDone := make(chan struct{})
-	var bm25MS int       // written before close(lexDone), read after <-lexDone
+	var bm25MS int // written before close(lexDone), read after <-lexDone
 	var bm25Diag bm25Stats
 	go func() {
 		defer close(lexDone)
@@ -1540,7 +1550,9 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 			ch <- queryEmbedResult{}
 			return
 		}
-		s.queryEmbedCache.put(cacheKey, vec)
+		if len(vec) > 0 {
+			s.queryEmbedCache.put(cacheKey, vec)
+		}
 		ch <- queryEmbedResult{cfg: cfg, vec: vec, ok: true, durMS: int(time.Since(t0).Milliseconds())}
 	}()
 	return ch

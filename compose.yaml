@@ -16,6 +16,7 @@ services:
       DEMO_DATA: ${DEMO_DATA:-false}
       # 模型默认指向硅基流动（Qwen3-Embedding-8B / Qwen3-Reranker-8B /
       # Qwen3.5-9B），仅需共享 Key；留空则退化为纯词法检索。
+      BCE_EXPANSION_CONCURRENCY: ${BCE_EXPANSION_CONCURRENCY:-0}
       MODEL_API_KEY: ${MODEL_API_KEY:-}
       # 可选 Redis：跨实例限流计数与缓存；留空则全部保存在进程内。
       BCE_REDIS_ADDR: ${BCE_REDIS_ADDR:-}
