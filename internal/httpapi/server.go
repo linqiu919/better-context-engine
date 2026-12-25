@@ -110,6 +110,9 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 		stopCtx:        stopCtx,
 		stopCancel:     stopCancel,
 	}
+	if s.redis != nil && s.cacheCipher == nil {
+		logger.Warn("Redis search result caching disabled because BCE_ENCRYPTION_KEY is unset")
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)

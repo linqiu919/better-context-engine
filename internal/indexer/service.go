@@ -20,7 +20,6 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/events"
 	"github.com/linqiu919/better-context-engine/internal/identity"
 	"github.com/linqiu919/better-context-engine/internal/store"
-	"golang.org/x/sync/singleflight"
 )
 
 type FileInput struct {
@@ -89,9 +88,6 @@ type SearchStages struct {
 	EmbedWaitMS        int  // blocked on the query vector
 	EmbedMS            int  // query embedding API wall clock (0 on cache hit)
 	EmbedCached        bool // query embedding served from in-process cache
-	ExpandIncomplete   bool // Pending or failed expansion; skip the result cache.
-	ExpandUsed         bool
-	ExpandCached       bool
 	ExpandReady        bool // expansion was in hand for the first rerank
 	RerankBudgetMS     int  // budget the first rerank round was given
 	RerankMS           int  // first rerank round, including a skip (≈0) or a truncation (≈budget)
@@ -149,9 +145,7 @@ type Service struct {
 	rerankDownUntil time.Time
 
 	tfCache         tfLRU
-	queryEmbedCache queryLRU[[]float32]
-	expansionCache  queryLRU[queryExpansion]
-	expansionGroup  singleflight.Group
+	queryEmbedCache queryEmbedLRU
 
 	purgeMu sync.Mutex
 
@@ -220,7 +214,6 @@ func (s *Service) InvalidateSettingsCache() {
 	s.settingsExp = time.Time{}
 	s.settingsMu.Unlock()
 	s.queryEmbedCache.flush()
-	s.expansionCache.flush()
 }
 
 // RetrievalConfigFingerprint summarizes active retrieval model settings so the
@@ -234,8 +227,7 @@ func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 	if mode, n := s.vectorCoarse(ctx); mode == "on" {
 		fp += fmt.Sprintf("|coarse%d", n)
 	}
-	enh := s.enhanceConfig(ctx)
-	return fp + "|" + enh.URL + "|" + enh.Model + "|" + strings.Join(enh.Providers, ",") + "|" + ecfg.URL
+	return fp
 }
 
 func BlobName(path, content string) string {
@@ -1156,7 +1148,7 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// concurrently with the semantic path; each writes only its own candidate
 	// field (lex vs semantic).
 	lexDone := make(chan struct{})
-	var bm25MS int // written before close(lexDone), read after <-lexDone
+	var bm25MS int       // written before close(lexDone), read after <-lexDone
 	var bm25Diag bm25Stats
 	go func() {
 		defer close(lexDone)
@@ -1369,9 +1361,6 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 		}
 		stages.BroadMS = int(time.Since(broadStart).Milliseconds())
 	}
-	stages.ExpandIncomplete = expandCh != nil || expansion.failed
-	stages.ExpandUsed = len(expansion.Terms) > 0 || expansion.RerankQuery != ""
-	stages.ExpandCached = expansion.cached
 	// Curation: per-file diversity cap, adjacent-span merging and small-span
 	// padding shape the final context window.
 	tailStart := time.Now()
@@ -1551,9 +1540,7 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 			ch <- queryEmbedResult{}
 			return
 		}
-		if len(vec) > 0 {
-			s.queryEmbedCache.put(cacheKey, vec)
-		}
+		s.queryEmbedCache.put(cacheKey, vec)
 		ch <- queryEmbedResult{cfg: cfg, vec: vec, ok: true, durMS: int(time.Since(t0).Milliseconds())}
 	}()
 	return ch

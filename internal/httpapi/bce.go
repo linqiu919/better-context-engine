@@ -479,8 +479,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		// A fast first pass must not hide a late expansion for the full Redis TTL.
-		if !result.Stages.ExpandIncomplete && !result.Degraded && result.MissingBlobs == 0 && result.FormattedRetrieval != "" {
+		if !result.Degraded && result.MissingBlobs == 0 && result.FormattedRetrieval != "" {
 			s.searchCachePut(sctx, cacheKey, searchCacheEntry{Formatted: result.FormattedRetrieval, Tokens: int64(result.TokenEstimate)})
 		}
 		return result, nil
@@ -507,7 +506,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		"pf_symbols_ms", result.Stages.PrefilterSymbolsMS, "pf_vector_ms", result.Stages.PrefilterVectorMS,
 		"degraded", result.Degraded, "missing", result.MissingBlobs, "merged", merged,
 		"embed_wait_ms", result.Stages.EmbedWaitMS, "embed_ms", result.Stages.EmbedMS, "embed_cached", result.Stages.EmbedCached,
-		"expand_ready", result.Stages.ExpandReady, "expand_used", result.Stages.ExpandUsed, "expand_cached", result.Stages.ExpandCached,
+		"expand_ready", result.Stages.ExpandReady,
 		"rerank_ms", result.Stages.RerankMS, "rerank_budget_ms", result.Stages.RerankBudgetMS, "reranked", result.Stages.Reranked,
 		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS, "broad_subs", result.Stages.BroadSubs, "broad_bm25_ms", result.Stages.BroadBM25MS,
 		"load_ms", result.Stages.LoadMS,
