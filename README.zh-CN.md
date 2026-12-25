@@ -271,7 +271,10 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `RERANKER_TOP_K` | `24` | 送入重排的融合候选数量 |
 | `ENHANCER_URL` | `https://api.siliconflow.cn/v1` | 提示增强 LLM 端点 |
 | `ENHANCER_MODEL` | `Qwen/Qwen3.5-9B` | 提示增强、中文词扩展与宽泛子查询分解模型 |
+| `BCE_EXPANSION_CONCURRENCY` | `0` | 正数启用异步扩词复用并限制每个进程的并发数（可从 2 开始）。满载时新问题跳过扩词。默认 0 保持请求结束时取消，不复用扩词。 |
 | `SUMMARY_MODEL` | `Qwen/Qwen3-8B` | 代码摘要模型（共用增强端点与 Key）；设为 `none` 关闭 |
+
+启用后，扩词可在检索返回后继续执行，单次总时长最多 5 秒。相同请求共享一次调用，每个进程最多缓存 2048 条成功结果，有效期 6 小时。Redis 已缓存的首轮结果仍可直接命中，后续未命中时复用扩词可能改变排序，建议先用代表性查询评测。
 
 **注册、邮件与 OAuth**
 

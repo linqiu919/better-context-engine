@@ -79,68 +79,82 @@ Rules for terms:
 func (s *Service) startTermExpand(ctx context.Context, query string) <-chan queryExpansion {
 	ch := make(chan queryExpansion, 1)
 	go func() {
-		cfg := s.enhanceConfig(ctx)
-		if !cfg.enabled() || skipQueryLLM(ctx) {
+		if ctx.Err() != nil || skipQueryLLM(ctx) {
 			ch <- queryExpansion{}
 			return
 		}
-		url := strings.TrimSuffix(cfg.URL, "/")
-		if !strings.HasSuffix(url, "/v1") {
-			url += "/v1"
+		if s.defaults.ExpansionConcurrency > 0 {
+			ch <- s.sharedExpansion(ctx, query)
+			return
 		}
-		var response struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-				FinishReason string `json:"finish_reason"`
-			} `json:"choices"`
-			// OpenRouter names the upstream that served the call; expansion
-			// latency swings with it, so it goes into the log line below.
-			Provider string `json:"provider"`
+		cfg := s.enhanceConfig(ctx)
+		if !cfg.enabled() {
+			ch <- queryExpansion{}
+			return
 		}
-		started := time.Now()
 		ectx, cancel := context.WithTimeout(ctx, expandTTL)
 		defer cancel()
-		body := map[string]any{
-			"model":      cfg.Model,
-			"messages":   []map[string]string{{"role": "system", "content": expandSystemPrompt}, {"role": "user", "content": query}},
-			"stream":     false,
-			// Enough for the JSON envelope, 12 terms and a few-sentence
-			// restatement; genuinely truncated output is dropped via
-			// finish_reason below rather than trusted.
-			"max_tokens": 256,
-		}
-		if err := cfg.postChat(ectx, url, body, &response); err != nil || len(response.Choices) == 0 {
-			// The search finishing first cancels ctx by design (expansion is
-			// never waited on); only real failures and timeouts are warnings.
-			if ctx.Err() != nil {
-				slog.Debug("term expand: abandoned after search finished", "ms", time.Since(started).Milliseconds())
-			} else {
-				slog.Warn("term expand: request failed", "err", err, "ms", time.Since(started).Milliseconds())
-			}
-			ch <- queryExpansion{}
-			return
-		}
-		expansion := parseQueryExpansion(response.Choices[0].Message.Content)
-		switch response.Choices[0].FinishReason {
-		case "", "stop": // Some compatible providers omit finish_reason.
-		default:
-			// Truncated, filtered or otherwise unfinished output is not a
-			// faithful restatement, even when its JSON happens to be valid.
-			expansion.RerankQuery = ""
-		}
-		// Restatement success rate decides whether the keyword-bag rerank
-		// fallback below ever fires in practice; watch this line after deploy.
-		slog.Info("term expand",
-			"terms", len(expansion.Terms),
-			"restatement_len", len(expansion.RerankQuery),
-			"finish_reason", response.Choices[0].FinishReason,
-			"provider", response.Provider,
-			"ms", time.Since(started).Milliseconds())
-		ch <- expansion
+		result, _ := requestExpansion(ectx, cfg, query)
+		ch <- result
 	}()
 	return ch
+}
+
+// The boolean indicates whether the result is safe to reuse on later searches.
+func requestExpansion(ctx context.Context, cfg EnhanceConfig, query string) (queryExpansion, bool) {
+	url := strings.TrimSuffix(cfg.URL, "/")
+	if !strings.HasSuffix(url, "/v1") {
+		url += "/v1"
+	}
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+		// OpenRouter names the upstream that served the call; expansion
+		// latency swings with it, so it goes into the log line below.
+		Provider string `json:"provider"`
+	}
+	started := time.Now()
+
+	body := map[string]any{
+		"model":    cfg.Model,
+		"messages": []map[string]string{{"role": "system", "content": expandSystemPrompt}, {"role": "user", "content": query}},
+		"stream":   false,
+		// Enough for the JSON envelope, 12 terms and a few-sentence
+		// restatement; genuinely truncated output is dropped via
+		// finish_reason below rather than trusted.
+		"max_tokens": 256,
+	}
+	if err := cfg.postChat(ctx, url, body, &response); err != nil || len(response.Choices) == 0 {
+		if ctx.Err() == context.Canceled {
+			slog.Debug("term expand: canceled", "ms", time.Since(started).Milliseconds())
+		} else {
+			slog.Warn("term expand: request failed", "err", err, "ms", time.Since(started).Milliseconds())
+		}
+		return queryExpansion{}, false
+	}
+	expansion := parseQueryExpansion(response.Choices[0].Message.Content)
+	complete := true
+	switch response.Choices[0].FinishReason {
+	case "", "stop": // Some compatible providers omit finish_reason.
+	default:
+		// Truncated, filtered or otherwise unfinished output is not a
+		// faithful restatement, even when its JSON happens to be valid.
+		expansion.RerankQuery = ""
+		complete = false
+	}
+	// Restatement success rate decides whether the keyword-bag rerank
+	// fallback below ever fires in practice; watch this line after deploy.
+	slog.Info("term expand",
+		"terms", len(expansion.Terms),
+		"restatement_len", len(expansion.RerankQuery),
+		"finish_reason", response.Choices[0].FinishReason,
+		"provider", response.Provider,
+		"ms", time.Since(started).Milliseconds())
+	return expansion, complete && (len(expansion.Terms) > 0 || expansion.RerankQuery != "")
 }
 
 // parseQueryExpansion accepts only structured output; malformed or legacy
