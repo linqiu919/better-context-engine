@@ -347,22 +347,24 @@ func (s *Server) retrievalSettings(ctx context.Context) domain.RetrievalSettings
 		VectorCoarseMode:         indexer.NormalizeVectorCoarseMode(values["vector_coarse_mode"]),
 		VectorCoarseN:            indexer.VectorCoarseNValue(values["vector_coarse_n"]),
 		RerankerEnabled:          getBool("reranker_enabled", true),
-		RerankerModel:           get("reranker_model", s.config.RerankerModel),
-		RerankerTopK:            getInt("reranker_top_k", s.config.RerankerTopK),
-		RerankerSeparate:        getBool("reranker_separate", false),
-		RerankerURL:             strings.TrimSpace(values["reranker_url"]),
-		RerankerAPIKey:          values["reranker_api_key"],
-		EnhancerProvider:        get("enhancer_provider", "openai-compatible"),
-		EnhancerURL:             get("enhancer_url", s.config.EnhancerURL),
-		EnhancerModel:           get("enhancer_model", s.config.EnhancerModel),
-		SummaryModel:            get("summary_model", s.config.SummaryModel),
-		SummaryBudget:           summaryBudgetValue(values["summary_budget"]),
-		EnhancerProviders:       indexer.ParseProviderList(values["enhancer_providers"]),
-		EnhancerReasoningEffort: strings.TrimSpace(values["enhancer_reasoning_effort"]),
-		EnhancerReasoningTokens: indexer.ReasoningTokensValue(values["enhancer_reasoning_tokens"]),
-		EmbeddingAPIKey:         values["embedding_api_key"],
-		EnhancerAPIKey:          values["enhancer_api_key"],
-		UpdatedAt:               time.Now(),
+		RerankerModel:            get("reranker_model", s.config.RerankerModel),
+		RerankerTopK:             getInt("reranker_top_k", s.config.RerankerTopK),
+		RerankerSeparate:         getBool("reranker_separate", false),
+		RerankerURL:              strings.TrimSpace(values["reranker_url"]),
+		RerankerAPIKey:           values["reranker_api_key"],
+		EnhancerProvider:         get("enhancer_provider", "openai-compatible"),
+		EnhancerURL:              get("enhancer_url", s.config.EnhancerURL),
+		EnhancerModel:            get("enhancer_model", s.config.EnhancerModel),
+		SummaryModel:             get("summary_model", s.config.SummaryModel),
+		EnhancerOverrides:        values["enhancer_overrides"],
+		SummaryOverrides:         values["summary_overrides"],
+		SummaryBudget:            summaryBudgetValue(values["summary_budget"]),
+		EnhancerProviders:        indexer.ParseProviderList(values["enhancer_providers"]),
+		EnhancerReasoningEffort:  strings.TrimSpace(values["enhancer_reasoning_effort"]),
+		EnhancerReasoningTokens:  indexer.ReasoningTokensValue(values["enhancer_reasoning_tokens"]),
+		EmbeddingAPIKey:          values["embedding_api_key"],
+		EnhancerAPIKey:           values["enhancer_api_key"],
+		UpdatedAt:                time.Now(),
 	}
 }
 
@@ -439,6 +441,10 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 	case "semantic":
 		checks = s.indexer.TestSemanticModels(r.Context(), req.Settings)
 	case "language":
+		if err := validateOverrides(req.Settings); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
 		checks = s.indexer.TestLanguageModels(r.Context(), req.Settings)
 	default:
 		writeError(w, 400, "target must be semantic or language")
@@ -456,13 +462,25 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": ok, "checks": checks})
 }
 
+func validateOverrides(rs domain.RetrievalSettings) error {
+	if _, err := indexer.ParseChatOverrides(rs.EnhancerOverrides); err != nil {
+		return fmt.Errorf("enhancer_overrides: %w", err)
+	}
+	if _, err := indexer.ParseChatOverrides(rs.SummaryOverrides); err != nil {
+		return fmt.Errorf("summary_overrides: %w", err)
+	}
+	return nil
+}
+
 func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 	current := s.retrievalSettings(r.Context())
 	// summary_budget needs present/absent detection: 0 is a meaningful value
 	// (LLM tier off), so the shadowing pointer distinguishes it from omitted.
 	var req struct {
 		domain.RetrievalSettings
-		SummaryBudget *int `json:"summary_budget"`
+		EnhancerOverrides *string `json:"enhancer_overrides"`
+		SummaryOverrides  *string `json:"summary_overrides"`
+		SummaryBudget     *int    `json:"summary_budget"`
 		// Optional width: 0 clears it back to the model default.
 		EmbeddingDimensions      *int    `json:"embedding_dimensions"`
 		EmbeddingInputType       *bool   `json:"embedding_input_type"`
@@ -474,8 +492,8 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		EmbeddingAPIKey *string `json:"embedding_api_key"`
 		RerankerAPIKey  *string `json:"reranker_api_key"`
 		// nil = omitted (keep); "" clears the separate reranker endpoint.
-		RerankerURL *string `json:"reranker_url"`
-		EnhancerAPIKey  *string `json:"enhancer_api_key"`
+		RerankerURL    *string `json:"reranker_url"`
+		EnhancerAPIKey *string `json:"enhancer_api_key"`
 		// nil = omitted (keep), [] = clear the OpenRouter provider list.
 		EnhancerProviders *[]string `json:"enhancer_providers"`
 		// "" (auto) and 0 are valid values, so both need present/absent too.
@@ -535,6 +553,18 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	if req.SummaryModel != "" {
 		current.SummaryModel = req.SummaryModel
 	}
+	if req.EnhancerOverrides != nil {
+		current.EnhancerOverrides = *req.EnhancerOverrides
+	}
+	if req.SummaryOverrides != nil {
+		current.SummaryOverrides = *req.SummaryOverrides
+	}
+	if err := validateOverrides(current); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	current.EnhancerOverrides = strings.TrimSpace(current.EnhancerOverrides)
+	current.SummaryOverrides = strings.TrimSpace(current.SummaryOverrides)
 	if req.SummaryBudget != nil {
 		current.SummaryBudget = *req.SummaryBudget
 	}
@@ -604,6 +634,8 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		"enhancer_url":               current.EnhancerURL,
 		"enhancer_model":             current.EnhancerModel,
 		"summary_model":              current.SummaryModel,
+		"enhancer_overrides":         current.EnhancerOverrides,
+		"summary_overrides":          current.SummaryOverrides,
 		"summary_budget":             strconv.Itoa(current.SummaryBudget),
 		"embedding_api_key":          current.EmbeddingAPIKey,
 		"enhancer_api_key":           current.EnhancerAPIKey,

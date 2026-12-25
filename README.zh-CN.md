@@ -296,6 +296,14 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 
 </details>
 
+### 对话模型覆盖参数
+
+在 **系统设置 → 提示增强与摘要 → 高级参数覆盖** 中，为两个用途分别填写 JSON 对象，每组最多 4096 字节。提示增强覆盖参数仅用于 `/prompt-enhancer`，不影响检索扩词和查询分解。即使两个模型同名，摘要仍使用独立配置。保存前可点击 **测试连接** 验证。
+
+根据渠道要求，可填写 `{"reasoning_effort":"none"}` 或 `{"enable_thinking":false}` 关闭思考。JSON 中的思考参数优先于上方的 OpenRouter 思考选项。
+
+覆盖 Token 上限可能导致输出被截断。提示增强默认允许输出 700 个 Token，摘要按每批代码块数量乘以 80 计算上限。单独添加 `max_completion_tokens` 会保留默认的 `max_tokens`，如需删除后者，请将其设为 `null`。覆盖按顶层字段生效，嵌套对象整体替换。字段值设为 `null` 可移除该字段，清空输入框可恢复默认值。`model`、`messages` 和 `stream` 由 BCE 管理。请勿在此填写密钥。
+
 ### 开发与构建
 
 ```bash
