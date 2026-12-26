@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
-import { CheckInCircle, X, XCircle } from '@geist-ui/icons'
+import { Button, Loading, Select } from '@geist-ui/core'
+import { CheckInCircle, ChevronDown, X, XCircle } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { ModelTestResult, RetrievalSettings, SystemSettings } from '../types'
 import { useI18n } from '../i18n'
@@ -45,6 +45,8 @@ export function InfrastructurePage(){
   // keys back, so untouched key fields are omitted from PATCH to preserve the
   // stored credentials while an explicit edit or clear sends the new value.
   const [overridesOpen,setOverridesOpen]=useState<boolean>()
+  const popupHostRef=useRef<HTMLDivElement>(null)
+  const getPopupContainer=()=>popupHostRef.current||document.body
   const [embedKeyDirty,setEmbedKeyDirty]=useState(false)
   const [enhancerKeyDirty,setEnhancerKeyDirty]=useState(false)
   const [rerankKeyDirty,setRerankKeyDirty]=useState(false)
@@ -87,6 +89,7 @@ export function InfrastructurePage(){
   return <>
     <PageHeader title={t('System settings')} description={t('Model endpoints for retrieval plus system-level switches.')}/>
     <SystemSwitches/>
+    <div className="settings-popup-host" ref={popupHostRef}>
     <Panel title={t('Retrieval configuration')}>
       <p className="settings-intro">{t('Only administrators can change these values. Changes are persisted and audited.')}</p>
       {/* Two symmetric provider blocks, same field order: provider → URL →
@@ -106,7 +109,13 @@ export function InfrastructurePage(){
           <div className="mc-cluster">
             <span className="mc-cluster-label">{t('Connection')}</span>
             <div className="mc-row mc-row-provider">
-              <Setting label={t('Provider')}><select value={settings.embedding_provider} onChange={e=>update('embedding_provider',e.target.value)}><option value="openai-compatible">OpenAI-compatible</option><option value="ollama">Ollama</option></select></Setting>
+              <div className="setting-field">
+                <span>{t('Provider')}</span>
+                <Select width="100%" value={settings.embedding_provider} getPopupContainer={getPopupContainer} onChange={v=>update('embedding_provider',String(v))} aria-label={t('Provider')}>
+                  <Select.Option value="openai-compatible">OpenAI-compatible</Select.Option>
+                  <Select.Option value="ollama">Ollama</Select.Option>
+                </Select>
+              </div>
               <Setting label={t('Service URL')}><input value={settings.embedding_url} onChange={e=>update('embedding_url',e.target.value)} placeholder="https://api.voyageai.com/v1"/></Setting>
             </div>
             <ApiKeysField masked={settings.embedding_api_key_masked||''} value={settings.embedding_api_key} dirty={embedKeyDirty} onChange={(v,dirty)=>{setEmbedKeyDirty(dirty);update('embedding_api_key',v)}}/>
@@ -126,12 +135,13 @@ export function InfrastructurePage(){
                 <label className="toggle"><input type="checkbox" checked={settings.embedding_input_type} onChange={e=>update('embedding_input_type',e.target.checked)}/><span/></label>
               </div>
               {settings.embedding_dimensions>0&&<div className="mc-subfeature">
-                <Setting label={t('Dimensions field')}>
-                  <select value={settings.embedding_dimensions_field||'dimensions'} onChange={e=>update('embedding_dimensions_field',e.target.value)}>
-                    <option value="dimensions">dimensions ({t('Standard OpenAI')})</option>
-                    <option value="output_dimension">output_dimension ({t('Voyage AI')})</option>
-                  </select>
-                </Setting>
+                <div className="setting-field">
+                  <span>{t('Dimensions field')}</span>
+                  <Select width="100%" value={settings.embedding_dimensions_field||'dimensions'} getPopupContainer={getPopupContainer} onChange={v=>update('embedding_dimensions_field',String(v))} aria-label={t('Dimensions field')}>
+                    <Select.Option value="dimensions">dimensions ({t('Standard OpenAI')})</Select.Option>
+                    <Select.Option value="output_dimension">output_dimension ({t('Voyage AI')})</Select.Option>
+                  </Select>
+                </div>
               </div>}
             </div>}
             <div className="mc-feature">
@@ -176,7 +186,13 @@ export function InfrastructurePage(){
           <div className="mc-cluster">
             <span className="mc-cluster-label">{t('Connection')}</span>
             <div className="mc-row mc-row-provider">
-              <Setting label={t('Provider')}><select value={settings.enhancer_provider} onChange={e=>update('enhancer_provider',e.target.value)}><option value="openai-compatible">OpenAI-compatible</option><option value="ollama">Ollama</option></select></Setting>
+              <div className="setting-field">
+                <span>{t('Provider')}</span>
+                <Select width="100%" value={settings.enhancer_provider} getPopupContainer={getPopupContainer} onChange={v=>update('enhancer_provider',String(v))} aria-label={t('Provider')}>
+                  <Select.Option value="openai-compatible">OpenAI-compatible</Select.Option>
+                  <Select.Option value="ollama">Ollama</Select.Option>
+                </Select>
+              </div>
               <Setting label={t('Service URL')}><input value={settings.enhancer_url} onChange={e=>update('enhancer_url',e.target.value)} placeholder="https://api.siliconflow.cn/v1"/></Setting>
             </div>
             <ApiKeysField masked={settings.enhancer_api_key_masked||''} value={settings.enhancer_api_key} dirty={enhancerKeyDirty} onChange={(v,dirty)=>{setEnhancerKeyDirty(dirty);update('enhancer_api_key',v)}}/>
@@ -189,7 +205,16 @@ export function InfrastructurePage(){
             <Setting label={t('Enhancer model')}><input value={settings.enhancer_model} onChange={e=>update('enhancer_model',e.target.value)} placeholder="Qwen/Qwen3.5-9B"/></Setting>
             {/* The built-in reasoning selector is specific to OpenRouter. */}
             {settings.enhancer_url.includes('openrouter')&&<div className="mc-row mc-row-model">
-              <Setting label={t('Enhancer reasoning effort')}><select value={settings.enhancer_reasoning_effort??''} onChange={e=>update('enhancer_reasoning_effort',e.target.value)}><option value="">{t('Auto (off when allowed)')}</option><option value="minimal">minimal</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select></Setting>
+              <div className="setting-field">
+                <span>{t('Enhancer reasoning effort')}</span>
+                <Select width="100%" value={settings.enhancer_reasoning_effort||'auto'} getPopupContainer={getPopupContainer} onChange={v=>update('enhancer_reasoning_effort',v==='auto'?'':String(v))} aria-label={t('Enhancer reasoning effort')}>
+                  <Select.Option value="auto">{t('Auto (off when allowed)')}</Select.Option>
+                  <Select.Option value="minimal">minimal</Select.Option>
+                  <Select.Option value="low">low</Select.Option>
+                  <Select.Option value="medium">medium</Select.Option>
+                  <Select.Option value="high">high</Select.Option>
+                </Select>
+              </div>
               <Setting label={t('Reasoning tokens')}><input type="number" min="0" max="8192" value={settings.enhancer_reasoning_tokens??1536} onChange={e=>update('enhancer_reasoning_tokens',Number(e.target.value)||0)}/></Setting>
             </div>}
             <div className="mc-row mc-row-model">
@@ -198,16 +223,21 @@ export function InfrastructurePage(){
             </div>
             <details className="mc-overrides" open={overridesOpen??!!(settings.enhancer_overrides||settings.summary_overrides)}
               onToggle={e=>setOverridesOpen(e.currentTarget.open)}>
-              <summary>{t('Advanced parameter overrides')}</summary>
-              <div className="mc-cluster">
-                <small>{t('Enhancer overrides only affect prompt enhancement. Query expansion and decomposition keep their own settings.')}</small>
-                {settings.enhancer_url.includes('openrouter')&&<small>{t('JSON thinking parameters take priority over the OpenRouter options above.')}</small>}
+              <summary>
+                <ChevronDown size={14} className="mc-overrides-chevron" aria-hidden="true"/>
+                <span>{t('Advanced parameter overrides')}</span>
+              </summary>
+              <div className="mc-overrides-body">
+                <p className="mc-overrides-note">{t('Enhancer overrides only affect prompt enhancement. Query expansion and decomposition keep their own settings.')}</p>
+                {settings.enhancer_url.includes('openrouter')&&<p className="mc-overrides-note">{t('JSON thinking parameters take priority over the OpenRouter options above.')}</p>}
                 <ParameterOverrides label={t('Enhancer parameter overrides')} value={settings.enhancer_overrides}
                   example='{"reasoning_effort":"none"}' onChange={v=>update('enhancer_overrides',v)}/>
                 <ParameterOverrides label={t('Summary parameter overrides')} value={settings.summary_overrides}
                   example='{"enable_thinking":false}' onChange={v=>update('summary_overrides',v)}/>
-                <small>{t('Overriding token limits changes the default output length and can truncate prompts or summaries.')}</small>
-                <small>{t('Each JSON object can use up to 4096 bytes. Use null to remove a field or leave blank to reset. Keep API keys out of these fields.')}</small>
+                <div className="mc-overrides-notes">
+                  <p className="mc-overrides-note">{t('Overriding token limits changes the default output length and can truncate prompts or summaries.')}</p>
+                  <p className="mc-overrides-note">{t('Each JSON object can use up to 4096 bytes. Use null to remove a field or leave blank to reset. Keep API keys out of these fields.')}</p>
+                </div>
               </div>
             </details>
           </div>
@@ -221,13 +251,14 @@ export function InfrastructurePage(){
             <small>{t('Shortlist nearest chunks with 1-bit vector sketches before exact cosine scoring to speed up large repositories.')}</small>
           </div>
           <div className="coarse-controls">
-            <Setting label={t('Mode')}>
-              <select value={settings.vector_coarse_mode||'on'} onChange={e=>update('vector_coarse_mode',e.target.value)}>
-                <option value="on">{t('Enabled (default)')}</option>
-                <option value="shadow">{t('Shadow (log only)')}</option>
-                <option value="off">{t('Disabled')}</option>
-              </select>
-            </Setting>
+            <div className="setting-field">
+              <span>{t('Mode')}</span>
+              <Select width="100%" value={settings.vector_coarse_mode||'on'} getPopupContainer={getPopupContainer} onChange={v=>update('vector_coarse_mode',String(v))} aria-label={t('Mode')}>
+                <Select.Option value="on">{t('Enabled (default)')}</Select.Option>
+                <Select.Option value="shadow">{t('Shadow (log only)')}</Select.Option>
+                <Select.Option value="off">{t('Disabled')}</Select.Option>
+              </Select>
+            </div>
             {(settings.vector_coarse_mode||'on')!=='off'&&<Setting label={t('Coarse candidates (N)')}>
               <input type="number" min="200" max="20000" value={settings.vector_coarse_n||''} placeholder="1000" onChange={e=>update('vector_coarse_n',Number(e.target.value)||0)}/>
             </Setting>}
@@ -259,6 +290,7 @@ export function InfrastructurePage(){
       {error&&<p className="form-error">{error}</p>}
       <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto type="secondary" loading={busy} disabled={!rrfValidation.ok} onClick={save}>{t('Save configuration')}</Button></div>
     </Panel>
+    </div>
   </>
 }
 // SystemSwitches holds the system-level switches, each persisted to

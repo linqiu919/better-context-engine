@@ -1739,6 +1739,11 @@ code::after {
    color language as the fusion diagram and usage charts. */
 /* Cards stretch to the row height (no align-items:start), so the pair always
    reads as one aligned band regardless of which side has more fields. */
+.settings-popup-host {
+  position: relative;
+  z-index: 1;
+  margin-top: 18px;
+}
 .model-cards {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1774,8 +1779,51 @@ code::after {
 }
 .model-card-head h3 { margin: 0; font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
 .model-card-head p { margin: 2px 0 0; font-size: 11px; color: var(--muted); line-height: 1.55; }
-.mc-overrides > summary { cursor: pointer; font-weight: 600; }
-.mc-overrides[open] > summary { margin-bottom: 12px; }
+.mc-overrides {
+  box-sizing: border-box;
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+.mc-overrides > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+}
+.mc-overrides > summary::-webkit-details-marker { display: none; }
+.mc-overrides-chevron {
+  flex: none;
+  color: var(--muted);
+  transform: rotate(-90deg);
+  transition: transform .2s var(--ease-out), color .15s;
+}
+.mc-overrides > summary:hover .mc-overrides-chevron { color: var(--text); }
+.mc-overrides[open] > summary .mc-overrides-chevron { transform: rotate(0deg); }
+.mc-overrides-body {
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.mc-overrides-notes { display: flex; flex-direction: column; gap: 4px; }
+.mc-overrides-note {
+  margin: 0;
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
 .mc-cluster { display: flex; flex-direction: column; gap: 12px; }
 .mc-cluster-label {
   display: flex;
@@ -1791,7 +1839,7 @@ code::after {
 /* If a label ever wraps in a narrow column, keep the inputs on one baseline
    by pushing each field's control to the row's bottom edge. */
 .mc-row .setting-field { justify-content: end; }
-.mc-row-provider { grid-template-columns: minmax(0, 158px) minmax(0, 1fr); }
+.mc-row-provider { grid-template-columns: minmax(0, 168px) minmax(0, 1fr); }
 .mc-row-model { grid-template-columns: minmax(0, 1fr) minmax(0, 112px); }
 /* Nested feature block: the toggle is the block's master switch, its fields
    only exist while the feature is on. */
@@ -1804,6 +1852,7 @@ code::after {
   gap: 12px;
 }
 .mc-feature-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.mc-feature-head > div:first-child { min-width: 0; flex: 1; }
 .mc-feature-head strong { display: block; font-size: 12px; }
 .mc-feature-head small { display: block; margin-top: 2px; font-size: 10.5px; color: var(--muted); line-height: 1.5; }
 /* Second-level switch inside a feature block (separate reranker provider):
@@ -1834,7 +1883,7 @@ code::after {
   flex-wrap: wrap;
 }
 .coarse-controls .setting-field {
-  min-width: 170px;
+  min-width: 192px;
 }
 .coarse-controls input[type="number"] {
   width: 132px;
@@ -1883,6 +1932,7 @@ code::after {
   line-height: 1.5;
 }
 .setting-field {
+  box-sizing: border-box;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -1894,8 +1944,9 @@ code::after {
   text-transform: uppercase;
   letter-spacing: .08em;
 }
-.setting-field input:not([type=checkbox]),
-.setting-field select {
+.setting-field > input:not([type=checkbox]),
+.setting-field > select {
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
   height: 36px;
@@ -1907,8 +1958,8 @@ code::after {
   font: 11px var(--font-mono);
   outline: 0;
 }
-.setting-field input:focus,
-.setting-field select:focus {
+.setting-field > input:focus,
+.setting-field > select:focus {
   border-color: var(--blue);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
 }
@@ -1921,10 +1972,53 @@ code::after {
   border-color: var(--bad);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 16%, transparent);
 }
-.setting-field input:disabled { opacity: .62; cursor: not-allowed; }
+.setting-field > input:disabled { opacity: .62; cursor: not-allowed; }
+.setting-field .select {
+  box-sizing: border-box;
+  width: 100% !important;
+  min-width: 0 !important;
+  height: 36px !important;
+  border-radius: 5px !important;
+  border-color: var(--line) !important;
+  background-color: var(--surface) !important;
+}
+.setting-field .select:hover { border-color: var(--line-strong) !important; }
+.setting-field .select.active {
+  border-color: var(--blue) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent) !important;
+}
+.setting-field .select .value { color: var(--text) !important; }
+.setting-field .select .icon { color: var(--muted) !important; }
+.select-dropdown {
+  border: 1px solid var(--line) !important;
+  border-radius: var(--radius-sm) !important;
+  background-color: var(--surface) !important;
+  box-shadow: var(--shadow-md) !important;
+}
+:root[data-theme="dark"] .select {
+  border-color: var(--line) !important;
+  background-color: var(--surface) !important;
+}
+:root[data-theme="dark"] .select:hover { border-color: var(--line-strong) !important; }
+:root[data-theme="dark"] .select .value { color: var(--text) !important; }
+:root[data-theme="dark"] .select .placeholder,
+:root[data-theme="dark"] .select .icon { color: var(--muted) !important; }
+:root[data-theme="dark"] .select-dropdown .option {
+  background-color: transparent !important;
+  color: var(--muted) !important;
+}
+:root[data-theme="dark"] .select-dropdown .option:hover {
+  background-color: var(--surface-2) !important;
+  color: var(--text) !important;
+}
+.setting-field textarea.api-keys-input[aria-invalid="true"] { border-color: var(--bad); }
+.setting-field .form-error { margin: 0; }
 /* Multi-line credential field (one API key per line, load-balanced). */
 .setting-field textarea.api-keys-input {
+  box-sizing: border-box;
+  display: block;
   width: 100%;
+  max-width: 100%;
   min-width: 0;
   min-height: 36px;
   border: 1px solid var(--line);
@@ -1985,6 +2079,9 @@ code::after {
   border: 0;
   padding: 0 2px;
   background: transparent;
+  color: var(--text);
+  font: 11px var(--font-mono);
+  outline: 0;
   box-shadow: none !important;
 }
 .tag-chip {
@@ -2033,12 +2130,17 @@ code::after {
 .mc-test-results p { margin: 2px 0 0; color: var(--muted); font-family: var(--font-mono); font-size: 10.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .mc-test-results li.bad p { color: var(--bad); }
 .toggle {
+  flex: none;
   width: 38px;
   height: 22px;
   position: relative;
   display: inline-block;
 }
 .toggle input { opacity: 0; position: absolute; }
+.toggle input:focus-visible + span {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
 .toggle span {
   position: absolute;
   inset: 0;
