@@ -569,7 +569,12 @@ func topKeysByScore[V int | float64](scores map[string]V, k int) []string {
 	for key := range scores {
 		keys = append(keys, key)
 	}
-	sort.Slice(keys, func(i, j int) bool { return scores[keys[i]] > scores[keys[j]] })
+	sort.Slice(keys, func(i, j int) bool {
+		if scores[keys[i]] != scores[keys[j]] {
+			return scores[keys[i]] > scores[keys[j]]
+		}
+		return keys[i] < keys[j]
+	})
 	if len(keys) > k {
 		keys = keys[:k]
 	}
