@@ -1224,9 +1224,19 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 
 	fused := map[int]float64{}
 	weights := RRFWeightsValue(s.cachedSettings(ctx)["rrf_weights"])
-	addRank(fused, lexRank, weights.Lexical)
-	addRank(fused, structRank, weights.Structural)
-	addRank(fused, semRank, weights.Semantic)
+	fuseRanks := func() {
+		addRank(fused, lexRank, weights.Lexical)
+		addRank(fused, structRank, weights.Structural)
+		addRank(fused, semRank, weights.Semantic)
+	}
+	fuseRanks()
+	// Zero weights must not turn an outage into "no relevant code": when the
+	// enabled paths return nothing (semantic-only while the embedding backend
+	// is down), this query falls back to the default weights.
+	if len(fused) == 0 && weights != defaultRRFWeights() {
+		weights = defaultRRFWeights()
+		fuseRanks()
+	}
 	// Expanded terms fold in before the first rerank when they are already in
 	// hand — a zero-blocking drain, not a bounded wait. Production showed the
 	// expansion LLM taking 1.9–5.5s (median ~3.4s) while the old 1.5s wait
