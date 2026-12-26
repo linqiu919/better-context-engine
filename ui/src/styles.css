@@ -2003,13 +2003,12 @@ code::after {
 :root[data-theme="dark"] .select .value { color: var(--text) !important; }
 :root[data-theme="dark"] .select .placeholder,
 :root[data-theme="dark"] .select .icon { color: var(--muted) !important; }
+/* Geist always renders its light palette and gives options no state class, so
+   a flat dark color would hide which one is selected or disabled. Inverting the
+   text-only rows keeps those states; screen drops their black base. */
 :root[data-theme="dark"] .select-dropdown .option {
-  background-color: transparent !important;
-  color: var(--muted) !important;
-}
-:root[data-theme="dark"] .select-dropdown .option:hover {
-  background-color: var(--surface-2) !important;
-  color: var(--text) !important;
+  filter: invert(1);
+  mix-blend-mode: screen;
 }
 .setting-field textarea.api-keys-input[aria-invalid="true"] { border-color: var(--bad); }
 .setting-field .form-error { margin: 0; }
