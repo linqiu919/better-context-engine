@@ -245,8 +245,10 @@ func (s *Service) prefilterBlobNames(ctx context.Context, query string, names []
 	}
 	pathScored := make([]fileScore, 0, 256)
 	manifestTier := []string{}
-	for n, p := range paths {
-		if toolPathExcluded(p) {
+	// Walk names, not the map: the manifest cap keeps the first files it meets.
+	for _, n := range names {
+		p, ok := paths[n]
+		if !ok || toolPathExcluded(p) {
 			continue
 		}
 		lp := strings.ToLower(logicalPath(p))
@@ -402,9 +404,16 @@ type fileScore struct {
 	hits int
 }
 
-// topNames returns the names of the k highest-scoring files, best first.
+// topNames returns the names of the k highest-scoring files, best first. Hit
+// counts tie heavily, so the name settles ties: the cut must select the same
+// files on every run, and content-addressed names favor no directory.
 func topNames(scored []fileScore, k int) []string {
-	sort.Slice(scored, func(i, j int) bool { return scored[i].hits > scored[j].hits })
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].hits != scored[j].hits {
+			return scored[i].hits > scored[j].hits
+		}
+		return scored[i].name < scored[j].name
+	})
 	if len(scored) > k {
 		scored = scored[:k]
 	}

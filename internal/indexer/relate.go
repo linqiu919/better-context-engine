@@ -440,11 +440,18 @@ func expandRelations(candidates []*candidate, order []int, fused map[int]float64
 			callers = append(callers, caller{idx: idx, refs: refs})
 		}
 	}
+	// Callers come out of a map and mostly tie (unranked chunks have no fused
+	// score), so the candidate index settles ties: without it the same query
+	// pulled different callers on every run.
 	sort.Slice(callers, func(i, j int) bool {
-		if callers[i].refs == callers[j].refs {
-			return fused[callers[i].idx] > fused[callers[j].idx]
+		a, b := callers[i], callers[j]
+		if a.refs != b.refs {
+			return a.refs > b.refs
 		}
-		return callers[i].refs > callers[j].refs
+		if fused[a.idx] != fused[b.idx] {
+			return fused[a.idx] > fused[b.idx]
+		}
+		return a.idx < b.idx
 	})
 	usedPaths := map[string]bool{}
 	added := 0
