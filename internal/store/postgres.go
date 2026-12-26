@@ -1293,7 +1293,7 @@ func (p *Postgres) TopVectorBlobs(ctx context.Context, names []string, modelID s
 			SELECT v_c.blob_name, MIN(v.sketch <~> (SELECT s FROM q)) AS d
 			  FROM chunks v_c JOIN chunk_vectors v ON v.chunk_id=v_c.id AND v.model_id=$2 AND v.dims=$3
 			 WHERE v.sketch IS NOT NULL AND v_c.content_hash = '' AND v_c.seq < 4 AND v_c.blob_name = ANY($4) GROUP BY v_c.blob_name
-		) t GROUP BY blob_name ORDER BY MIN(d) ASC LIMIT $5`,
+		) t GROUP BY blob_name ORDER BY MIN(d) ASC, blob_name LIMIT $5`,
 		[]any{formatVector(query), modelID, len(query), names, k}, func(rows *sql.Rows) error {
 			var name string
 			if err := rows.Scan(&name); err != nil {
