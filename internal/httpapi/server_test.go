@@ -109,3 +109,36 @@ func TestOverrideSettingsPatch(t *testing.T) {
 		t.Fatal("clear changed the wrong settings")
 	}
 }
+
+func TestRRFWeightsPatch(t *testing.T) {
+	ctx := t.Context()
+	st := store.NewMemory()
+	s := &Server{store: st, indexer: indexer.New(st, nil, indexer.ModelDefaults{}), config: config.Config{RerankerTopK: 24}}
+	patch := func(weights string, want int) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.updateRetrievalSettings(w, httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(weights)))
+		if w.Code != want {
+			t.Fatalf("status %d: %s", w.Code, w.Body.String())
+		}
+	}
+	defaults := domain.RRFWeights{Lexical: 1, Structural: 1, Semantic: 1}
+	before := s.indexer.RetrievalConfigFingerprint(ctx)
+	if got := s.retrievalSettings(ctx).RRFWeights; got != defaults {
+		t.Fatalf("default weights: %+v", got)
+	}
+	patch(`{"rrf_weights":{"lexical":0,"structural":0.5,"semantic":2}}`, 200)
+	if s.indexer.RetrievalConfigFingerprint(ctx) == before {
+		t.Fatal("weight change reused the cached search key")
+	}
+	patch(`{"rrf_weights":{"semantic":-1}}`, 400)
+	patch(`{"rrf_weights":{"structural":0,"semantic":0}}`, 400)
+	patch(`{"summary_budget":2}`, 200)
+	if got := s.retrievalSettings(ctx).RRFWeights; got != (domain.RRFWeights{Structural: 0.5, Semantic: 2}) {
+		t.Fatalf("saved weights changed: %+v", got)
+	}
+	patch(`{"rrf_weights":{"lexical":1,"structural":1,"semantic":1}}`, 200)
+	if s.indexer.RetrievalConfigFingerprint(ctx) != before {
+		t.Fatalf("reset fingerprint = %q, want %q", s.indexer.RetrievalConfigFingerprint(ctx), before)
+	}
+}

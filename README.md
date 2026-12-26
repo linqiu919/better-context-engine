@@ -86,7 +86,7 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 </p>
 
 1. **Delta ingest** – clients probe `/blobs/missing` or sync via `/checkpoint-blobs`, uploading only unseen files; AST chunks are written immediately so the workspace is searchable right away while vectors backfill in the background.
-2. **Three-way parallel recall** – BM25 lexical search (bounded in-memory TF cache, `camelCase`/`snake_case` splitting) + path/AST symbol structural scoring + `pgvector` semantic scoring (with 1-bit binary-quantized coarse screening enabled by default), fused via RRF.
+2. **Three-way parallel recall** – BM25 lexical search (bounded in-memory TF cache, `camelCase`/`snake_case` splitting) + path/AST symbol structural scoring + `pgvector` semantic scoring (with 1-bit binary-quantized coarse screening enabled by default), fused via RRF. In **System settings**, adjust the BM25, structure and semantic weights (default `1:1:1`) or reset them together. For example, `1:1:2` doubles the semantic contribution. Non-negative decimals are allowed. Zero excludes a channel from fusion, at least one weight must be positive, and a query whose enabled channels return nothing falls back to `1:1:1`. Saving applies to subsequent searches without reindexing.
 3. **Rerank, curate & broad fallback** – cross-encoder reranking followed by per-file caps, adjacent-fragment merging, and small-fragment expansion; weak first-pass matches automatically switch to broad mode (LLM sub-query decomposition, manifest priors, skeleton excerpts).
 
 > [!IMPORTANT]

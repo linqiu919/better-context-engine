@@ -9,6 +9,7 @@ import { Panel } from '../components/Panel'
 import { Setting } from '../components/Setting'
 import { LoadError } from '../components/LoadError'
 import { useResource } from '../hooks/useResource'
+import { DEFAULT_RRF_DRAFT, isDefaultRRFWeights, rrfWeightsToDraft, validateRRFWeights, type RRFWeightDraft, type RRFWeightKey } from '../lib/rrfWeights'
 
 function validOverrides(raw:string){
   if(raw&&new TextEncoder().encode(raw).length>4096)return false
@@ -49,17 +50,24 @@ export function InfrastructurePage(){
   const [embedKeyDirty,setEmbedKeyDirty]=useState(false)
   const [enhancerKeyDirty,setEnhancerKeyDirty]=useState(false)
   const [rerankKeyDirty,setRerankKeyDirty]=useState(false)
+  const [rrfDraft,setRrfDraft]=useState<RRFWeightDraft|null>(null)
+  const activeRrfDraft=rrfDraft??rrfWeightsToDraft(settings?.rrf_weights)
+  const rrfValidation=validateRRFWeights(activeRrfDraft)
+  const isDefaultRRF=isDefaultRRFWeights(activeRrfDraft)
   // An edit makes the last save outcome stale: drop the "saved" / error line.
   const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);setSaved(false);setError('')}
+  const updateRRF=(key:RRFWeightKey,value:string)=>{setRrfDraft(current=>({...(current??rrfWeightsToDraft(settings?.rrf_weights)),[key]:value}));setSaved(false);setError('')}
+  const resetRRFWeights=()=>{setRrfDraft({...DEFAULT_RRF_DRAFT});setSaved(false);setError('')}
   const save=async()=>{
     if(!settings)return
     if(invalidOverrides(settings)){setError(t('Enter a JSON object of up to 4096 bytes or leave blank.'));return}
     if(settings.reranker_enabled&&settings.reranker_separate&&!settings.reranker_url.trim()){setSaved(false);setError(t('A separate reranker needs its own service URL.'));return}
     const coarseMode=settings.vector_coarse_mode||'on'
     if(coarseMode!=='off'&&(settings.vector_coarse_n<200||settings.vector_coarse_n>20000)){setSaved(false);setError(t('Coarse candidates (N) must be between 200 and 20000.'));return}
+    if(!rrfValidation.ok)return
     setBusy(true);setSaved(false);setError('')
     try{
-      const payload:Record<string,unknown>={...settings}
+      const payload:Record<string,unknown>={...settings,rrf_weights:rrfValidation.weights}
       if(coarseMode==='off'&&(settings.vector_coarse_n<200||settings.vector_coarse_n>20000))delete payload.vector_coarse_n
       delete payload.embedding_api_key
       delete payload.enhancer_api_key
@@ -71,6 +79,7 @@ export function InfrastructurePage(){
       if(embedKeyDirty)payload.embedding_api_key=settings.embedding_api_key
       if(enhancerKeyDirty)payload.enhancer_api_key=settings.enhancer_api_key
       setSettings(await api<RetrievalSettings>('/api/v1/admin/settings/retrieval',{method:'PATCH',...jsonBody(payload)}))
+      setRrfDraft(null)
       setEmbedKeyDirty(false);setEnhancerKeyDirty(false);setRerankKeyDirty(false)
       setSaved(true)
     }catch(e){setError((e as Error).message)}
@@ -256,8 +265,30 @@ export function InfrastructurePage(){
           </div>
         </div>
       </div>
+      <div className="mc-feature rrf-panel">
+        <div className="mc-feature-head rrf-head">
+          <div>
+            <strong>{t('RRF fusion weights')}</strong>
+            <small>{t('Relative weights for combining the three recall paths during Reciprocal Rank Fusion (default 1:1:1). Changes apply to future searches without reindexing.')}</small>
+          </div>
+          <Button auto scale={0.7} ghost disabled={busy||isDefaultRRF} onClick={resetRRFWeights}>{t('Reset to 1:1:1')}</Button>
+        </div>
+        <div className="rrf-grid">
+          {([
+            ['lexical','path-lex','BM25 lexical'],
+            ['structural','path-str','Code structure'],
+            ['semantic','path-sem','Vector semantic'],
+          ] as const).map(([key,color,label])=><label key={key} className="setting-field">
+            <span className="rrf-label"><i className={`score-dot ${color}`} aria-hidden="true"/>{t(label)}</span>
+            <input type="text" inputMode="decimal" spellCheck={false} autoComplete="off" disabled={busy}
+              aria-invalid={rrfValidation.invalidKeys[key]} placeholder="1"
+              value={activeRrfDraft[key]} onChange={e=>updateRRF(key,e.target.value)}/>
+          </label>)}
+        </div>
+        {rrfValidation.error&&<small role="alert" className="form-error rrf-error">{t(rrfValidation.error)}</small>}
+      </div>
       {error&&<p className="form-error">{error}</p>}
-      <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto type="secondary" loading={busy} onClick={save}>{t('Save configuration')}</Button></div>
+      <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto type="secondary" loading={busy} disabled={!rrfValidation.ok} onClick={save}>{t('Save configuration')}</Button></div>
     </Panel>
     </div>
   </>

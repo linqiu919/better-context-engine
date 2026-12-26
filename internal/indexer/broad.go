@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/linqiu919/better-context-engine/internal/domain"
 )
 
 // Broad-query mode. Exploratory questions ("what is the overall frontend
@@ -261,7 +263,7 @@ func rankByValues(candidates []*candidate, values []float64) []int {
 // and folds the rankings into the shared RRF map. Files matched by several
 // sub-queries accumulate reciprocal-rank mass and rise. All sub-queries share
 // one batched BM25 pass over the candidate corpus.
-func (s *Service) fuseSubQueries(ctx context.Context, candidates []*candidate, subs []string, fused map[int]float64) int {
+func (s *Service) fuseSubQueries(ctx context.Context, candidates []*candidate, subs []string, fused map[int]float64, weights domain.RRFWeights) int {
 	if len(subs) == 0 {
 		return 0
 	}
@@ -280,11 +282,8 @@ func (s *Service) fuseSubQueries(ctx context.Context, candidates []*candidate, s
 			p, sym := structuralValues(c, terms)
 			structural[i] = p + sym
 		}
-		for _, rank := range [][]int{rankByValues(candidates, lex), rankByValues(candidates, structural)} {
-			for r, idx := range rank {
-				fused[idx] += 1.0 / float64(rrfK+r+1)
-			}
-		}
+		addRank(fused, rankByValues(candidates, lex), weights.Lexical)
+		addRank(fused, rankByValues(candidates, structural), weights.Structural)
 	}
 	return bm25MS
 }
