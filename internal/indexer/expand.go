@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/linqiu919/better-context-engine/internal/domain"
 )
 
 // Query term expansion. The tokenizer splits on word boundaries, but some
@@ -221,7 +223,7 @@ func hasASCIILetter(value string) bool {
 // weight fuseSubQueries gives one sub-query. For a query whose own tokens are
 // opaque these become the only word-level signal, standing in for the two
 // paths the original query cannot use.
-func (s *Service) fuseExpandedTerms(ctx context.Context, candidates []*candidate, terms []string, fused map[int]float64) {
+func (s *Service) fuseExpandedTerms(ctx context.Context, candidates []*candidate, terms []string, fused map[int]float64, weights domain.RRFWeights) {
 	if len(terms) == 0 {
 		return
 	}
@@ -240,9 +242,6 @@ func (s *Service) fuseExpandedTerms(ctx context.Context, candidates []*candidate
 		c.pathScore = max(c.pathScore, p)
 		c.symbol = max(c.symbol, sym)
 	}
-	for _, rank := range [][]int{rankByValues(candidates, lex), rankByValues(candidates, structural)} {
-		for r, idx := range rank {
-			fused[idx] += 1.0 / float64(rrfK+r+1)
-		}
-	}
+	addRank(fused, rankByValues(candidates, lex), weights.Lexical)
+	addRank(fused, rankByValues(candidates, structural), weights.Structural)
 }
