@@ -187,7 +187,7 @@ func (s *Service) applyRerank(ctx context.Context, query string, subQueries []st
 	s.embedMu.Lock()
 	down := time.Now().Before(s.rerankDownUntil)
 	s.embedMu.Unlock()
-	if down {
+	if down && !isTrial(ctx) {
 		return order, 0, false, false
 	}
 	topK := min(cfg.TopK, len(order))
@@ -238,7 +238,7 @@ func (s *Service) applyRerank(ctx context.Context, query string, subQueries []st
 		// with the full TTL granted. A budget-clipped timeout or a caller
 		// cancellation says nothing about server health and must not bench a
 		// healthy reranker for 30s.
-		if ctx.Err() == nil && (rctx.Err() == nil || budget >= rerankTTL) {
+		if !isTrial(ctx) && ctx.Err() == nil && (rctx.Err() == nil || budget >= rerankTTL) {
 			s.embedMu.Lock()
 			s.rerankDownUntil = time.Now().Add(rerankCooldown)
 			s.embedMu.Unlock()

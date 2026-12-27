@@ -463,6 +463,10 @@ func (w RRFWeights) Valid() bool {
 }
 
 type RetrievalSettings struct {
+	// Version identifies the configuration a form was loaded from. An update
+	// carrying it is refused once the configuration has changed since.
+	Version string `json:"version,omitempty"`
+
 	RRFWeights        RRFWeights `json:"rrf_weights"`
 	EmbeddingProvider string     `json:"embedding_provider"`
 	EmbeddingURL      string     `json:"embedding_url"`
@@ -503,6 +507,9 @@ type RetrievalSettings struct {
 	SummaryModel      string `json:"summary_model"`
 	EnhancerOverrides string `json:"enhancer_overrides"`
 	SummaryOverrides  string `json:"summary_overrides"`
+	// QueryOverrides applies to the search-time helper calls: query expansion
+	// and broad-query decomposition. Empty keeps their built-in parameters.
+	QueryOverrides string `json:"query_overrides"`
 	// SummaryBudget caps LLM summary calls per embedding round; 0 keeps only
 	// the free rule-based file descriptions.
 	SummaryBudget int `json:"summary_budget"`
@@ -528,11 +535,16 @@ type RetrievalSettings struct {
 	UpdatedAt             time.Time `json:"updated_at"`
 }
 
-// Scopes a restricted API token may carry. Personal BCE tokens hold every
-// scope implicitly; a restricted token only what it was minted with.
+// Scopes a restricted API token may carry. Personal BCE tokens hold search and
+// ingest implicitly; a restricted token only what it was minted with.
 const (
 	ScopeSearch = "search" // retrieval and prompt enhancement over managed projects
 	ScopeIngest = "ingest" // blob upload, missing-blob probe and publishing
+	// The config scopes open the /mcp configuration tools and nothing else.
+	// Personal tokens never hold them, and the owner must be an administrator
+	// on every call. Write implies read.
+	ScopeConfigRead  = "config_read"  // view, test and tune the retrieval configuration
+	ScopeConfigWrite = "config_write" // also change and reset it
 )
 
 // APIToken is a restricted, revocable "bcek_" token. Only the sha256 of the
@@ -630,4 +642,41 @@ type ManagedProject struct {
 	PublishedAt *time.Time         `json:"published_at,omitempty"`
 	CreatedAt   time.Time          `json:"created_at"`
 	Git         *ManagedProjectGit `json:"git,omitempty"`
+}
+
+// Config revision states. Only applied revisions ever changed the settings.
+const (
+	ConfigApplied  = "applied"
+	ConfigPending  = "pending" // waits for an administrator in the console
+	ConfigRejected = "rejected"
+)
+
+// ConfigChange is one field's effective value before and after a change.
+type ConfigChange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+}
+
+// ConfigRevision records one change (or proposal) of the retrieval settings.
+// It never contains API keys: KeysChanged only names the ones replaced.
+type ConfigRevision struct {
+	ID     int64  `json:"id"`
+	Status string `json:"status"`
+	// Source is "console", "agent" or "baseline" (state found, not changed).
+	Source      string                  `json:"source"`
+	Action      string                  `json:"action"` // set, reset, restore, baseline
+	ActorID     string                  `json:"actor_id"`
+	Actor       string                  `json:"actor"`
+	TokenName   string                  `json:"token_name,omitempty"`
+	Reason      string                  `json:"reason,omitempty"`
+	Changes     map[string]ConfigChange `json:"changes"`
+	KeysChanged []string                `json:"keys_changed,omitempty"`
+	// Values are the raw settings a pending revision will write.
+	Values map[string]string `json:"values,omitempty"`
+	// Snapshot holds every effective setting after the change, without keys.
+	Snapshot  map[string]string `json:"snapshot,omitempty"`
+	Evidence  string            `json:"evidence,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	AppliedAt *time.Time        `json:"applied_at,omitempty"`
+	DecidedBy string            `json:"decided_by,omitempty"`
 }

@@ -2,7 +2,9 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -183,34 +185,51 @@ func (s *Service) startDecompose(ctx context.Context, query string) <-chan []str
 			ch <- nil
 			return
 		}
-		url := strings.TrimSuffix(cfg.URL, "/")
-		if !strings.HasSuffix(url, "/v1") {
-			url += "/v1"
-		}
-		var response struct {
-			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
 		dctx, cancel := context.WithTimeout(ctx, decomposeTTL)
 		defer cancel()
-		body := map[string]any{
-			"model":      cfg.Model,
-			"messages":   []map[string]string{{"role": "system", "content": decomposeSystemPrompt}, {"role": "user", "content": query}},
-			"stream":     false,
-			"max_tokens": 300,
+		started := time.Now()
+		subs, _, err := callDecompose(dctx, cfg, query, true)
+		if err != nil {
+			if ctx.Err() == context.Canceled {
+				slog.Debug("query decompose: canceled", "ms", time.Since(started).Milliseconds())
+			} else {
+				slog.Warn("query decompose: request failed", "err", err, "ms", time.Since(started).Milliseconds())
+			}
 		}
-		// Hybrid models burn the whole budget on <think> and return empty
-		// content otherwise, which silently kills sub-query decomposition.
-		if err := cfg.postChat(dctx, url, body, &response); err != nil || len(response.Choices) == 0 {
-			ch <- nil
-			return
-		}
-		ch <- parseSubQueries(response.Choices[0].Message.Content, query)
+		ch <- subs
 	}()
 	return ch
+}
+
+// callDecompose is the bare model call, shared with the settings test.
+func callDecompose(ctx context.Context, cfg EnhanceConfig, query string, persistMandatory bool) (subs []string, finish string, err error) {
+	url := strings.TrimSuffix(cfg.URL, "/")
+	if !strings.HasSuffix(url, "/v1") {
+		url += "/v1"
+	}
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	body := map[string]any{
+		"model":      cfg.Model,
+		"messages":   []map[string]string{{"role": "system", "content": decomposeSystemPrompt}, {"role": "user", "content": query}},
+		"stream":     false,
+		"max_tokens": 300,
+	}
+	// Hybrid models burn the whole budget on <think> and return empty
+	// content otherwise, which silently kills sub-query decomposition.
+	if err := cfg.postQuery(ctx, url, body, &response, persistMandatory); err != nil {
+		return nil, "", err
+	}
+	if len(response.Choices) == 0 {
+		return nil, "", errors.New("model returned no choices")
+	}
+	return parseSubQueries(response.Choices[0].Message.Content, query), response.Choices[0].FinishReason, nil
 }
 
 func parseSubQueries(content, original string) []string {

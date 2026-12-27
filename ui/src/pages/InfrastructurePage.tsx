@@ -9,6 +9,7 @@ import { Panel } from '../components/Panel'
 import { Setting } from '../components/Setting'
 import { LoadError } from '../components/LoadError'
 import { useResource } from '../hooks/useResource'
+import { ConfigRevisionsPanel } from './ConfigRevisionsPanel'
 import { DEFAULT_RRF_DRAFT, isDefaultRRFWeights, rrfWeightsToDraft, validateRRFWeights, type RRFWeightDraft, type RRFWeightKey } from '../lib/rrfWeights'
 
 function validOverrides(raw:string){
@@ -31,7 +32,7 @@ function ParameterOverrides({label,value,example,onChange}:{label:string;value:s
 }
 
 function invalidOverrides(settings:RetrievalSettings){
-  return !validOverrides(settings.enhancer_overrides)||!validOverrides(settings.summary_overrides)
+  return !validOverrides(settings.enhancer_overrides)||!validOverrides(settings.summary_overrides)||!validOverrides(settings.query_overrides)
 }
 
 export function InfrastructurePage(){
@@ -82,7 +83,7 @@ export function InfrastructurePage(){
       setRrfDraft(null)
       setEmbedKeyDirty(false);setEnhancerKeyDirty(false);setRerankKeyDirty(false)
       setSaved(true)
-    }catch(e){setError((e as Error).message)}
+    }catch(e){setError(t((e as Error).message))}
     finally{setBusy(false)}
   }
   if(!settings)return loaded.error?<LoadError error={loaded.error} onRetry={loaded.reload}/>:<Loading/>
@@ -221,21 +222,23 @@ export function InfrastructurePage(){
               <Setting label={t('Summary model')}><input value={settings.summary_model} onChange={e=>update('summary_model',e.target.value)} placeholder="Qwen/Qwen3-8B"/></Setting>
               <Setting label={t('Summary budget')}><input type="number" min="0" max="500" value={settings.summary_budget} onChange={e=>update('summary_budget',Number(e.target.value)||0)}/></Setting>
             </div>
-            <details className="mc-overrides" open={overridesOpen??!!(settings.enhancer_overrides||settings.summary_overrides)}
+            <details className="mc-overrides" open={overridesOpen??!!(settings.enhancer_overrides||settings.query_overrides||settings.summary_overrides)}
               onToggle={e=>setOverridesOpen(e.currentTarget.open)}>
               <summary>
                 <ChevronDown size={14} className="mc-overrides-chevron" aria-hidden="true"/>
                 <span>{t('Advanced parameter overrides')}</span>
               </summary>
               <div className="mc-overrides-body">
-                <p className="mc-overrides-note">{t('Enhancer overrides only affect prompt enhancement. Query expansion and decomposition keep their own settings.')}</p>
+                <p className="mc-overrides-note">{t('Each field is merged into the requests of its own calls: prompt enhancement, search helpers (query expansion and question splitting), or summaries.')}</p>
                 {settings.enhancer_url.includes('openrouter')&&<p className="mc-overrides-note">{t('JSON thinking parameters take priority over the OpenRouter options above.')}</p>}
                 <ParameterOverrides label={t('Enhancer parameter overrides')} value={settings.enhancer_overrides}
                   example='{"reasoning_effort":"none"}' onChange={v=>update('enhancer_overrides',v)}/>
+                <ParameterOverrides label={t('Search helper parameter overrides')} value={settings.query_overrides}
+                  example='{"reasoning":{"effort":"low"},"max_tokens":1024}' onChange={v=>update('query_overrides',v)}/>
                 <ParameterOverrides label={t('Summary parameter overrides')} value={settings.summary_overrides}
                   example='{"enable_thinking":false}' onChange={v=>update('summary_overrides',v)}/>
                 <div className="mc-overrides-notes">
-                  <p className="mc-overrides-note">{t('Overriding token limits changes the default output length and can truncate prompts or summaries.')}</p>
+                  <p className="mc-overrides-note">{t('Overriding token limits changes the default output length and can truncate prompts, expansions or summaries.')}</p>
                   <p className="mc-overrides-note">{t('Each JSON object can use up to 4096 bytes. Use null to remove a field or leave blank to reset. Keep API keys out of these fields.')}</p>
                 </div>
               </div>
@@ -291,6 +294,11 @@ export function InfrastructurePage(){
       <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto type="secondary" loading={busy} disabled={!rrfValidation.ok} onClick={save}>{t('Save configuration')}</Button></div>
     </Panel>
     </div>
+    <ConfigRevisionsPanel version={settings.version||''} onApplied={next=>{
+      setSettings(next);setRrfDraft(null)
+      setEmbedKeyDirty(false);setEnhancerKeyDirty(false);setRerankKeyDirty(false)
+      setSaved(false);setError('')
+    }}/>
   </>
 }
 // SystemSwitches holds the system-level switches, each persisted to
@@ -402,7 +410,7 @@ function ModelTest({target,settings}:{target:'semantic'|'language';settings:Retr
     catch(e){if(id===seq.current)setError((e as Error).message)}
     finally{if(id===seq.current)setBusy(false)}
   }
-  const label:Record<string,string>={embedding:t('Embedding model'),reranker:t('Reranker model'),enhancer:t('Enhancer model'),summary:t('Summary model')}
+  const label:Record<string,string>={embedding:t('Embedding model'),reranker:t('Reranker model'),enhancer:t('Enhancer model'),expansion:t('Query expansion'),decompose:t('Question splitting'),summary:t('Summary model')}
   return <div className="mc-test">
     <div className="mc-test-head">
       <small>{t('Tests the values in this card before saving.')}</small>

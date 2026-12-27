@@ -2,10 +2,8 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -318,56 +316,7 @@ func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) retrievalSettings(ctx context.Context) domain.RetrievalSettings {
 	values, _ := s.store.GetSettings(ctx)
-	get := func(key, def string) string {
-		if v := values[key]; v != "" {
-			return v
-		}
-		return def
-	}
-	getInt := func(key string, def int) int {
-		v, _ := strconv.Atoi(values[key])
-		if v > 0 {
-			return v
-		}
-		return def
-	}
-	getBool := func(key string, def bool) bool {
-		if values[key] == "" {
-			return def
-		}
-		v, _ := strconv.ParseBool(values[key])
-		return v
-	}
-	return domain.RetrievalSettings{
-		RRFWeights:               indexer.RRFWeightsValue(values["rrf_weights"]),
-		EmbeddingProvider:        get("embedding_provider", s.config.EmbeddingProvider),
-		EmbeddingURL:             get("embedding_url", s.config.EmbeddingURL),
-		EmbeddingModel:           get("embedding_model", s.config.EmbeddingModel),
-		EmbeddingDimensions:      embeddingDimensionsValue(values["embedding_dimensions"], s.config.EmbeddingDimensions),
-		EmbeddingInputType:       getBool("embedding_input_type", false),
-		EmbeddingDimensionsField: indexer.NormalizeEmbeddingDimensionsField(values["embedding_dimensions_field"]),
-		VectorCoarseMode:         indexer.NormalizeVectorCoarseMode(values["vector_coarse_mode"]),
-		VectorCoarseN:            indexer.VectorCoarseNValue(values["vector_coarse_n"]),
-		RerankerEnabled:          getBool("reranker_enabled", true),
-		RerankerModel:            get("reranker_model", s.config.RerankerModel),
-		RerankerTopK:             getInt("reranker_top_k", s.config.RerankerTopK),
-		RerankerSeparate:         getBool("reranker_separate", false),
-		RerankerURL:              strings.TrimSpace(values["reranker_url"]),
-		RerankerAPIKey:           values["reranker_api_key"],
-		EnhancerProvider:         get("enhancer_provider", "openai-compatible"),
-		EnhancerURL:              get("enhancer_url", s.config.EnhancerURL),
-		EnhancerModel:            get("enhancer_model", s.config.EnhancerModel),
-		SummaryModel:             get("summary_model", s.config.SummaryModel),
-		EnhancerOverrides:        values["enhancer_overrides"],
-		SummaryOverrides:         values["summary_overrides"],
-		SummaryBudget:            summaryBudgetValue(values["summary_budget"]),
-		EnhancerProviders:        indexer.ParseProviderList(values["enhancer_providers"]),
-		EnhancerReasoningEffort:  strings.TrimSpace(values["enhancer_reasoning_effort"]),
-		EnhancerReasoningTokens:  indexer.ReasoningTokensValue(values["enhancer_reasoning_tokens"]),
-		EmbeddingAPIKey:          values["embedding_api_key"],
-		EnhancerAPIKey:           values["enhancer_api_key"],
-		UpdatedAt:                time.Now(),
-	}
+	return s.retrievalSettingsFrom(values)
 }
 
 // embeddingDimensionsValue resolves the stored optional width: an explicit
@@ -424,7 +373,12 @@ func redactRetrievalSettings(cfg domain.RetrievalSettings) domain.RetrievalSetti
 }
 
 func (s *Server) getRetrievalSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, redactRetrievalSettings(s.retrievalSettings(r.Context())))
+	st, err := s.configState(r.Context())
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, redactRetrievalSettings(st.versioned()))
 }
 
 // testRetrievalSettings probes one model card's unsaved form values against
@@ -447,7 +401,7 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, err.Error())
 			return
 		}
-		checks = s.indexer.TestLanguageModels(r.Context(), req.Settings)
+		checks = append(s.indexer.TestLanguageModels(r.Context(), req.Settings), s.indexer.TestQueryHelpers(r.Context(), req.Settings)...)
 	default:
 		writeError(w, 400, "target must be semantic or language")
 		return
@@ -464,210 +418,55 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": ok, "checks": checks})
 }
 
-func validateOverrides(rs domain.RetrievalSettings) error {
-	if _, err := indexer.ParseChatOverrides(rs.EnhancerOverrides); err != nil {
-		return fmt.Errorf("enhancer_overrides: %w", err)
-	}
-	if _, err := indexer.ParseChatOverrides(rs.SummaryOverrides); err != nil {
-		return fmt.Errorf("summary_overrides: %w", err)
-	}
-	return nil
-}
-
 func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request) {
-	current := s.retrievalSettings(r.Context())
-	// summary_budget needs present/absent detection: 0 is a meaningful value
-	// (LLM tier off), so the shadowing pointer distinguishes it from omitted.
-	var req struct {
-		domain.RetrievalSettings
-		EnhancerOverrides *string `json:"enhancer_overrides"`
-		SummaryOverrides  *string `json:"summary_overrides"`
-		SummaryBudget     *int    `json:"summary_budget"`
-		// Optional width: 0 clears it back to the model default.
-		EmbeddingDimensions      *int    `json:"embedding_dimensions"`
-		EmbeddingInputType       *bool   `json:"embedding_input_type"`
-		EmbeddingDimensionsField *string `json:"embedding_dimensions_field"`
-		VectorCoarseMode         *string `json:"vector_coarse_mode"`
-		VectorCoarseN            *int    `json:"vector_coarse_n"`
-		// The dedicated keys also need present/absent detection: submitting an
-		// explicit empty string clears the override back to the fallback key.
-		EmbeddingAPIKey *string `json:"embedding_api_key"`
-		RerankerAPIKey  *string `json:"reranker_api_key"`
-		// nil = omitted (keep); "" clears the separate reranker endpoint.
-		RerankerURL    *string `json:"reranker_url"`
-		EnhancerAPIKey *string `json:"enhancer_api_key"`
-		// nil = omitted (keep), [] = clear the OpenRouter provider list.
-		EnhancerProviders *[]string `json:"enhancer_providers"`
-		// "" (auto) and 0 are valid values, so both need present/absent too.
-		EnhancerReasoningEffort *string `json:"enhancer_reasoning_effort"`
-		EnhancerReasoningTokens *int    `json:"enhancer_reasoning_tokens"`
-	}
-	// A weights-only PATCH must also preserve the reranker switches.
-	req.RerankerEnabled = current.RerankerEnabled
-	req.RerankerSeparate = current.RerankerSeparate
-	req.RRFWeights = current.RRFWeights
-	if !decode(w, r, &req) {
-		return
-	}
-	if !req.RRFWeights.Valid() {
-		writeError(w, 400, "RRF weights must be non-negative and at least one must be positive")
-		return
-	}
-	current.RRFWeights = req.RRFWeights
-	if req.EmbeddingProvider != "" {
-		current.EmbeddingProvider = req.EmbeddingProvider
-	}
-	if req.EmbeddingURL != "" {
-		current.EmbeddingURL = req.EmbeddingURL
-	}
-	if req.EmbeddingModel != "" {
-		current.EmbeddingModel = req.EmbeddingModel
-	}
-	if req.EmbeddingDimensions != nil {
-		current.EmbeddingDimensions = *req.EmbeddingDimensions
-	}
-	if req.EmbeddingInputType != nil {
-		current.EmbeddingInputType = *req.EmbeddingInputType
-	}
-	if req.EmbeddingDimensionsField != nil {
-		current.EmbeddingDimensionsField = strings.TrimSpace(*req.EmbeddingDimensionsField)
-	}
-	if req.VectorCoarseMode != nil {
-		current.VectorCoarseMode = strings.TrimSpace(*req.VectorCoarseMode)
-	}
-	if req.VectorCoarseN != nil {
-		current.VectorCoarseN = *req.VectorCoarseN
-	}
-	current.RerankerEnabled = req.RerankerEnabled
-	current.RerankerSeparate = req.RerankerSeparate
-	if req.RerankerURL != nil {
-		current.RerankerURL = strings.TrimSpace(*req.RerankerURL)
-	}
-	if req.RerankerAPIKey != nil {
-		current.RerankerAPIKey = *req.RerankerAPIKey
-	}
-	if req.RerankerModel != "" {
-		current.RerankerModel = req.RerankerModel
-	}
-	if req.RerankerTopK > 0 {
-		current.RerankerTopK = req.RerankerTopK
-	}
-	if req.EnhancerProvider != "" {
-		current.EnhancerProvider = req.EnhancerProvider
-	}
-	if req.EnhancerURL != "" {
-		current.EnhancerURL = req.EnhancerURL
-	}
-	if req.EnhancerModel != "" {
-		current.EnhancerModel = req.EnhancerModel
-	}
-	if req.SummaryModel != "" {
-		current.SummaryModel = req.SummaryModel
-	}
-	if req.EnhancerOverrides != nil {
-		current.EnhancerOverrides = *req.EnhancerOverrides
-	}
-	if req.SummaryOverrides != nil {
-		current.SummaryOverrides = *req.SummaryOverrides
-	}
-	if err := validateOverrides(current); err != nil {
-		writeError(w, 400, err.Error())
-		return
-	}
-	current.EnhancerOverrides = strings.TrimSpace(current.EnhancerOverrides)
-	current.SummaryOverrides = strings.TrimSpace(current.SummaryOverrides)
-	if req.SummaryBudget != nil {
-		current.SummaryBudget = *req.SummaryBudget
-	}
-	if req.EmbeddingAPIKey != nil {
-		current.EmbeddingAPIKey = *req.EmbeddingAPIKey
-	}
-	if req.EnhancerAPIKey != nil {
-		current.EnhancerAPIKey = *req.EnhancerAPIKey
-	}
-	if req.EnhancerProviders != nil {
-		current.EnhancerProviders = indexer.ParseProviderList(strings.Join(*req.EnhancerProviders, ","))
-	}
-	if req.EnhancerReasoningEffort != nil {
-		current.EnhancerReasoningEffort = strings.TrimSpace(*req.EnhancerReasoningEffort)
-	}
-	if req.EnhancerReasoningTokens != nil {
-		current.EnhancerReasoningTokens = *req.EnhancerReasoningTokens
-	}
-	if (current.EmbeddingDimensions != 0 && (current.EmbeddingDimensions < 128 || current.EmbeddingDimensions > 8192)) || current.RerankerTopK < 1 || current.RerankerTopK > 200 {
-		writeError(w, 400, "invalid model dimensions or reranker top-k")
-		return
-	}
-	if !slices.Contains(indexer.EmbeddingDimensionsFields, current.EmbeddingDimensionsField) {
-		writeError(w, 400, "embedding dimensions field must be dimensions or output_dimension")
-		return
-	}
-	if !slices.Contains(indexer.VectorCoarseModes, current.VectorCoarseMode) {
-		writeError(w, 400, "vector coarse mode must be on, shadow or off")
-		return
-	}
-	if current.VectorCoarseN < indexer.MinVectorCoarseN || current.VectorCoarseN > indexer.MaxVectorCoarseN {
-		writeError(w, 400, fmt.Sprintf("vector coarse candidates must be between %d and %d", indexer.MinVectorCoarseN, indexer.MaxVectorCoarseN))
-		return
-	}
-	if current.RerankerEnabled && current.RerankerSeparate && current.RerankerURL == "" {
-		writeError(w, 400, "a separate reranker needs its own service URL")
-		return
-	}
-	if current.SummaryBudget < 0 || current.SummaryBudget > 500 {
-		writeError(w, 400, "summary budget must be between 0 and 500")
-		return
-	}
-	if !slices.Contains(indexer.ReasoningEfforts, current.EnhancerReasoningEffort) {
-		writeError(w, 400, "reasoning effort must be one of minimal, low, medium, high or empty (auto)")
-		return
-	}
-	if current.EnhancerReasoningTokens < 0 || current.EnhancerReasoningTokens > 8192 {
-		writeError(w, 400, "reasoning tokens must be between 0 and 8192")
-		return
-	}
-	weights, err := json.Marshal(current.RRFWeights)
+	ctx := r.Context()
+	st, err := s.configState(ctx)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	values := map[string]string{
-		"rrf_weights":                string(weights),
-		"embedding_provider":         current.EmbeddingProvider,
-		"embedding_url":              current.EmbeddingURL,
-		"embedding_model":            current.EmbeddingModel,
-		"embedding_dimensions":       strconv.Itoa(current.EmbeddingDimensions),
-		"embedding_input_type":       strconv.FormatBool(current.EmbeddingInputType),
-		"embedding_dimensions_field": current.EmbeddingDimensionsField,
-		"vector_coarse_mode":         current.VectorCoarseMode,
-		"vector_coarse_n":            strconv.Itoa(current.VectorCoarseN),
-		"reranker_enabled":           strconv.FormatBool(current.RerankerEnabled),
-		"reranker_model":             current.RerankerModel,
-		"reranker_top_k":             strconv.Itoa(current.RerankerTopK),
-		"reranker_separate":          strconv.FormatBool(current.RerankerSeparate),
-		"reranker_url":               current.RerankerURL,
-		"reranker_api_key":           current.RerankerAPIKey,
-		"enhancer_provider":          current.EnhancerProvider,
-		"enhancer_url":               current.EnhancerURL,
-		"enhancer_model":             current.EnhancerModel,
-		"summary_model":              current.SummaryModel,
-		"enhancer_overrides":         current.EnhancerOverrides,
-		"summary_overrides":          current.SummaryOverrides,
-		"summary_budget":             strconv.Itoa(current.SummaryBudget),
-		"embedding_api_key":          current.EmbeddingAPIKey,
-		"enhancer_api_key":           current.EnhancerAPIKey,
-		"enhancer_providers":         strings.Join(current.EnhancerProviders, ","),
-		"enhancer_reasoning_effort":  current.EnhancerReasoningEffort,
-		"enhancer_reasoning_tokens":  strconv.Itoa(current.EnhancerReasoningTokens),
-	}
-	if err := s.store.SetSettings(r.Context(), values); err != nil {
-		writeError(w, 500, err.Error())
+	req := newRetrievalPatch(st.settings)
+	if !decode(w, r, &req) {
 		return
 	}
-	s.indexer.InvalidateSettingsCache()
-	s.audit(r.Context(), currentUser(r), "retrieval_settings.update", "system", "retrieval", "success", map[string]any{"embedding_model": current.EmbeddingModel, "reranker_model": current.RerankerModel})
-	current.UpdatedAt = time.Now()
-	writeJSON(w, 200, redactRetrievalSettings(current))
+	if req.Version != "" && req.Version != st.version() {
+		writeError(w, http.StatusConflict, "the configuration was changed elsewhere since this page was loaded; reload the page and make your changes again")
+		return
+	}
+	current, err := req.apply(st.settings)
+	if err != nil {
+		writeConfigError(w, err)
+		return
+	}
+	// The console saves every field, so later environment changes do not alter
+	// a configuration an administrator has saved.
+	values := retrievalValues(current)
+	values["embedding_api_key"] = current.EmbeddingAPIKey
+	values["reranker_api_key"] = current.RerankerAPIKey
+	values["enhancer_api_key"] = current.EnhancerAPIKey
+	p, err := s.propose(st, values)
+	if err != nil {
+		writeConfigError(w, err)
+		return
+	}
+	user := currentUser(r)
+	meta := map[string]any{"embedding_model": current.EmbeddingModel, "reranker_model": current.RerankerModel}
+	if len(p.changes) == 0 && len(p.keysChanged()) == 0 {
+		if err := s.store.SetSettings(ctx, values); err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		s.indexer.InvalidateSettingsCache()
+	} else {
+		rev, err := s.saveProposal(ctx, p, domain.ConfigRevision{Source: "console", Action: "set", ActorID: user.ID, Actor: user.Username})
+		if err != nil {
+			writeConfigError(w, err)
+			return
+		}
+		meta["revision"] = rev.ID
+	}
+	s.audit(ctx, user, "retrieval_settings.update", "system", "retrieval", "success", meta)
+	writeJSON(w, 200, redactRetrievalSettings(p.to.versioned()))
 }
 
 func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
