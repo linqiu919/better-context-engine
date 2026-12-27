@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -115,10 +116,6 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 	if limit := cfg.SummaryBudget * summarizeBatch; len(items) > limit {
 		items = items[:limit]
 	}
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
 	bctx, cancel := context.WithTimeout(ctx, summarizeBudget)
 	defer cancel()
 
@@ -140,27 +137,12 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 			for i, it := range batch {
 				fmt.Fprintf(&prompt, "### %d — %s\n%s\n\n", i+1, it.path, it.text)
 			}
-			var response struct {
-				Choices []struct {
-					Message struct {
-						Content string `json:"content"`
-					} `json:"message"`
-				} `json:"choices"`
-			}
 			cctx, cancel := context.WithTimeout(bctx, summarizeCallTTL)
 			defer cancel()
-			body := map[string]any{
-				"model":      cfg.summaryModel(),
-				"messages":   []map[string]string{{"role": "system", "content": summarizeSystemPrompt}, {"role": "user", "content": prompt.String()}},
-				"stream":     false,
-				"max_tokens": 80 * len(batch),
-			}
-			// Hybrid models spend the whole max_tokens budget on <think>
-			// reasoning and return empty content unless suppressed.
-			if err := cfg.postChatWithPolicy(cctx, url, body, &response, reasoningOff, cfg.SummaryOverrides, true); err != nil || len(response.Choices) == 0 {
+			parsed, _, err := callSummaries(cctx, cfg, prompt.String(), len(batch), true)
+			if err != nil {
 				return
 			}
-			parsed := parseSummaries(response.Choices[0].Message.Content, len(batch))
 			mu.Lock()
 			for i, summary := range parsed {
 				if summary != "" {
@@ -172,6 +154,38 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 	}
 	wg.Wait()
 	return out
+}
+
+// callSummaries is the bare model call for n numbered snippets, shared with
+// the settings test.
+func callSummaries(ctx context.Context, cfg EnhanceConfig, prompt string, n int, persistMandatory bool) (parsed []string, finish string, err error) {
+	url := strings.TrimSuffix(cfg.URL, "/")
+	if !strings.HasSuffix(url, "/v1") {
+		url += "/v1"
+	}
+	var response struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+	}
+	body := map[string]any{
+		"model":      cfg.summaryModel(),
+		"messages":   []map[string]string{{"role": "system", "content": summarizeSystemPrompt}, {"role": "user", "content": prompt}},
+		"stream":     false,
+		"max_tokens": 80 * n,
+	}
+	// Hybrid models spend the whole max_tokens budget on <think> reasoning
+	// and return empty content unless suppressed.
+	if err := cfg.postChatWithPolicy(ctx, url, body, &response, reasoningOff, cfg.SummaryOverrides, persistMandatory); err != nil {
+		return nil, "", err
+	}
+	if len(response.Choices) == 0 {
+		return nil, "", errors.New("model returned no choices")
+	}
+	return parseSummaries(response.Choices[0].Message.Content, n), response.Choices[0].FinishReason, nil
 }
 
 // parseSummaries maps "N: summary" lines back to batch positions; malformed

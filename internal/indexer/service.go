@@ -189,6 +189,9 @@ func (s *Service) Close(ctx context.Context) {
 }
 
 func (s *Service) cachedSettings(ctx context.Context) map[string]string {
+	if values, ok := trialSettings(ctx); ok {
+		return values
+	}
 	s.settingsMu.Lock()
 	if s.settingsCache != nil && time.Now().Before(s.settingsExp) {
 		out := s.settingsCache
@@ -241,6 +244,10 @@ func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 	if s.defaults.ExpansionConcurrency > 0 {
 		cfg := s.enhanceConfig(ctx)
 		fp += fmt.Sprintf("|expand-v1:%q:%q:%q", cfg.URL, cfg.Model, cfg.Providers)
+	}
+	// They change what expansion and decomposition return, hence the results.
+	if raw := s.cachedSettings(ctx)["query_overrides"]; raw != "" {
+		fp += fmt.Sprintf("|query-overrides:%q", raw)
 	}
 	return fp
 }
@@ -1000,6 +1007,9 @@ func (s *Service) SearchBlobNamesWithFilter(ctx context.Context, query string, n
 		result.MissingBlobs = missing
 		result.FormattedRetrieval = missingBlobsNote(missing) + result.FormattedRetrieval
 	}
+	if isTrial(ctx) {
+		return result, nil
+	}
 	// BCE searches are the only search traffic in MCP-only deployments;
 	// without this sample the overview latency profile sits at zero forever.
 	// The sample is retrieval time minus one thing: inline embedding of vectors a
@@ -1554,7 +1564,7 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 		s.embedMu.Lock()
 		down := time.Now().Before(s.embedDownUntil)
 		s.embedMu.Unlock()
-		if down {
+		if down && !isTrial(ctx) {
 			ch <- queryEmbedResult{}
 			return
 		}
@@ -1564,7 +1574,7 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 		vec, err := embedQuery(qctx, cfg, query)
 		if err != nil {
 			// A caller cancellation says nothing about embedding backend health.
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !isTrial(ctx) {
 				s.embedMu.Lock()
 				s.embedDownUntil = time.Now().Add(30 * time.Second)
 				s.embedMu.Unlock()
