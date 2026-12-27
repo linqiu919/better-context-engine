@@ -144,13 +144,16 @@ func (s *SQLite) migrate(ctx context.Context) error {
 	}
 	switch {
 	case version == sqliteSchemaVersion:
-		return nil
+		if _, err := tx.ExecContext(ctx, sqliteAdditions); err != nil {
+			return err
+		}
+		return tx.Commit()
 	case version > sqliteSchemaVersion:
 		return fmt.Errorf("SQLite database has schema version %d, this release supports up to %d: upgrade BCE or restore a backup", version, sqliteSchemaVersion)
 	case tables > 0:
 		return errors.New("SQLite file is not a BCE database")
 	}
-	if _, err := tx.ExecContext(ctx, sqliteSchema); err != nil {
+	if _, err := tx.ExecContext(ctx, sqliteSchema+sqliteAdditions); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, sqliteSchemaVersion)); err != nil {
@@ -345,6 +348,13 @@ func (s *SQLite) reclaimQuietly(ctx context.Context) {
 		slog.Warn("sqlite: reclaiming free pages failed", "error", err)
 	}
 }
+
+// sqliteAdditions are small tables added after version 1 shipped. They run on
+// every start without a version bump, because older releases refuse a newer
+// version but ignore an extra table, so a rollback keeps working.
+const sqliteAdditions = `
+CREATE TABLE IF NOT EXISTS config_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+`
 
 // sqliteSchema keeps Postgres' table and column names. In blobs and the vector
 // tables the large column comes last on purpose: SQLite can then read the

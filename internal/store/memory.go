@@ -34,6 +34,7 @@ type Memory struct {
 	metrics    []domain.MetricPoint
 	audit      []domain.AuditEvent
 	settings   map[string]string
+	configRevs []domain.ConfigRevision // ID = index+1
 	announces  map[string]domain.Announcement
 	annDismiss map[string]string // userID -> dismissed announcement ID
 	userCkpts  map[string]string

@@ -336,6 +336,16 @@ type Store interface {
 	DismissedAnnouncement(context.Context, string) (string, error)
 	GetSettings(context.Context) (map[string]string, error)
 	SetSettings(context.Context, map[string]string) error
+	// SaveConfigRevision atomically writes values to the settings (may be
+	// empty) and stores the revision: a zero ID inserts and sets rev.ID,
+	// otherwise the still pending revision is replaced. It returns ErrConflict
+	// and changes nothing when a setting in expected no longer has that value
+	// (a missing setting equals "") or the revision is no longer pending.
+	SaveConfigRevision(ctx context.Context, rev *domain.ConfigRevision, expected, values map[string]string) error
+	ConfigRevisionByID(ctx context.Context, id int64) (domain.ConfigRevision, error)
+	// ListConfigRevisions returns the newest revisions first; an empty status
+	// selects all of them.
+	ListConfigRevisions(ctx context.Context, status string, limit int) ([]domain.ConfigRevision, error)
 }
 
 var (

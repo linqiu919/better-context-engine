@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -85,7 +86,7 @@ func (s *Service) startTermExpand(ctx context.Context, query string) <-chan quer
 			ch <- queryExpansion{}
 			return
 		}
-		if s.defaults.ExpansionConcurrency > 0 {
+		if s.defaults.ExpansionConcurrency > 0 && !isTrial(ctx) {
 			ch <- s.sharedExpansion(ctx, query)
 			return
 		}
@@ -104,6 +105,33 @@ func (s *Service) startTermExpand(ctx context.Context, query string) <-chan quer
 
 // The boolean indicates whether the result is safe to reuse on later searches.
 func requestExpansion(ctx context.Context, cfg EnhanceConfig, query string) (queryExpansion, bool) {
+	started := time.Now()
+	expansion, finish, provider, err := callExpansion(ctx, cfg, query, true)
+	if err != nil {
+		if ctx.Err() == context.Canceled {
+			slog.Debug("term expand: canceled", "ms", time.Since(started).Milliseconds())
+		} else {
+			slog.Warn("term expand: request failed", "err", err, "ms", time.Since(started).Milliseconds())
+		}
+		return queryExpansion{}, false
+	}
+	// Restatement success rate decides whether the keyword-bag rerank
+	// fallback below ever fires in practice; watch this line after deploy.
+	slog.Info("term expand",
+		"terms", len(expansion.Terms),
+		"restatement_len", len(expansion.RerankQuery),
+		"finish_reason", finish,
+		"provider", provider,
+		"ms", time.Since(started).Milliseconds())
+	return expansion, finishedCleanly(finish) && (len(expansion.Terms) > 0 || expansion.RerankQuery != "")
+}
+
+// finishedCleanly accepts a missing finish_reason: some compatible providers
+// omit it.
+func finishedCleanly(reason string) bool { return reason == "" || reason == "stop" }
+
+// callExpansion is the bare model call, shared with the settings test.
+func callExpansion(ctx context.Context, cfg EnhanceConfig, query string, persistMandatory bool) (expansion queryExpansion, finish, provider string, err error) {
 	url := strings.TrimSuffix(cfg.URL, "/")
 	if !strings.HasSuffix(url, "/v1") {
 		url += "/v1"
@@ -119,8 +147,6 @@ func requestExpansion(ctx context.Context, cfg EnhanceConfig, query string) (que
 		// latency swings with it, so it goes into the log line below.
 		Provider string `json:"provider"`
 	}
-	started := time.Now()
-
 	body := map[string]any{
 		"model":    cfg.Model,
 		"messages": []map[string]string{{"role": "system", "content": expandSystemPrompt}, {"role": "user", "content": query}},
@@ -130,33 +156,20 @@ func requestExpansion(ctx context.Context, cfg EnhanceConfig, query string) (que
 		// finish_reason below rather than trusted.
 		"max_tokens": 256,
 	}
-	if err := cfg.postChat(ctx, url, body, &response); err != nil || len(response.Choices) == 0 {
-		if ctx.Err() == context.Canceled {
-			slog.Debug("term expand: canceled", "ms", time.Since(started).Milliseconds())
-		} else {
-			slog.Warn("term expand: request failed", "err", err, "ms", time.Since(started).Milliseconds())
-		}
-		return queryExpansion{}, false
+	if err := cfg.postQuery(ctx, url, body, &response, persistMandatory); err != nil {
+		return queryExpansion{}, "", "", err
 	}
-	expansion := parseQueryExpansion(response.Choices[0].Message.Content)
-	complete := true
-	switch response.Choices[0].FinishReason {
-	case "", "stop": // Some compatible providers omit finish_reason.
-	default:
+	if len(response.Choices) == 0 {
+		return queryExpansion{}, "", response.Provider, errors.New("model returned no choices")
+	}
+	expansion = parseQueryExpansion(response.Choices[0].Message.Content)
+	finish = response.Choices[0].FinishReason
+	if !finishedCleanly(finish) {
 		// Truncated, filtered or otherwise unfinished output is not a
 		// faithful restatement, even when its JSON happens to be valid.
 		expansion.RerankQuery = ""
-		complete = false
 	}
-	// Restatement success rate decides whether the keyword-bag rerank
-	// fallback below ever fires in practice; watch this line after deploy.
-	slog.Info("term expand",
-		"terms", len(expansion.Terms),
-		"restatement_len", len(expansion.RerankQuery),
-		"finish_reason", response.Choices[0].FinishReason,
-		"provider", response.Provider,
-		"ms", time.Since(started).Milliseconds())
-	return expansion, complete && (len(expansion.Terms) > 0 || expansion.RerankQuery != "")
+	return expansion, finish, response.Provider, nil
 }
 
 // parseQueryExpansion accepts only structured output; malformed or legacy

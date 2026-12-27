@@ -33,6 +33,8 @@ type EnhanceConfig struct {
 	SummaryModel      string
 	EnhancerOverrides string
 	SummaryOverrides  string
+	// QueryOverrides applies to query expansion and decomposition only.
+	QueryOverrides string
 	// SummaryBudget caps LLM summary calls per embedding round (batches of
 	// summarizeBatch chunks, best-scored first). 0 disables the LLM tier
 	// entirely — rule-based file descriptions still apply. enhanceConfig
@@ -105,6 +107,7 @@ func (s *Service) enhanceConfig(ctx context.Context) EnhanceConfig {
 		SummaryBudget:     budget,
 		EnhancerOverrides: values["enhancer_overrides"],
 		SummaryOverrides:  values["summary_overrides"],
+		QueryOverrides:    values["query_overrides"],
 		Providers:         ParseProviderList(values["enhancer_providers"]),
 		Reasoning:         Reasoning{Effort: strings.TrimSpace(values["enhancer_reasoning_effort"]), Headroom: ReasoningTokensValue(values["enhancer_reasoning_tokens"])},
 	}
@@ -273,9 +276,15 @@ func indexASCIIFold(s, sub string) int {
 }
 
 func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws WorkspaceMeta, prompt string, history []ChatTurn) (string, error) {
+	text, _, err := s.enhancePrompt(ctx, userID, ws, prompt, history)
+	return text, err
+}
+
+// enhancePrompt also reports the model's finish_reason.
+func (s *Service) enhancePrompt(ctx context.Context, userID string, ws WorkspaceMeta, prompt string, history []ChatTurn) (text, finish string, err error) {
 	cfg := s.enhanceConfig(ctx)
 	if !cfg.enabled() {
-		return "", ErrEnhancerNotConfigured
+		return "", "", ErrEnhancerNotConfigured
 	}
 	started := time.Now()
 	contextBlock := ""
@@ -334,8 +343,7 @@ func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws Workspace
 	// otherwise bill/emit reasoning tokens before any content.
 	body := map[string]any{"model": cfg.Model, "messages": messages, "stream": false, "max_tokens": enhanceMaxTokens}
 	modelStart := time.Now()
-	err := cfg.postEnhance(cctx, url, body, &response)
-	finish := ""
+	err = cfg.postEnhance(cctx, url, body, &response)
 	if len(response.Choices) > 0 {
 		finish = response.Choices[0].FinishReason
 	}
@@ -346,14 +354,14 @@ func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws Workspace
 		"prompt_tokens", response.Usage.PromptTokens, "completion_tokens", response.Usage.CompletionTokens,
 		"reasoning_tokens", response.Usage.CompletionTokensDetails.ReasoningTokens, "finish_reason", finish, "failed", err != nil)
 	if err != nil {
-		return "", err
+		return "", finish, err
 	}
 	if len(response.Choices) == 0 {
-		return "", fmt.Errorf("enhancer model returned no content")
+		return "", finish, fmt.Errorf("enhancer model returned no content")
 	}
 	cleaned := strings.TrimSpace(stripThinkBlocks(response.Choices[0].Message.Content))
 	if cleaned == "" {
-		return "", fmt.Errorf("enhancer model returned no content")
+		return "", finish, fmt.Errorf("enhancer model returned no content")
 	}
-	return cleaned, nil
+	return cleaned, finish, nil
 }

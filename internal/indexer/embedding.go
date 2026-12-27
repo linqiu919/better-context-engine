@@ -418,7 +418,7 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 // gateways (vLLM) can reject unknown top-level parameters outright.
 //
 // Some models (e.g. Gemini 3.x on OpenRouter) cannot turn reasoning off and
-// reject the request with 400. postChat learns those from the error and
+// reject the request with 400. postChatWithPolicy learns those from the error and
 // marks the model in mandatoryReasoning; from then on it gets the smallest
 // reasoning effort instead, with r.Headroom extra output tokens so the
 // thinking does not eat the caller's max_tokens budget for content. An
@@ -505,10 +505,11 @@ func (c EnhanceConfig) applyChatOptions(body map[string]any, url string, r Reaso
 	overrides.apply(body)
 }
 
-// postChat keeps retrieval helpers independent of both editors.
-// url is the /v1 base.
-func (c EnhanceConfig) postChat(ctx context.Context, url string, body map[string]any, output any) error {
-	return c.postChatWithPolicy(ctx, url, body, output, reasoningOff, "", true)
+// postQuery serves the search-time helpers (query expansion and
+// decomposition). They keep their own overrides, independent of the enhancer
+// and summary ones. url is the /v1 base.
+func (c EnhanceConfig) postQuery(ctx context.Context, url string, body map[string]any, output any, persistMandatory bool) error {
+	return c.postChatWithPolicy(ctx, url, body, output, reasoningOff, c.QueryOverrides, persistMandatory)
 }
 
 type httpClientKey struct{}
