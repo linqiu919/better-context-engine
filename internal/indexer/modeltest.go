@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/linqiu919/better-context-engine/internal/domain"
@@ -29,6 +31,9 @@ type ModelCheck struct {
 	OK     bool   `json:"ok"`
 	Ms     int64  `json:"ms"`
 	Detail string `json:"detail"`
+	// Output is what the model actually answered to a realistic sample; only
+	// SampleModels fills it.
+	Output string `json:"output,omitempty"`
 }
 
 const modelTestTTL = 20 * time.Second
@@ -104,6 +109,10 @@ func sameProbeOrigin(targetURL, savedURL string) bool {
 	b, okB := normalizedOrigin(savedURL)
 	return okA && okB && a == b
 }
+
+// SameServiceOrigin reports whether two service URLs share scheme, host and
+// port, so a key entered for one may be sent to the other.
+func SameServiceOrigin(a, b string) bool { return sameProbeOrigin(a, b) }
 
 var probeDialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 
@@ -280,17 +289,7 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 	if err := validateProbeURL(rs.EnhancerURL); err != nil {
 		return []ModelCheck{{Name: "enhancer", Model: rs.EnhancerModel, Detail: err.Error()}}
 	}
-	headroom := rs.EnhancerReasoningTokens
-	if headroom < 0 || (headroom == 0 && strings.TrimSpace(rs.EnhancerReasoningEffort) == "") {
-		headroom = reasoningHeadroom
-	}
-	cfg := EnhanceConfig{
-		URL:       rs.EnhancerURL,
-		Model:     rs.EnhancerModel,
-		APIKeys:   s.probeKeys(ctx, rs.EnhancerAPIKey, rs.EnhancerURL, "enhancer_api_key", "enhancer_url", s.defaults.EnhancerURL),
-		Providers: ParseProviderList(strings.Join(rs.EnhancerProviders, ",")),
-		Reasoning: Reasoning{Effort: strings.TrimSpace(rs.EnhancerReasoningEffort), Headroom: headroom},
-	}
+	cfg := s.languageProbeConfig(ctx, rs)
 	chat := func(model string, reasoning Reasoning, overrides string) func(context.Context) (string, error) {
 		return func(ctx context.Context) (string, error) {
 			url := strings.TrimSuffix(cfg.URL, "/")
@@ -330,6 +329,174 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 		checks = append(checks, runCheck(ctx, "summary", summary, chat(summary, reasoningOff, rs.SummaryOverrides)))
 	}
 	return checks
+}
+
+func (s *Service) languageProbeConfig(ctx context.Context, rs domain.RetrievalSettings) EnhanceConfig {
+	headroom := rs.EnhancerReasoningTokens
+	if headroom < 0 || (headroom == 0 && strings.TrimSpace(rs.EnhancerReasoningEffort) == "") {
+		headroom = reasoningHeadroom
+	}
+	return EnhanceConfig{
+		URL:            rs.EnhancerURL,
+		Model:          rs.EnhancerModel,
+		APIKeys:        s.probeKeys(ctx, rs.EnhancerAPIKey, rs.EnhancerURL, "enhancer_api_key", "enhancer_url", s.defaults.EnhancerURL),
+		QueryOverrides: rs.QueryOverrides,
+		Providers:      ParseProviderList(strings.Join(rs.EnhancerProviders, ",")),
+		Reasoning:      Reasoning{Effort: strings.TrimSpace(rs.EnhancerReasoningEffort), Headroom: headroom},
+	}
+}
+
+// Sample inputs of the search-helper probes. The query is in a spaceless
+// script because only such queries are expanded.
+const (
+	sampleQuery  = "登录失败次数过多时在哪里限制重试？"
+	samplePrompt = "登录接口有时候很慢，帮我看看怎么优化"
+	sampleReadme = "### 1 — README.md\n# Payment gateway\nReceives card payments over HTTP, validates them and forwards them to the acquiring bank. Run `make dev` to start it with a local Postgres.\n\n"
+)
+
+// TestQueryHelpers runs the two search-time helper calls with their real
+// prompts and token limits: a one-word ping cannot reveal an answer truncated
+// by thinking, which is how these calls usually fail.
+func (s *Service) TestQueryHelpers(ctx context.Context, rs domain.RetrievalSettings) []ModelCheck {
+	if strings.TrimSpace(rs.EnhancerURL) == "" || validateProbeURL(rs.EnhancerURL) != nil {
+		return nil // TestLanguageModels already reports the URL.
+	}
+	cfg := s.languageProbeConfig(ctx, rs)
+	return runChecks(expansionCheck(ctx, cfg, sampleQuery), decomposeCheck(ctx, cfg, sampleQuery))
+}
+
+func runChecks(checks ...func() ModelCheck) []ModelCheck {
+	out := make([]ModelCheck, len(checks))
+	var wg sync.WaitGroup
+	for i, check := range checks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = check()
+		}()
+	}
+	wg.Wait()
+	return out
+}
+
+// outputCheck is runCheck for probes that also return the model's answer.
+func outputCheck(ctx context.Context, name, model string, probe func(context.Context) (detail, output string, err error)) func() ModelCheck {
+	return func() ModelCheck {
+		output := ""
+		check := runCheck(ctx, name, model, func(ctx context.Context) (string, error) {
+			detail, out, err := probe(ctx)
+			output = out
+			return detail, err
+		})
+		check.Output = output
+		return check
+	}
+}
+
+func finishError(finish string) error {
+	if finishedCleanly(finish) {
+		return nil
+	}
+	return fmt.Errorf("the answer is incomplete (finish_reason %s): raise max_tokens or reduce thinking in the parameter overrides", finish)
+}
+
+func expansionCheck(ctx context.Context, cfg EnhanceConfig, query string) func() ModelCheck {
+	return outputCheck(ctx, "expansion", cfg.Model, func(ctx context.Context) (string, string, error) {
+		started := time.Now()
+		expansion, finish, _, err := callExpansion(ctx, cfg, query, false)
+		if err != nil {
+			return "", "", err
+		}
+		output := strings.TrimSpace(strings.Join(expansion.Terms, " ") + "\n" + expansion.RerankQuery)
+		if err := finishError(finish); err != nil {
+			return "", output, err
+		}
+		if len(expansion.Terms) == 0 || expansion.RerankQuery == "" {
+			return "", output, fmt.Errorf("the model did not return the expected JSON with terms and an English restatement")
+		}
+		detail := fmt.Sprintf("%d terms and a restatement", len(expansion.Terms))
+		if time.Since(started) > searchBudget {
+			detail += fmt.Sprintf("; slower than the %s search budget, so searches would rarely use it", searchBudget)
+		}
+		return detail, output, nil
+	})
+}
+
+func decomposeCheck(ctx context.Context, cfg EnhanceConfig, query string) func() ModelCheck {
+	return outputCheck(ctx, "decompose", cfg.Model, func(ctx context.Context) (string, string, error) {
+		started := time.Now()
+		subs, finish, err := callDecompose(ctx, cfg, query, false)
+		if err != nil {
+			return "", "", err
+		}
+		output := strings.Join(subs, "\n")
+		if err := finishError(finish); err != nil {
+			return "", output, err
+		}
+		if len(subs) == 0 {
+			return "", output, fmt.Errorf("the model returned no sub-queries")
+		}
+		detail := fmt.Sprintf("%d sub-queries", len(subs))
+		if time.Since(started) > searchBudget {
+			detail += fmt.Sprintf("; slower than the %s search budget, so searches would rarely use it", searchBudget)
+		}
+		return detail, output, nil
+	})
+}
+
+// SampleModels exercises the named model paths ("embedding", "reranker",
+// "enhancer", "expansion", "decompose", "summary") on realistic inputs and
+// returns what the models answered. ctx must carry WithTrialSettings, and rs
+// must describe the same settings; empty query and prompt use the samples.
+func (s *Service) SampleModels(ctx context.Context, rs domain.RetrievalSettings, names []string, query, prompt string) []ModelCheck {
+	if query == "" {
+		query = sampleQuery
+	}
+	if prompt == "" {
+		prompt = samplePrompt
+	}
+	cfg := s.enhanceConfig(ctx)
+	var checks []func() ModelCheck
+	if slices.Contains(names, "enhancer") {
+		checks = append(checks, outputCheck(ctx, "enhancer", cfg.Model, func(ctx context.Context) (string, string, error) {
+			text, finish, err := s.enhancePrompt(ctx, "", WorkspaceMeta{}, prompt, nil)
+			if err == nil {
+				err = finishError(finish)
+			}
+			return "rewrote the sample prompt (without codebase context)", text, err
+		}))
+	}
+	if slices.Contains(names, "expansion") {
+		checks = append(checks, expansionCheck(ctx, cfg, query))
+	}
+	if slices.Contains(names, "decompose") {
+		checks = append(checks, decomposeCheck(ctx, cfg, query))
+	}
+	if slices.Contains(names, "summary") && cfg.summariesEnabled() {
+		checks = append(checks, outputCheck(ctx, "summary", cfg.summaryModel(), func(ctx context.Context) (string, string, error) {
+			parsed, finish, err := callSummaries(ctx, cfg, sampleReadme, 1, false)
+			if err != nil {
+				return "", "", err
+			}
+			if err := finishError(finish); err != nil {
+				return "", parsed[0], err
+			}
+			if parsed[0] == "" {
+				return "", "", fmt.Errorf("the model did not return a summary in the expected format")
+			}
+			return "summarized the sample file", parsed[0], nil
+		}))
+	}
+	out := runChecks(checks...)
+	wantEmbedding, wantReranker := slices.Contains(names, "embedding"), slices.Contains(names, "reranker")
+	if wantEmbedding || wantReranker {
+		for _, c := range s.TestSemanticModels(ctx, rs) {
+			if c.Name == "embedding" && wantEmbedding || c.Name == "reranker" && wantReranker {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }
 
 func truncateRunes(s string, limit int) string {

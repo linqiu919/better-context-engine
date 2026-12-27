@@ -503,6 +503,9 @@ type RetrievalSettings struct {
 	SummaryModel      string `json:"summary_model"`
 	EnhancerOverrides string `json:"enhancer_overrides"`
 	SummaryOverrides  string `json:"summary_overrides"`
+	// QueryOverrides applies to the search-time helper calls: query expansion
+	// and broad-query decomposition. Empty keeps their built-in parameters.
+	QueryOverrides string `json:"query_overrides"`
 	// SummaryBudget caps LLM summary calls per embedding round; 0 keeps only
 	// the free rule-based file descriptions.
 	SummaryBudget int `json:"summary_budget"`

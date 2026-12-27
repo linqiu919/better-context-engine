@@ -40,7 +40,7 @@ func (s *Service) sharedExpansion(ctx context.Context, query string) queryExpans
 	if !cfg.enabled() {
 		return queryExpansion{}
 	}
-	raw, _ := json.Marshal([]any{gen, cfg.URL, cfg.Model, cfg.Providers, query})
+	raw, _ := json.Marshal([]any{gen, cfg.URL, cfg.Model, cfg.Providers, cfg.QueryOverrides, query})
 	digest := sha256.Sum256(raw)
 	key := string(digest[:])
 	p.mu.Lock()
