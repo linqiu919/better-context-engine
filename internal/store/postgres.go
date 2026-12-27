@@ -2607,6 +2607,7 @@ func (p *Postgres) SetSettings(ctx context.Context, values map[string]string) er
 }
 
 const schema = `
+CREATE TABLE IF NOT EXISTS config_revisions (id bigserial PRIMARY KEY, status text NOT NULL, data text NOT NULL, created_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS users (id text PRIMARY KEY, username text UNIQUE NOT NULL, role text NOT NULL, disabled boolean NOT NULL DEFAULT false, password_hash text NOT NULL, created_at timestamptz NOT NULL, last_active_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token_hash text PRIMARY KEY, csrf_token text NOT NULL, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions(user_id);

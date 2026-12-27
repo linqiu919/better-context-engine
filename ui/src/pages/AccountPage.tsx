@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
-import { Check, Copy } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { BceProject, QuotaStatus, User } from '../types'
 import { useI18n } from '../i18n'
@@ -8,67 +7,29 @@ import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { QuotaBar } from '../components/QuotaBar'
-import { useCopy } from '../hooks/useCopy'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
-import { bytes, formatDate, maskToken, projectLabel } from '../lib/format'
-import { ApiTokensPanel } from './ApiTokensPanel'
+import { bytes, formatDate, projectLabel } from '../lib/format'
+import { AccessTokensPanel } from './AccessTokensPanel'
 
 export function AccountPage({user}:{user:User}){
   const {t,language}=useI18n()
-  // Token states: loading → present ('' = none yet) | unknown (fetch failed).
-  // An unknown token must not offer "Generate": generating revokes whatever
-  // token the user's clients are already using.
-  const token=useResource(()=>api<{token:string}>('/api/v1/me/ace-token').then(v=>v.token),[])
-  const bceToken=token.data??''
-  const [busy,setBusy]=useState(false)
-  const [genError,setGenError]=useState('')
-  const [confirmRegen,setConfirmRegen]=useState(false)
-  const [copied,copy]=useCopy()
   const quotaRes=useResource(()=>api<QuotaStatus>('/api/v1/me/quota'),[])
   const quota=quotaRes.data
-  const generate=async()=>{
-    if(busy)return
-    setBusy(true);setGenError('')
-    try{const v=await api<{token:string}>('/api/v1/me/ace-token',{method:'POST'});token.setData(v.token);setConfirmRegen(false)}
-    catch(e){setGenError((e as Error).message)}
-    finally{setBusy(false)}
-  }
   return <>
     <PageHeader title={t('Account settings')} description={t('Local identity and session details.')}/>
-    <div className="account-columns">
-      <Panel title={t('Profile')}>
-        <div className="account-card">
-          <span className="avatar large">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
-          <div>
-            <h2>{user.linuxdo_username||user.username}{user.linuxdo_id!=null&&user.trust_level!=null&&<span className="trust-badge">Lv{user.trust_level}</span>}</h2>
-            <p>{t('Role')}: <code className="inline-code">{t(user.role)}</code></p>
-            <small>{t('Created')} {formatDate(user.created_at,language)} · {t('Last active prefix')} {formatDate(user.last_active_at,language)}</small>
-          </div>
+    <Panel title={t('Profile')}>
+      <div className="account-card">
+        <span className="avatar large">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
+        <div>
+          <h2>{user.linuxdo_username||user.username}{user.linuxdo_id!=null&&user.trust_level!=null&&<span className="trust-badge">Lv{user.trust_level}</span>}</h2>
+          <p>{t('Role')}: <code className="inline-code">{t(user.role)}</code></p>
+          <small>{t('Created')} {formatDate(user.created_at,language)} · {t('Last active prefix')} {formatDate(user.last_active_at,language)}</small>
         </div>
-      </Panel>
-      <RetrievalPrefPanel user={user}/>
-    </div>
+      </div>
+    </Panel>
     <div className="account-columns">
-      <Panel title={t('BCE token')}>
-        <p className="settings-intro">{t('Personal token for MCP / BCE clients. Generating a new token invalidates the previous one.')}</p>
-        {token.data===null
-          ?token.error?<LoadError error={token.error} onRetry={token.reload}/>:<Loading/>
-          :bceToken
-          ?<div className="token-row">
-            <code className="inline-code">{maskToken(bceToken)}</code>
-            <button type="button" className="icon-button" onClick={()=>copy(bceToken)} aria-label={t('Copy token')} title={t(copied?'Copied':'Copy token')}>{copied?<Check size={14}/>:<Copy size={14}/>}</button>
-            {copied&&<small className="token-copied">{t('Copied')}</small>}
-          </div>
-          :<p className="settings-intro">{t('No token generated yet.')}</p>}
-        {genError&&!confirmRegen&&<p className="form-error">{genError}</p>}
-        {token.data!==null&&<div className="settings-actions"><Button auto loading={busy} onClick={()=>bceToken?setConfirmRegen(true):void generate()}>{t(bceToken?'Regenerate BCE token':'Generate BCE token')}</Button></div>}
-        {confirmRegen&&<ConfirmModal
-          title={t('Regenerate BCE token')}
-          text={t('The current token stops working immediately; every MCP / BCE client using it must be updated with the new one.')}
-          confirmLabel={t('Regenerate')} danger busy={busy} error={genError}
-          onCancel={()=>{setConfirmRegen(false);setGenError('')}} onConfirm={()=>void generate()}/>}
-      </Panel>
+      <RetrievalPrefPanel user={user}/>
       <Panel title={t('Usage & limits')}>
         {!quota?quotaRes.error?<LoadError error={quotaRes.error} onRetry={quotaRes.reload}/>:<Loading/>
         :quota.unlimited?<p className="settings-intro">{t('Administrator accounts are not subject to quotas.')}</p>
@@ -84,7 +45,7 @@ export function AccountPage({user}:{user:User}){
         <AutoPurgeSection user={user}/>
       </Panel>
     </div>
-    <ApiTokensPanel/>
+    <AccessTokensPanel admin={user.role==='admin'}/>
   </>
 }
 
