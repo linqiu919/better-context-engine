@@ -96,7 +96,7 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 
 - **Retrieval & caching** – RRF hybrid recall, cross-encoder reranking, stateless `path_prefix`/`exclude_paths` filters, `<more_candidates>` truncated-hit clues, request single-flight coalescing, and optional Redis snapshot-level result caching.
 - **Indexing & lifecycle** – tree-sitter AST chunking (8 language grammars, method-level, regex/window fallback), model-isolated vector storage with automatic backfill on model switch, and configurable idle project cleanup (60 days default).
-- **Access & security** – ace-tool-rs-compatible endpoints (`/blobs/missing`, `/batch-upload`, `/checkpoint-blobs`, `/agents/codebase-retrieval`, `/prompt-enhancer`), personal (`bce_`) and scoped API (`bcek_`) tokens stored as SHA-256, per-user RPM/daily/storage quotas, optional email-code sign-up (Turnstile, domain allowlist) & LinuxDo OAuth, Argon2id passwords, CSRF protection, RBAC, and audit log.
+- **Access & security** – ace-tool-rs-compatible endpoints (`/blobs/missing`, `/batch-upload`, `/checkpoint-blobs`, `/agents/codebase-retrieval`, `/prompt-enhancer`), personal (`bce_`) and scoped access (`bcek_`) tokens stored as SHA-256, per-user RPM/daily/storage quotas, optional email-code sign-up (Turnstile, domain allowlist) & LinuxDo OAuth, Argon2id passwords, CSRF protection, RBAC, and audit log.
 - **Stack at a glance** – Go 1.26 (CGO, tree-sitter) + embedded React 17 console · PostgreSQL 16 + pgvector, or SQLite (experimental), with optional Redis · multi-arch Docker image (`amd64` / `arm64`, port `18181`) · ecosystem: [bce-tool](https://github.com/linqiu919/bce-tool-rs) (MCP / CLI) and [dsh-bce](https://github.com/linqiu919/dsh-bce) (DeepSeek Harness prompt enhancer).
 
 ---
@@ -159,7 +159,9 @@ Point either integration at your BCE deployment — the first retrieval automati
 | Token type | Prefix | Scope & attribution |
 | :--- | :--- | :--- |
 | **Personal token** | `bce_...` | Full access (generated in Account settings); usage, quotas, and enhancement context follow the user |
-| **Restricted API token** | `bcek_...` | Cloud projects only (shown once); scoped to `search` / `ingest`, optional project allowlist, expiry, and revocation |
+| **Restricted access token** | `bcek_...` | Shown once; limited to `search` / `ingest` on cloud projects, or `config_read` / `config_write` for the configuration MCP endpoint (administrators only), with optional project allowlist, expiry, and revocation |
+
+**Configuration over MCP.** An administrator's agent can connect to `<BCE_BASE_URL>/mcp` (streamable HTTP, `Authorization: Bearer <token>`) to view, test, tune, change, and reset the retrieval configuration. In **Account settings → Access tokens**, create a token with the purpose *Let an agent manage the configuration*. Ranking changes need a tuning run without regressions, service addresses and the embedding model wait for confirmation under **System settings**, and API keys are never exposed.
 
 ---
 

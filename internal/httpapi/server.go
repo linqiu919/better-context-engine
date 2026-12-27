@@ -76,6 +76,10 @@ type Server struct {
 	// token ID -> time of the last recorded use.
 	tokenTouched sync.Map
 
+	// configJobs holds the tuning runs and daily limits of the MCP
+	// configuration tools (configtune.go).
+	configJobs configJobs
+
 	// gitWake signals the single-concurrency remote Git sync worker.
 	gitWake chan struct{}
 
@@ -122,13 +126,14 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.HandleFunc("GET /api/v1/auth/linuxdo", s.linuxdoStart)
 	mux.HandleFunc("GET /api/v1/auth/linuxdo/callback", s.linuxdoCallback)
 	// Token-authenticated BCE endpoints. Every route declares the scope a
-	// restricted API token needs; personal BCE tokens hold every scope.
+	// restricted API token needs; personal BCE tokens hold search and ingest.
 	mux.Handle("POST /batch-upload", s.bceRoute(domain.ScopeIngest, s.batchUpload))
 	mux.Handle("POST /blobs/missing", s.bceRoute(domain.ScopeIngest, s.blobsMissing))
 	mux.Handle("POST /checkpoint-blobs", s.bceRoute(domain.ScopeIngest, s.checkpointBlobs))
 	mux.Handle("POST /projects/{id}/publish", s.bceRoute(domain.ScopeIngest, s.publishManagedProject))
 	mux.Handle("POST /agents/codebase-retrieval", s.bceRoute(domain.ScopeSearch, s.bceSearch))
 	mux.Handle("POST /prompt-enhancer", s.bceRoute(domain.ScopeSearch, s.promptEnhance))
+	mux.Handle("/mcp", s.bceRoute(domain.ScopeConfigRead, s.newMCPHandler()))
 	// Remote Git webhooks authenticate via per-project HMAC/token and must stay
 	// outside /api/v1 Session and CSRF middleware.
 	mux.HandleFunc("POST /webhooks/git/{id}", s.gitWebhook)
@@ -192,6 +197,11 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/admin/settings/retrieval", s.adminOnly(s.getRetrievalSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/retrieval", s.adminOnly(s.updateRetrievalSettings))
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/test", s.adminOnly(s.testRetrievalSettings))
+	api.HandleFunc("GET /api/v1/admin/settings/retrieval/revisions", s.adminOnly(s.configRevisions))
+	api.HandleFunc("POST /api/v1/admin/settings/retrieval/stable", s.adminOnly(s.markStableConfig))
+	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/approve", s.adminOnly(s.approveConfigRevision))
+	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/reject", s.adminOnly(s.rejectConfigRevision))
+	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/restore", s.adminOnly(s.restoreConfigRevision))
 	api.HandleFunc("GET /api/v1/admin/settings/system", s.adminOnly(s.getSystemSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/system", s.adminOnly(s.updateSystemSettings))
 	api.HandleFunc("GET /api/v1/admin/announcements", s.adminOnly(s.adminListAnnouncements))

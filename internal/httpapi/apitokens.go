@@ -23,6 +23,8 @@ const apiTokenPrefix = "bcek_"
 const (
 	maxAPITokens        = 20
 	apiTokenTouchPeriod = 5 * time.Minute
+	// maxConfigWriteDays bounds tokens that may change the configuration.
+	maxConfigWriteDays = 30
 )
 
 const grantKey contextKey = "token_grant"
@@ -31,6 +33,8 @@ const grantKey contextKey = "token_grant"
 // token; personal-token requests carry none.
 type tokenGrant struct {
 	tokenID    string
+	name       string
+	scopes     []string
 	projectIDs []string
 }
 
@@ -49,13 +53,15 @@ func restrictedGrant(r *http.Request) *tokenGrant {
 
 // bceRoute authenticates a token-protected BCE endpoint. Every route declares
 // the scope it needs, so a new endpoint cannot be registered without one.
-// Personal "bce_" tokens hold every scope; restricted "bcek_" tokens must be
+// Personal "bce_" tokens hold search and ingest; restricted "bcek_" tokens must be
 // unrevoked, unexpired, owned by an enabled user and carry the scope, and a
 // {id} path value must be one of their projects. Unknown tokens get 401.
+// The config scopes additionally need an owner who is an administrator now.
 func (s *Server) bceRoute(scope string, handler http.HandlerFunc) http.Handler {
-	if scope != domain.ScopeSearch && scope != domain.ScopeIngest {
+	if !slices.Contains(tokenScopes, scope) {
 		panic("bceRoute: unknown scope " + scope)
 	}
+	config := isConfigScope(scope)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if got == "" {
@@ -74,7 +80,7 @@ func (s *Server) bceRoute(scope string, handler http.HandlerFunc) http.Handler {
 				writeErrorCode(w, http.StatusUnauthorized, errInvalidToken, "invalid BCE token")
 				return
 			}
-			grant := &tokenGrant{tokenID: tok.ID, projectIDs: tok.ProjectIDs}
+			grant := &tokenGrant{tokenID: tok.ID, name: tok.Name, scopes: tok.Scopes, projectIDs: tok.ProjectIDs}
 			if !tok.HasScope(scope) {
 				writeErrorCode(w, http.StatusForbidden, errTokenScope, "API token lacks the "+scope+" scope")
 				return
@@ -92,6 +98,14 @@ func (s *Server) bceRoute(scope string, handler http.HandlerFunc) http.Handler {
 				writeErrorCode(w, http.StatusUnauthorized, errInvalidToken, "invalid BCE token")
 				return
 			}
+			if config {
+				writeErrorCode(w, http.StatusForbidden, errTokenScope, "personal tokens cannot manage the configuration; create an access token for that in the console")
+				return
+			}
+		}
+		if config && user.Role != domain.RoleAdmin {
+			writeErrorCode(w, http.StatusForbidden, errTokenScope, "administrator access required")
+			return
 		}
 		handler(w, r.WithContext(context.WithValue(indexer.WithMetricUser(ctx, user.ID), userKey, user)))
 	})
@@ -115,6 +129,12 @@ func (s *Server) touchAPIToken(id string) {
 		defer cancel()
 		_ = s.store.TouchAPIToken(ctx, id, now)
 	}()
+}
+
+var tokenScopes = []string{domain.ScopeSearch, domain.ScopeIngest, domain.ScopeConfigRead, domain.ScopeConfigWrite}
+
+func isConfigScope(scope string) bool {
+	return scope == domain.ScopeConfigRead || scope == domain.ScopeConfigWrite
 }
 
 func (s *Server) myAPITokens(w http.ResponseWriter, r *http.Request) {
@@ -145,8 +165,12 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 	}
 	scopes := []string{}
 	for _, sc := range req.Scopes {
-		if sc != domain.ScopeSearch && sc != domain.ScopeIngest {
+		if !slices.Contains(tokenScopes, sc) {
 			writeError(w, http.StatusBadRequest, "unknown token scope")
+			return
+		}
+		if isConfigScope(sc) && user.Role != domain.RoleAdmin {
+			writeError(w, http.StatusForbidden, "only administrators can create tokens that manage the configuration")
 			return
 		}
 		if !slices.Contains(scopes, sc) {
@@ -157,8 +181,16 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "select at least one token scope")
 		return
 	}
+	canWriteConfig := slices.Contains(scopes, domain.ScopeConfigWrite)
+	if canWriteConfig && !slices.Contains(scopes, domain.ScopeConfigRead) {
+		scopes = append(scopes, domain.ScopeConfigRead)
+	}
 	if !slices.Contains([]int{0, 30, 90, 365}, req.ExpiresDays) {
 		writeError(w, http.StatusBadRequest, "invalid token lifetime")
+		return
+	}
+	if canWriteConfig && (req.ExpiresDays == 0 || req.ExpiresDays > maxConfigWriteDays) {
+		writeError(w, http.StatusBadRequest, "tokens that can change the configuration must expire within 30 days")
 		return
 	}
 	projects := []string{}

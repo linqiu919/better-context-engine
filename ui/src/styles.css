@@ -3946,7 +3946,8 @@ html[lang="en"] .slogan em { font-size: .8em; }
 .page-account .pref-row { padding: 7px 11px; }
 .page-account .pref-row input { height: 30px; }
 .page-account .account-columns { gap: 14px; }
-.page-account > .account-columns + .account-columns { margin-top: 14px; }
+.page-account > .panel + .account-columns,
+.page-account > .account-columns + .panel { margin-top: 14px; }
 
 /* 账户页「检索设置」卡：label 与输入框同行，提示走紧凑列表。 */
 .pref-row {
@@ -4025,7 +4026,8 @@ html[lang="en"] .slogan em { font-size: .8em; }
   transition: border-color .15s, color .15s, background .15s;
 }
 .purge-days button:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); }
-.purge-days button.active { background: var(--text); border-color: var(--text); color: var(--inverse); }
+.purge-days button.active,
+.purge-days button.active:hover:not(:disabled) { background: var(--text); border-color: var(--text); color: var(--inverse); }
 .purge-days button:disabled { cursor: default; }
 .purge-days.off button { opacity: .55; }
 .purge-days.off button:hover:not(:disabled) { opacity: 1; }
@@ -4139,7 +4141,7 @@ html[lang="en"] .slogan em { font-size: .8em; }
 .guide-panel { margin-bottom: 12px; }
 .guide-panel pre { max-height: 260px; font-size: 11.5px; }
 
-/* API tokens panel (account page). */
+/* Access tokens panel (account page). */
 .token-table td { vertical-align: middle; }
 .token-created { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
 .scope-pills { display: flex; gap: 4px; flex-wrap: wrap; }
@@ -4152,5 +4154,24 @@ html[lang="en"] .slogan em { font-size: .8em; }
 }
 .scope-pill.search { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 40%, var(--line)); }
 .scope-pill.ingest { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
+.scope-pill.config_read { color: var(--text); }
+.scope-pill.config_write { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, var(--line)); }
+.scope-choice { flex-wrap: wrap; }
 .scope-choice button { height: 28px; padding: 0 14px; }
 .token-reveal { margin: 14px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); }
+
+/* Retrieval configuration history (system settings). */
+.settings-popup-host + .panel { margin-top: 18px; }
+.config-pending { margin-bottom: 14px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line)); border-radius: var(--radius-sm); background: var(--surface-2); }
+.config-pending-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.config-pending-head small { font-size: 11px; color: var(--muted); }
+.config-pending > p { margin: 8px 0 0; font-size: 12px; }
+.config-changes { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.config-changes li { font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.config-changes li::before { content: none; }
+.config-changes code { font: 11px var(--font-mono); margin-right: 8px; }
+.config-changes span { color: var(--muted); }
+.config-table td { vertical-align: top; }
+.config-table .config-changes { margin-top: 2px; }
+.config-decision { max-height: calc(100vh - 48px); overflow-y: auto; }
+.config-decision .modal-field input { height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: 12px var(--font-mono); }

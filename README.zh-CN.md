@@ -96,7 +96,7 @@ BCE 内置控制台（`go:embed` 嵌入，支持中英双语与明暗主题）�
 
 - **检索与缓存** – RRF 三路融合、交叉编码器重排、无状态 `path_prefix`/`exclude_paths` 路径过滤、输出尾 `<more_candidates>` 截断候选线索、并发相同请求自动合并（single-flight），配置 Redis 后支持同快照结果缓存。
 - **索引与生命周期** – tree-sitter AST 结构分块（8 种语言方法级 grammar，正则与滑窗兜底）、按模型 ID 隔离向量且换模型自动补嵌、闲置项目自动清理（默认 60 天，用户可在账户设置中调整或关闭）。
-- **接入与安全** – 兼容 ace-tool-rs 类客户端（`/blobs/missing`、`/batch-upload`、`/checkpoint-blobs`、`/agents/codebase-retrieval`、`/prompt-enhancer`），个人令牌（`bce_`）与受限 API 令牌（`bcek_`）仅存 SHA-256，支持每用户 RPM / 日配额 / 存储上限、可选邮箱验证码注册（Turnstile、域名白名单）与 LinuxDo OAuth、Argon2id 密码、CSRF、RBAC 与审计日志。
+- **接入与安全** – 兼容 ace-tool-rs 类客户端（`/blobs/missing`、`/batch-upload`、`/checkpoint-blobs`、`/agents/codebase-retrieval`、`/prompt-enhancer`），个人令牌（`bce_`）与受限访问令牌（`bcek_`）仅存 SHA-256，支持每用户 RPM / 日配额 / 存储上限、可选邮箱验证码注册（Turnstile、域名白名单）与 LinuxDo OAuth、Argon2id 密码、CSRF、RBAC 与审计日志。
 - **技术栈与生态** – Go 1.26（CGO，tree-sitter）+ 嵌入式 React 17 控制台 · PostgreSQL 16 + pgvector，或 SQLite（实验性）（可选 Redis） · 多架构镜像（`amd64` / `arm64`，端口 `18181`） · 配套生态：[bce-tool](https://github.com/linqiu919/bce-tool-rs)（MCP / CLI）、[dsh-bce](https://github.com/linqiu919/dsh-bce)（DeepSeek Harness 一键提示增强插件）。
 
 ---
@@ -159,7 +159,9 @@ BOOTSTRAP_ADMIN_PASSWORD=development-admin-password DEMO_DATA=true go run ./cmd/
 | 令牌类型 | 前缀 | 权限与归属 |
 | :--- | :--- | :--- |
 | **个人令牌** | `bce_...` | 全权限（账户设置页生成）；用量、配额与增强上下文归属调用用户 |
-| **受限 API 令牌** | `bcek_...` | 仅可访问云端项目（明文仅展示一次）；支持按 `search` / `ingest` 权限、项目白名单、有效期细粒度管控并随时吊销 |
+| **受限访问令牌** | `bcek_...` | 明文仅展示一次；可授予云端项目的 `search` / `ingest` 权限，或配置 MCP 入口的 `config_read` / `config_write` 权限（仅管理员），支持项目白名单、有效期与随时吊销 |
+
+**通过 MCP 管理配置**：管理员的 Agent 可连接 `<BCE_BASE_URL>/mcp`（Streamable HTTP，`Authorization: Bearer <令牌>`），查看、测试、调优、修改和重置检索配置。在 **账户设置 → 访问令牌** 新建令牌，用途选「让 Agent 管理配置」。影响排序的修改须先通过调优对比；服务地址和向量模型须在 **系统设置** 中确认；API Key 始终不可见。
 
 ---
 

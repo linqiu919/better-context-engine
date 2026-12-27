@@ -529,7 +529,8 @@ func trimNonEmpty(values []string) []string {
 	return out
 }
 
-func (s *Server) executeEvalCases(w http.ResponseWriter, r *http.Request, cases []evalCaseInput, rawCases []domain.EvalCase, maxOutput int, snapshotID string, runSearch func(ctx context.Context, query string, filter indexer.SearchFilter) (indexer.SearchResponse, error)) ([]evalCaseResult, map[string]any, bool) {
+// prepareEvalCases trims the expectations and parses the path filters.
+func prepareEvalCases(cases []evalCaseInput) ([]evalCaseInput, []indexer.SearchFilter, error) {
 	cleaned := make([]evalCaseInput, len(cases))
 	filters := make([]indexer.SearchFilter, len(cases))
 	for i, c := range cases {
@@ -537,78 +538,103 @@ func (s *Server) executeEvalCases(w http.ResponseWriter, r *http.Request, cases 
 		c.ExpectedSymbols = trimNonEmpty(c.ExpectedSymbols)
 		c.ExpectedKeywords = trimNonEmpty(c.ExpectedKeywords)
 		if strings.TrimSpace(c.Query) == "" || (len(c.ExpectedPaths) == 0 && len(c.ExpectedSymbols) == 0 && len(c.ExpectedKeywords) == 0) {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("case %d: query and at least one expected path, symbol or keyword are required", i+1))
-			return nil, nil, false
+			return nil, nil, fmt.Errorf("case %d: query and at least one expected path, symbol or keyword are required", i+1)
 		}
 		f, err := indexer.NormalizeSearchFilter(c.PathPrefix, c.ExcludePaths)
 		if err != nil {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("case %d: %s", i+1, err.Error()))
-			return nil, nil, false
+			return nil, nil, fmt.Errorf("case %d: %s", i+1, err.Error())
 		}
 		cleaned[i] = c
 		filters[i] = f
 	}
-	cases = cleaned
-	results := make([]evalCaseResult, 0, len(cases))
+	return cleaned, filters, nil
+}
+
+// scoreEvalCase compares one search with the case's expectations.
+func scoreEvalCase(c evalCaseInput, search indexer.SearchResponse) evalCaseResult {
+	item := evalCaseResult{
+		Case: domain.EvalCase{
+			ID:               c.ID,
+			Query:            c.Query,
+			ExpectedPaths:    c.ExpectedPaths,
+			ExpectedSymbols:  c.ExpectedSymbols,
+			ExpectedKeywords: c.ExpectedKeywords,
+		},
+		Name:           c.Name,
+		MatchedPaths:   []string{},
+		MissedPaths:    []string{},
+		MatchedSymbols: []string{},
+		MissedSymbols:  []string{},
+		TokenEstimate:  search.TokenEstimate,
+		DurationMS:     search.DurationMS,
+		Degraded:       search.Degraded,
+	}
+	if len(c.ExpectedPaths) > 0 {
+		for _, expected := range c.ExpectedPaths {
+			matched := ""
+			for _, hit := range search.Hits {
+				if hit.Path == expected || strings.HasSuffix(hit.Path, expected) {
+					matched = hit.Path
+					break
+				}
+			}
+			if matched != "" {
+				item.MatchedPaths = append(item.MatchedPaths, matched)
+			} else {
+				item.MissedPaths = append(item.MissedPaths, expected)
+			}
+		}
+		item.PathHit = len(item.MatchedPaths) > 0
+		item.AllPathsHit = len(item.MissedPaths) == 0
+		item.PathCoverage = float64(len(item.MatchedPaths)) / float64(len(c.ExpectedPaths))
+	}
+	if len(c.ExpectedSymbols) > 0 {
+		for _, expected := range c.ExpectedSymbols {
+			if evalSymbolMatched(search.Hits, expected) {
+				item.MatchedSymbols = append(item.MatchedSymbols, expected)
+			} else {
+				item.MissedSymbols = append(item.MissedSymbols, expected)
+			}
+		}
+		item.AllSymbolsHit = len(item.MissedSymbols) == 0
+		item.SymbolCoverage = float64(len(item.MatchedSymbols)) / float64(len(c.ExpectedSymbols))
+	}
+	if len(c.ExpectedKeywords) > 0 {
+		lowered := strings.ToLower(search.FormattedRetrieval)
+		matched := 0
+		for _, keyword := range c.ExpectedKeywords {
+			if strings.Contains(lowered, strings.ToLower(keyword)) {
+				matched++
+			}
+		}
+		item.KeywordRecall = float64(matched) / float64(len(c.ExpectedKeywords))
+	}
+	complete := true
+	if len(c.ExpectedPaths) > 0 && !item.AllPathsHit {
+		complete = false
+	}
+	if len(c.ExpectedSymbols) > 0 && !item.AllSymbolsHit {
+		complete = false
+	}
+	if len(c.ExpectedPaths) == 0 && len(c.ExpectedSymbols) == 0 && len(c.ExpectedKeywords) > 0 && item.KeywordRecall < 1 {
+		complete = false
+	}
+	item.Complete = complete
+	return item
+}
+
+// summarizeEval aggregates the results of prepared cases.
+func summarizeEval(cases []evalCaseInput, results []evalCaseResult, maxOutput int, snapshotID string) map[string]any {
 	pathCases, pathHits, symbolCases, keywordCases, completeHits, degradedCases := 0, 0, 0, 0, 0, 0
 	pathCoverageTotal, symbolCoverageTotal, keywordTotal, latencyTotal := 0.0, 0.0, 0.0, 0.0
 	latencies := make([]float64, 0, len(cases))
-	for i, c := range cases {
-		refund, ok := s.reserveQuota(w, r, "retrieval", 0)
-		if !ok {
-			return nil, nil, false
-		}
-		search, err := runSearch(r.Context(), c.Query, filters[i])
-		if err != nil {
-			refund()
-			writeError(w, 500, err.Error())
-			return nil, nil, false
-		}
-		var dc domain.EvalCase
-		if i < len(rawCases) {
-			dc = rawCases[i]
-		} else {
-			dc = domain.EvalCase{
-				ID:               c.ID,
-				Query:            c.Query,
-				ExpectedPaths:    c.ExpectedPaths,
-				ExpectedSymbols:  c.ExpectedSymbols,
-				ExpectedKeywords: c.ExpectedKeywords,
-			}
-		}
-		item := evalCaseResult{
-			Case:           dc,
-			Name:           c.Name,
-			MatchedPaths:   []string{},
-			MissedPaths:    []string{},
-			MatchedSymbols: []string{},
-			MissedSymbols:  []string{},
-			TokenEstimate:  search.TokenEstimate,
-			DurationMS:     search.DurationMS,
-			Degraded:       search.Degraded,
-		}
-		if search.Degraded {
+	for i, item := range results {
+		c := cases[i]
+		if item.Degraded {
 			degradedCases++
 		}
 		if len(c.ExpectedPaths) > 0 {
 			pathCases++
-			for _, expected := range c.ExpectedPaths {
-				matched := ""
-				for _, hit := range search.Hits {
-					if hit.Path == expected || strings.HasSuffix(hit.Path, expected) {
-						matched = hit.Path
-						break
-					}
-				}
-				if matched != "" {
-					item.MatchedPaths = append(item.MatchedPaths, matched)
-				} else {
-					item.MissedPaths = append(item.MissedPaths, expected)
-				}
-			}
-			item.PathHit = len(item.MatchedPaths) > 0
-			item.AllPathsHit = len(item.MissedPaths) == 0
-			item.PathCoverage = float64(len(item.MatchedPaths)) / float64(len(c.ExpectedPaths))
 			if item.PathHit {
 				pathHits++
 			}
@@ -616,46 +642,17 @@ func (s *Server) executeEvalCases(w http.ResponseWriter, r *http.Request, cases 
 		}
 		if len(c.ExpectedSymbols) > 0 {
 			symbolCases++
-			for _, expected := range c.ExpectedSymbols {
-				if evalSymbolMatched(search.Hits, expected) {
-					item.MatchedSymbols = append(item.MatchedSymbols, expected)
-				} else {
-					item.MissedSymbols = append(item.MissedSymbols, expected)
-				}
-			}
-			item.AllSymbolsHit = len(item.MissedSymbols) == 0
-			item.SymbolCoverage = float64(len(item.MatchedSymbols)) / float64(len(c.ExpectedSymbols))
 			symbolCoverageTotal += item.SymbolCoverage
 		}
 		if len(c.ExpectedKeywords) > 0 {
 			keywordCases++
-			lowered := strings.ToLower(search.FormattedRetrieval)
-			matched := 0
-			for _, keyword := range c.ExpectedKeywords {
-				if strings.Contains(lowered, strings.ToLower(keyword)) {
-					matched++
-				}
-			}
-			item.KeywordRecall = float64(matched) / float64(len(c.ExpectedKeywords))
 			keywordTotal += item.KeywordRecall
 		}
-		complete := true
-		if len(c.ExpectedPaths) > 0 && !item.AllPathsHit {
-			complete = false
-		}
-		if len(c.ExpectedSymbols) > 0 && !item.AllSymbolsHit {
-			complete = false
-		}
-		if len(c.ExpectedPaths) == 0 && len(c.ExpectedSymbols) == 0 && len(c.ExpectedKeywords) > 0 && item.KeywordRecall < 1 {
-			complete = false
-		}
-		item.Complete = complete
-		if complete {
+		if item.Complete {
 			completeHits++
 		}
-		latencyTotal += search.DurationMS
-		latencies = append(latencies, search.DurationMS)
-		results = append(results, item)
+		latencyTotal += item.DurationMS
+		latencies = append(latencies, item.DurationMS)
 	}
 	summary := map[string]any{
 		"cases":          len(cases),
@@ -682,7 +679,34 @@ func (s *Server) executeEvalCases(w http.ResponseWriter, r *http.Request, cases 
 		summary["p50_ms"] = percentile(latencies, .50)
 		summary["p95_ms"] = percentile(latencies, .95)
 	}
-	return results, summary, true
+	return summary
+}
+
+func (s *Server) executeEvalCases(w http.ResponseWriter, r *http.Request, cases []evalCaseInput, rawCases []domain.EvalCase, maxOutput int, snapshotID string, runSearch func(ctx context.Context, query string, filter indexer.SearchFilter) (indexer.SearchResponse, error)) ([]evalCaseResult, map[string]any, bool) {
+	cases, filters, err := prepareEvalCases(cases)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return nil, nil, false
+	}
+	results := make([]evalCaseResult, 0, len(cases))
+	for i, c := range cases {
+		refund, ok := s.reserveQuota(w, r, "retrieval", 0)
+		if !ok {
+			return nil, nil, false
+		}
+		search, err := runSearch(r.Context(), c.Query, filters[i])
+		if err != nil {
+			refund()
+			writeError(w, 500, err.Error())
+			return nil, nil, false
+		}
+		item := scoreEvalCase(c, search)
+		if i < len(rawCases) {
+			item.Case = rawCases[i]
+		}
+		results = append(results, item)
+	}
+	return results, summarizeEval(cases, results, maxOutput, snapshotID), true
 }
 
 func (s *Server) runEval(w http.ResponseWriter, r *http.Request) {

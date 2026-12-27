@@ -1,0 +1,220 @@
+import { useEffect, useState } from 'react'
+import { Button, Input, Loading, Select } from '@geist-ui/core'
+import { Check, Copy, Plus, Trash2 } from '@geist-ui/icons'
+import { api, jsonBody } from '../api'
+import type { ApiScope, ApiToken, ManagedProject } from '../types'
+import { useI18n } from '../i18n'
+import { Panel } from '../components/Panel'
+import { ConfirmModal } from '../components/ConfirmModal'
+import { LoadError } from '../components/LoadError'
+import { useCopy } from '../hooks/useCopy'
+import { useResource } from '../hooks/useResource'
+import { TextSwap } from '../components/TextSwap'
+import { formatDate, maskToken, projectLabel } from '../lib/format'
+import { siteBaseUrl } from '../site/mcpConfig'
+
+const scopeLabel:Record<ApiScope,string>={search:'Search',ingest:'Push',config_read:'View & test configuration',config_write:'Change configuration'}
+const LIFETIMES=[0,30,90,365]
+// The server refuses longer lifetimes for tokens that may change the configuration.
+const CONFIG_WRITE_DAYS=30
+type Purpose={id:string;label:string;scopes:ApiScope[];days:number;example:string;admin?:boolean}
+const PURPOSES:Purpose[]=[
+  {id:'search',label:'Search cloud projects',scopes:['search'],days:90,example:'e.g. Review agent'},
+  {id:'push',label:'Push code from CI',scopes:['ingest'],days:90,example:'e.g. GitHub Actions'},
+  {id:'config',label:'Let an agent manage the configuration',scopes:['search','config_read','config_write'],days:CONFIG_WRITE_DAYS,example:'e.g. Claude Code',admin:true},
+]
+
+// AccessTokensPanel lists every token of the account. The first row is the
+// personal "bce_" token of MCP clients, which can be copied again at any time.
+// The others are restricted "bcek_" tokens: shown once, limited to the chosen
+// scopes, optionally to some cloud projects, and revocable one by one.
+export function AccessTokensPanel({admin}:{admin:boolean}){
+  const {t,language}=useI18n()
+  const tokens=useResource(()=>api<{tokens:ApiToken[]}>('/api/v1/me/api-tokens').then(v=>v.tokens),[])
+  const projects=useResource(()=>api<{projects:ManagedProject[]}>('/api/v1/me/managed-projects').then(v=>v.projects),[])
+  const [creating,setCreating]=useState(false)
+  const [created,setCreated]=useState<{token:string;scopes:ApiScope[]}|null>(null)
+  const [pendingRevoke,setPendingRevoke]=useState<ApiToken|null>(null)
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  // A deleted project stays in the whitelist on purpose: dropping it could
+  // empty the list, and an empty list grants every managed project.
+  const projectName=(id:string)=>{const p=projects.data?.find(p=>p.id===id);return p?projectLabel(p.name,p.branch):projects.data?t('Deleted project'):id}
+  const revoke=async()=>{
+    if(!pendingRevoke||busy)return
+    setBusy(true);setError('')
+    try{await api(`/api/v1/me/api-tokens/${encodeURIComponent(pendingRevoke.id)}`,{method:'DELETE'});setPendingRevoke(null);tokens.reload()}
+    catch(e){setError(t((e as Error).message))}
+    finally{setBusy(false)}
+  }
+  const list=tokens.data
+  return <Panel title={t('Access tokens')} actions={<Button auto scale={.6} icon={<Plus/>} onClick={()=>setCreating(true)}>{t('New token')}</Button>}>
+    <p className="settings-intro">{t(admin?'MCP clients use the personal token. For CI, agents and managing the configuration, create restricted tokens that can be revoked one by one.':'MCP clients use the personal token. For CI and agents that access cloud projects, create restricted tokens that can be revoked one by one.')}</p>
+    {tokens.error&&<LoadError error={tokens.error} onRetry={tokens.reload}/>}
+    <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Access tokens')}>
+      <table className="data-table token-table">
+        <thead><tr><th>{t('Name')}</th><th>{t('Token')}</th><th>{t('Scopes')}</th><th>{t('Projects')}</th><th>{t('Expires')}</th><th>{t('Last used')}</th><th/></tr></thead>
+        <tbody><PersonalTokenRow/>{(list||[]).map(tok=><tr key={tok.id}>
+          <td><strong>{tok.name}</strong><small className="token-created">{t('Created')} {formatDate(tok.created_at,language)}</small></td>
+          <td><code className="inline-code">{tok.token_prefix}…</code></td>
+          <td><div className="scope-pills">{tok.scopes.map(s=><span key={s} className={`scope-pill ${s}`}>{t(scopeLabel[s])}</span>)}</div></td>
+          <td>{tok.project_ids.length?tok.project_ids.map(projectName).join(', '):t('All cloud projects')}</td>
+          <td>{!tok.expires_at?t('Never'):Date.parse(tok.expires_at)<=Date.now()?<span className="status-pill warn"><i className="status-dot warn"/><em>{t('Expired')}</em></span>:formatDate(tok.expires_at,language)}</td>
+          <td>{tok.last_used_at?formatDate(tok.last_used_at,language):'—'}</td>
+          <td><div className="row-actions"><Button auto scale={.62} type="error" ghost icon={<Trash2/>} onClick={()=>{setError('');setPendingRevoke(tok)}}>{t('Revoke')}</Button></div></td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    {!list&&!tokens.error&&<Loading/>}
+    {creating&&<CreateTokenModal admin={admin} projects={projects.data||[]} projectsError={projects.error} onRetryProjects={projects.reload} onClose={()=>setCreating(false)} onCreated={v=>{setCreating(false);setCreated(v);tokens.reload()}}/>}
+    {created&&<TokenRevealModal token={created.token} scopes={created.scopes} onClose={()=>setCreated(null)}/>}
+    {pendingRevoke&&<ConfirmModal
+      title={t('Revoke access token')} target={pendingRevoke.name}
+      text={t('Every CI job, CLI script or agent using this token is rejected immediately. This cannot be undone.')}
+      confirmLabel={t('Revoke')} danger busy={busy} error={error}
+      onCancel={()=>{if(!busy){setPendingRevoke(null);setError('')}}} onConfirm={()=>void revoke()}/>}
+  </Panel>
+}
+
+// PersonalTokenRow is the one token whose plaintext stays readable. Token
+// states: loading → present ('' = none yet) | unknown (fetch failed). An
+// unknown token must not offer "Generate": generating revokes whatever token
+// the user's clients are already using.
+function PersonalTokenRow(){
+  const {t}=useI18n()
+  const token=useResource(()=>api<{token:string}>('/api/v1/me/ace-token').then(v=>v.token),[])
+  const plain=token.data??''
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const [confirming,setConfirming]=useState(false)
+  const [copied,copy]=useCopy()
+  const generate=async()=>{
+    if(busy)return
+    setBusy(true);setError('')
+    try{const v=await api<{token:string}>('/api/v1/me/ace-token',{method:'POST'});token.setData(v.token);setConfirming(false)}
+    catch(e){setError(t((e as Error).message))}
+    finally{setBusy(false)}
+  }
+  return <tr>
+    <td><strong>{t('Personal token')}</strong><small className="token-created">{t('For MCP clients')}</small></td>
+    <td>
+      {token.data===null?token.error?<LoadError error={token.error} onRetry={token.reload}/>:'…'
+      :plain?<div className="token-row">
+        <code className="inline-code" title={maskToken(plain)}>{plain.slice(0,8)}…{plain.slice(-4)}</code>
+        <button type="button" className="icon-button" onClick={()=>copy(plain)} aria-label={t('Copy token')} title={t(copied?'Copied':'Copy token')}>{copied?<Check size={14}/>:<Copy size={14}/>}</button>
+      </div>
+      :t('No token generated yet.')}
+      {error&&!confirming&&<p className="form-error">{error}</p>}
+    </td>
+    <td><div className="scope-pills"><span className="scope-pill search">{t('Search')}</span><span className="scope-pill ingest">{t('Push')}</span></div></td>
+    <td>{t('All projects')}</td>
+    <td>{t('Never')}</td>
+    <td>—</td>
+    <td>
+      <div className="row-actions">{token.data!==null&&<Button auto scale={.62} loading={busy&&!confirming} onClick={()=>plain?setConfirming(true):void generate()}>{t(plain?'Regenerate':'Generate')}</Button>}</div>
+      {confirming&&<ConfirmModal
+        title={t('Regenerate personal token')}
+        text={t('The current token stops working immediately; every MCP / BCE client using it must be updated with the new one.')}
+        confirmLabel={t('Regenerate')} danger busy={busy} error={error}
+        onCancel={()=>{setConfirming(false);setError('')}} onConfirm={()=>void generate()}/>}
+    </td>
+  </tr>
+}
+
+function CreateTokenModal({admin,projects,projectsError,onRetryProjects,onClose,onCreated}:{admin:boolean;projects:ManagedProject[];projectsError:string;onRetryProjects:()=>void;onClose:()=>void;onCreated:(created:{token:string;scopes:ApiScope[]})=>void}){
+  const {t}=useI18n()
+  const [name,setName]=useState('')
+  const [purpose,setPurpose]=useState(PURPOSES[0])
+  const [scopes,setScopes]=useState<ApiScope[]>(PURPOSES[0].scopes)
+  const [projectIDs,setProjectIDs]=useState<string[]>([])
+  const [days,setDays]=useState(PURPOSES[0].days)
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  const cancel=()=>{if(!busy)onClose()}
+  const choose=(p:Purpose)=>{setPurpose(p);setScopes(p.scopes);setDays(p.days)}
+  // Changing the configuration needs reading it, so the two move together.
+  const toggle=(s:ApiScope)=>{
+    const on=!scopes.includes(s)
+    let next=on?[...scopes,s]:scopes.filter(v=>v!==s)
+    if(on&&s==='config_write'){
+      if(!next.includes('config_read'))next=[...next,'config_read']
+      setDays(CONFIG_WRITE_DAYS)
+    }
+    if(!on&&s==='config_read')next=next.filter(v=>v!=='config_write')
+    setScopes(next)
+  }
+  const scopeChoices:ApiScope[]=admin?['search','ingest','config_read','config_write']:['search','ingest']
+  const canWriteConfig=scopes.includes('config_write')
+  const submit=async(e:React.FormEvent)=>{
+    e.preventDefault()
+    if(busy||!name.trim()||!scopes.length)return
+    setBusy(true);setError('')
+    try{
+      const v=await api<{token:string}>('/api/v1/me/api-tokens',{method:'POST',...jsonBody({name:name.trim(),scopes,project_ids:projectIDs,expires_days:days})})
+      onCreated({token:v.token,scopes})
+    }catch(err){setError(t((err as Error).message));setBusy(false)}
+  }
+  return <div className="modal-backdrop" onClick={cancel}><form className="modal-card" role="dialog" aria-modal="true" aria-label={t('New access token')} onClick={e=>e.stopPropagation()} onSubmit={submit}>
+    <h3>{t('New access token')}</h3>
+    <div className="modal-form">
+      <div className="modal-field">
+        <span>{t('Purpose')}</span>
+        <div className="purge-days scope-choice" role="radiogroup" aria-label={t('Purpose')}>
+          {PURPOSES.filter(p=>admin||!p.admin).map(p=><button key={p.id} type="button" role="radio" aria-checked={purpose.id===p.id} className={purpose.id===p.id?'active':''} onClick={()=>choose(p)}>{t(p.label)}</button>)}
+        </div>
+      </div>
+      <Input crossOrigin="" width="100%" autoFocus autoComplete="off" placeholder={t(purpose.example)} value={name} onChange={e=>setName(e.target.value)}>{t('Name')}</Input>
+      <div className="modal-field">
+        <span>{t('Scopes')}</span>
+        <div className="purge-days scope-choice" role="group" aria-label={t('Scopes')}>
+          {scopeChoices.map(s=><button key={s} type="button" aria-pressed={scopes.includes(s)} className={scopes.includes(s)?'active':''} onClick={()=>toggle(s)}>{t(scopeLabel[s])}</button>)}
+        </div>
+        <p className="modal-hint">{t('Search: retrieval and prompt enhancement. Push: upload and publish via CI or CLI.')}</p>
+        {admin&&<p className="modal-hint">{t('Configuration: an agent connects over MCP to view, test, tune and change the retrieval configuration. It never sees API keys, and service addresses and the embedding model still need your confirmation.')}</p>}
+      </div>
+      <div className="modal-field">
+        <span>{t('Projects')}</span>
+        <Select width="100%" multiple value={projectIDs} placeholder={t('All cloud projects')} disabled={!projects.length} onChange={v=>setProjectIDs(Array.isArray(v)?v:[v])} aria-label={t('Projects')}>
+          {projects.map(p=><Select.Option key={p.id} value={p.id}>{projectLabel(p.name,p.branch)}</Select.Option>)}
+        </Select>
+        {projectsError&&<LoadError error={projectsError} onRetry={onRetryProjects}/>}
+        <p className="modal-hint">{t('Leave empty to cover every cloud project you own, including future ones.')}</p>
+      </div>
+      <div className="modal-field">
+        <span>{t('Expires')}</span>
+        <Select width="100%" value={String(days)} onChange={v=>setDays(Number(v))} aria-label={t('Expires')}>
+          {(canWriteConfig?[CONFIG_WRITE_DAYS]:LIFETIMES).map(d=><Select.Option key={d} value={String(d)}>{d?t('{n} days',{n:d}):t('Never')}</Select.Option>)}
+        </Select>
+      </div>
+    </div>
+    {error&&<p className="form-error">{error}</p>}
+    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy} disabled={!name.trim()||!scopes.length}>{t('Create')}</Button></div>
+  </form></div>
+}
+
+// TokenRevealModal shows a new token's plaintext once; only its hash is kept.
+// A configuration token also gets the MCP client entry that uses it.
+function TokenRevealModal({token,scopes,onClose}:{token:string;scopes:ApiScope[];onClose:()=>void}){
+  const {t}=useI18n()
+  const [copied,copy]=useCopy()
+  const [copiedConfig,copyConfig]=useCopy()
+  const snippet=scopes.includes('config_read')?JSON.stringify({mcpServers:{'bce-config':{type:'http',url:`${siteBaseUrl()}/mcp`,headers:{Authorization:`Bearer ${token}`}}}},null,2):''
+  return <div className="modal-backdrop"><div className="modal-card" role="dialog" aria-modal="true" aria-label={t('Copy your access token')}>
+    <h3>{t('Copy your access token')}</h3>
+    <p className="modal-text">{t('This is the only time the token is shown. Store it in your CI secrets, CLI environment, or agent configuration now.')}</p>
+    <div className="token-row token-reveal">
+      <code className="inline-code">{token}</code>
+      <button type="button" className="icon-button" onClick={()=>copy(token)} aria-label={t('Copy token')} title={t(copied?'Copied':'Copy token')}>{copied?<Check size={14}/>:<Copy size={14}/>}</button>
+      {copied&&<small className="token-copied">{t('Copied')}</small>}
+    </div>
+    {snippet&&<>
+      <p className="modal-text">{t('Add this MCP server to your agent, then ask it to check the retrieval configuration.')}</p>
+      <div className="mcp-panel guide-panel">
+        <div className="win-chrome"><i/><i/><i/><span>MCP</span><Button auto scale={0.55} type="secondary" className="brand-btn" onClick={()=>copyConfig(snippet)}><TextSwap text={copiedConfig?t('Copied'):t('Copy')}/></Button></div>
+        <pre><code>{snippet}</code></pre>
+      </div>
+    </>}
+    <div className="modal-actions"><Button auto scale={.8} type="secondary" onClick={onClose}>{t('Done')}</Button></div>
+  </div></div>
+}
