@@ -44,6 +44,8 @@ const (
 //   - chunk_postings does not exist: nothing writes postings any more.
 type SQLite struct {
 	textCipher
+	encryptModelKeys bool // see settingsecret.go
+
 	w, r  *sql.DB
 	cache *blobCache
 

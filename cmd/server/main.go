@@ -28,7 +28,7 @@ func main() {
 		os.Exit(1)
 	}
 	ctx := context.Background()
-	st, err := store.Open(ctx, store.Options{DatabaseURL: cfg.DatabaseURL, EncryptionKey: cfg.EncryptionKey, BlobCacheMB: cfg.BlobCacheMB})
+	st, err := store.Open(ctx, store.Options{DatabaseURL: cfg.DatabaseURL, EncryptionKey: cfg.EncryptionKey, EncryptModelKeys: cfg.EncryptModelKeys, BlobCacheMB: cfg.BlobCacheMB})
 	if err != nil {
 		logger.Error("open store", "error", err)
 		os.Exit(1)
