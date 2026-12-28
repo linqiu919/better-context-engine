@@ -29,6 +29,7 @@ type statsKey struct {
 
 type Postgres struct {
 	textCipher
+	encryptModelKeys bool // see settingsecret.go
 	// db serves latency-sensitive online requests (auth, search, upload, console);
 	// bgDB isolates heavy background loops (migrations, orphan GC, project purge,
 	// snapshot_stats refreshes, backfill scans) so background IO never starves
@@ -2568,20 +2569,7 @@ func (p *Postgres) DismissedAnnouncement(ctx context.Context, userID string) (st
 	return id, err
 }
 func (p *Postgres) GetSettings(ctx context.Context) (map[string]string, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT key,value FROM system_settings`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			return nil, err
-		}
-		out[k] = v
-	}
-	return out, rows.Err()
+	return p.readSettings(ctx, p.db)
 }
 func (p *Postgres) SetSettings(ctx context.Context, values map[string]string) error {
 	if len(values) == 0 {
@@ -2599,7 +2587,11 @@ func (p *Postgres) SetSettings(ctx context.Context, values map[string]string) er
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, k := range keys {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES($1,$2,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, k, values[k]); err != nil {
+		v, err := p.sealSetting(k, values[k], p.encryptModelKeys)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES($1,$2,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, k, v); err != nil {
 			return err
 		}
 	}

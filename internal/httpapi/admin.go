@@ -338,47 +338,13 @@ func summaryBudgetValue(raw string) int {
 	return indexer.DefaultSummaryBudget
 }
 
-func maskAPIKeys(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
-	lines := strings.Split(raw, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		k := strings.TrimSpace(line)
-		if k == "" {
-			continue
-		}
-		r := []rune(k)
-		if len(r) <= 12 {
-			out = append(out, "••••••••")
-		} else {
-			out = append(out, string(r[:4])+"••••••••"+string(r[len(r)-4:]))
-		}
-	}
-	return strings.Join(out, "\n")
-}
-
-// redactRetrievalSettings strips plaintext API keys from HTTP responses while
-// preserving masked per-line previews so the console never exposes secrets in
-// network payloads or the DOM.
-func redactRetrievalSettings(cfg domain.RetrievalSettings) domain.RetrievalSettings {
-	cfg.EmbeddingAPIKeyMasked = maskAPIKeys(cfg.EmbeddingAPIKey)
-	cfg.RerankerAPIKeyMasked = maskAPIKeys(cfg.RerankerAPIKey)
-	cfg.RerankerAPIKey = ""
-	cfg.EnhancerAPIKeyMasked = maskAPIKeys(cfg.EnhancerAPIKey)
-	cfg.EmbeddingAPIKey = ""
-	cfg.EnhancerAPIKey = ""
-	return cfg
-}
-
 func (s *Server) getRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 	st, err := s.configState(r.Context())
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, redactRetrievalSettings(st.versioned()))
+	writeJSON(w, 200, s.redactRetrievalSettings(st.versioned()))
 }
 
 // testRetrievalSettings probes one model card's unsaved form values against
@@ -388,20 +354,29 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Target   string                   `json:"target"`
 		Settings domain.RetrievalSettings `json:"settings"`
+		KeyEdits map[string]apiKeyEdit    `json:"key_edits"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
+	ctx := r.Context()
+	if len(req.KeyEdits) > 0 {
+		var err error
+		if ctx, err = s.withKeyEdits(ctx, &req.Settings, req.KeyEdits); err != nil {
+			writeConfigError(w, err)
+			return
+		}
+	}
 	var checks []indexer.ModelCheck
 	switch req.Target {
 	case "semantic":
-		checks = s.indexer.TestSemanticModels(r.Context(), req.Settings)
+		checks = s.indexer.TestSemanticModels(ctx, req.Settings)
 	case "language":
 		if err := validateOverrides(req.Settings); err != nil {
 			writeError(w, 400, err.Error())
 			return
 		}
-		checks = append(s.indexer.TestLanguageModels(r.Context(), req.Settings), s.indexer.TestQueryHelpers(r.Context(), req.Settings)...)
+		checks = append(s.indexer.TestLanguageModels(ctx, req.Settings), s.indexer.TestQueryHelpers(ctx, req.Settings)...)
 	default:
 		writeError(w, 400, "target must be semantic or language")
 		return
@@ -434,6 +409,12 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	current, err := req.apply(st.settings)
+	if err == nil {
+		err = s.applyKeyEdits(&current, req.KeyEdits)
+	}
+	if err == nil {
+		err = s.settleKeys(st, &current, req)
+	}
 	if err != nil {
 		writeConfigError(w, err)
 		return
@@ -466,7 +447,7 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 		meta["revision"] = rev.ID
 	}
 	s.audit(ctx, user, "retrieval_settings.update", "system", "retrieval", "success", meta)
-	writeJSON(w, 200, redactRetrievalSettings(p.to.versioned()))
+	writeJSON(w, 200, s.redactRetrievalSettings(p.to.versioned()))
 }
 
 func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {

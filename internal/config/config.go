@@ -12,6 +12,9 @@ type Config struct {
 	Addr          string
 	DatabaseURL   string
 	EncryptionKey string
+	// EncryptModelKeys stores the console's model API keys encrypted. Turn it on
+	// only when no rollback to v0.5.2 or older is planned: those read plaintext.
+	EncryptModelKeys bool
 	// In-process cache budgets in MB; 0 = the storage backend's default.
 	TFCacheMB              int
 	BlobCacheMB            int
@@ -130,6 +133,7 @@ func Load() Config {
 		Addr:                   env("BCE_ADDR", ":18181"),
 		DatabaseURL:            os.Getenv("BCE_DATABASE_URL"),
 		EncryptionKey:          os.Getenv("BCE_ENCRYPTION_KEY"),
+		EncryptModelKeys:       envBool("BCE_ENCRYPT_MODEL_KEYS", false),
 		TFCacheMB:              envInt("BCE_TF_CACHE_MB", 0),
 		BlobCacheMB:            envInt("BCE_BLOB_CACHE_MB", 0),
 		CookieSecure:           envBool("COOKIE_SECURE", false),

@@ -7,6 +7,7 @@ import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
 import { Setting } from '../components/Setting'
+import { ApiKeysField, keyEditsPayload, sameOrigin, type ApiKeyName, type KeyEdits } from '../components/ApiKeysField'
 import { LoadError } from '../components/LoadError'
 import { useResource } from '../hooks/useResource'
 import { ConfigRevisionsPanel } from './ConfigRevisionsPanel'
@@ -37,26 +38,28 @@ function invalidOverrides(settings:RetrievalSettings){
 
 export function InfrastructurePage(){
   const {t}=useI18n()
-  const loaded=useResource(()=>api<RetrievalSettings>('/api/v1/admin/settings/retrieval'),[])
+  // The configuration as last saved, to tell when a service address moves.
+  const [stored,setStored]=useState<RetrievalSettings|null>(null)
+  const loaded=useResource(()=>api<RetrievalSettings>('/api/v1/admin/settings/retrieval').then(v=>{setStored(v);return v}),[])
   const settings=loaded.data,setSettings=loaded.setData
   const [busy,setBusy]=useState(false)
   const [saved,setSaved]=useState(false)
   const [error,setError]=useState('')
-  // Track explicit API-key edits separately: the server never sends plaintext
-  // keys back, so untouched key fields are omitted from PATCH to preserve the
-  // stored credentials while an explicit edit or clear sends the new value.
   const [overridesOpen,setOverridesOpen]=useState<boolean>()
   const popupHostRef=useRef<HTMLDivElement>(null)
   const getPopupContainer=()=>popupHostRef.current||document.body
-  const [embedKeyDirty,setEmbedKeyDirty]=useState(false)
-  const [enhancerKeyDirty,setEnhancerKeyDirty]=useState(false)
-  const [rerankKeyDirty,setRerankKeyDirty]=useState(false)
+  // Pending API key changes: the page only holds masked keys, so it sends which
+  // ones to remove and what to add, and the server edits the stored list.
+  const [keyEdits,setKeyEdits]=useState<KeyEdits>({})
   const [rrfDraft,setRrfDraft]=useState<RRFWeightDraft|null>(null)
   const activeRrfDraft=rrfDraft??rrfWeightsToDraft(settings?.rrf_weights)
   const rrfValidation=validateRRFWeights(activeRrfDraft)
   const isDefaultRRF=isDefaultRRFWeights(activeRrfDraft)
   // An edit makes the last save outcome stale: drop the "saved" / error line.
   const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);setSaved(false);setError('')}
+  const keysField=(name:ApiKeyName,url:'embedding_url'|'reranker_url'|'enhancer_url')=><ApiKeysField stored={settings?.[`${name}s`]} edit={keyEdits[name]}
+    moved={!!stored&&!!settings?.[url].trim()&&!sameOrigin(stored[url],settings[url])}
+    onChange={edit=>{setKeyEdits(current=>({...current,[name]:edit}));setSaved(false);setError('')}}/>
   const updateRRF=(key:RRFWeightKey,value:string)=>{setRrfDraft(current=>({...(current??rrfWeightsToDraft(settings?.rrf_weights)),[key]:value}));setSaved(false);setError('')}
   const resetRRFWeights=()=>{setRrfDraft({...DEFAULT_RRF_DRAFT});setSaved(false);setError('')}
   const save=async()=>{
@@ -70,18 +73,15 @@ export function InfrastructurePage(){
     try{
       const payload:Record<string,unknown>={...settings,rrf_weights:rrfValidation.weights}
       if(coarseMode==='off'&&(settings.vector_coarse_n<200||settings.vector_coarse_n>20000))delete payload.vector_coarse_n
+      // Always blank here; sending them would clear the stored keys.
       delete payload.embedding_api_key
       delete payload.enhancer_api_key
-      delete payload.embedding_api_key_masked
-      delete payload.enhancer_api_key_masked
       delete payload.reranker_api_key
-      delete payload.reranker_api_key_masked
-      if(rerankKeyDirty)payload.reranker_api_key=settings.reranker_api_key
-      if(embedKeyDirty)payload.embedding_api_key=settings.embedding_api_key
-      if(enhancerKeyDirty)payload.enhancer_api_key=settings.enhancer_api_key
-      setSettings(await api<RetrievalSettings>('/api/v1/admin/settings/retrieval',{method:'PATCH',...jsonBody(payload)}))
+      payload.key_edits=keyEditsPayload(keyEdits)
+      const next=await api<RetrievalSettings>('/api/v1/admin/settings/retrieval',{method:'PATCH',...jsonBody(payload)})
+      setSettings(next);setStored(next)
       setRrfDraft(null)
-      setEmbedKeyDirty(false);setEnhancerKeyDirty(false);setRerankKeyDirty(false)
+      setKeyEdits({})
       setSaved(true)
     }catch(e){setError(t((e as Error).message))}
     finally{setBusy(false)}
@@ -119,7 +119,7 @@ export function InfrastructurePage(){
               </div>
               <Setting label={t('Service URL')}><input value={settings.embedding_url} onChange={e=>update('embedding_url',e.target.value)} placeholder="https://api.voyageai.com/v1"/></Setting>
             </div>
-            <ApiKeysField masked={settings.embedding_api_key_masked||''} value={settings.embedding_api_key} dirty={embedKeyDirty} onChange={(v,dirty)=>{setEmbedKeyDirty(dirty);update('embedding_api_key',v)}}/>
+            {keysField('embedding_api_key','embedding_url')}
           </div>
           <div className="mc-cluster">
             <span className="mc-cluster-label">{t('Models')}</span>
@@ -171,12 +171,12 @@ export function InfrastructurePage(){
                     <input value={settings.reranker_url} onChange={e=>update('reranker_url',e.target.value)} placeholder="https://api.jina.ai/v1"/>
                     <small className="setting-hint">{t('Jina/Cohere-compatible endpoint; /rerank is appended automatically.')}</small>
                   </div>
-                  <ApiKeysField masked={settings.reranker_api_key_masked||''} value={settings.reranker_api_key} dirty={rerankKeyDirty} onChange={(v,dirty)=>{setRerankKeyDirty(dirty);update('reranker_api_key',v)}}/>
+                  {keysField('reranker_api_key','reranker_url')}
                 </>}
               </div>}
             </div>
           </div>
-          <ModelTest target="semantic" settings={settings}/>
+          <ModelTest target="semantic" settings={settings} keyEdits={keyEdits}/>
         </section>
         <section className="model-card model-card-language">
           <header className="model-card-head">
@@ -196,7 +196,7 @@ export function InfrastructurePage(){
               </div>
               <Setting label={t('Service URL')}><input value={settings.enhancer_url} onChange={e=>update('enhancer_url',e.target.value)} placeholder="https://api.siliconflow.cn/v1"/></Setting>
             </div>
-            <ApiKeysField masked={settings.enhancer_api_key_masked||''} value={settings.enhancer_api_key} dirty={enhancerKeyDirty} onChange={(v,dirty)=>{setEnhancerKeyDirty(dirty);update('enhancer_api_key',v)}}/>
+            {keysField('enhancer_api_key','enhancer_url')}
             {/* OpenRouter fronts many upstream providers for one model; the
                 listed slugs are tried first, in order, before its own routing. */}
             {settings.enhancer_url.includes('openrouter')&&<ProviderTagsField value={settings.enhancer_providers??[]} onChange={v=>update('enhancer_providers',v)}/>}
@@ -244,7 +244,7 @@ export function InfrastructurePage(){
               </div>
             </details>
           </div>
-          <ModelTest target="language" settings={settings}/>
+          <ModelTest target="language" settings={settings} keyEdits={keyEdits}/>
         </section>
       </div>
       <div className="mc-feature coarse-panel">
@@ -295,8 +295,8 @@ export function InfrastructurePage(){
     </Panel>
     </div>
     <ConfigRevisionsPanel version={settings.version||''} onApplied={next=>{
-      setSettings(next);setRrfDraft(null)
-      setEmbedKeyDirty(false);setEnhancerKeyDirty(false);setRerankKeyDirty(false)
+      setSettings(next);setStored(next);setRrfDraft(null)
+      setKeyEdits({})
       setSaved(false);setError('')
     }}/>
   </>
@@ -345,27 +345,6 @@ function SystemSwitches(){
   </Panel></div>
 }
 
-// ApiKeysField shows server-masked key previews when credentials are stored
-// and never fetches or reveals stored plaintext keys in the DOM. Admins click
-// Replace or Clear to modify credentials, or Cancel to keep the stored values.
-function ApiKeysField({masked,value,dirty,onChange}:{masked:string;value:string;dirty:boolean;onChange:(v:string,dirty:boolean)=>void}){
-  const {t}=useI18n()
-  const inputRef=useRef<HTMLTextAreaElement>(null)
-  const hasStored=masked.trim()!==''
-  const locked=hasStored&&!dirty
-  const unlock=()=>{onChange('',true);window.requestAnimationFrame(()=>inputRef.current?.focus())}
-  return <div className="setting-field">
-    <span className="setting-field-head">{t('API keys')}
-      {locked&&<button type="button" className="icon-toggle" onClick={unlock}>{t('Replace')}</button>}
-      {hasStored&&dirty&&<button type="button" className="icon-toggle" onClick={()=>onChange('',false)}>{t('Keep existing')}</button>}
-    </span>
-    <textarea ref={inputRef} className="api-keys-input" rows={2} autoComplete="off" spellCheck={false}
-      value={locked?masked:value} readOnly={locked}
-      onChange={e=>onChange(e.target.value,true)}
-      placeholder={dirty&&hasStored?t('Leave empty and save to clear stored keys, or enter new keys (one per line)'):t('One per line; multiple keys are load-balanced')}/>
-  </div>
-}
-
 // ProviderTagsField edits the ordered OpenRouter provider slug list: Enter or
 // comma commits a tag, Backspace on an empty input removes the last one.
 function ProviderTagsField({value,onChange}:{value:string[];onChange:(v:string[])=>void}){
@@ -395,19 +374,19 @@ function ProviderTagsField({value,onChange}:{value:string[];onChange:(v:string[]
 // the live provider. Results are dropped whenever the form changes so a stale
 // pass never vouches for edited values; the sequence number also drops a test
 // still in flight when the form changed, instead of letting it land late.
-function ModelTest({target,settings}:{target:'semantic'|'language';settings:RetrievalSettings}){
+function ModelTest({target,settings,keyEdits}:{target:'semantic'|'language';settings:RetrievalSettings;keyEdits:KeyEdits}){
   const {t}=useI18n()
   const [busy,setBusy]=useState(false)
   const [result,setResult]=useState<ModelTestResult|null>(null)
   const [error,setError]=useState('')
   const seq=useRef(0)
-  useEffect(()=>{seq.current++;setResult(null);setError('');setBusy(false)},[settings])
+  useEffect(()=>{seq.current++;setResult(null);setError('');setBusy(false)},[settings,keyEdits])
   useEffect(()=>()=>{seq.current++},[])
   const run=async()=>{
     const id=++seq.current
     setBusy(true);setResult(null);setError('')
-    try{const v=await api<ModelTestResult>('/api/v1/admin/settings/retrieval/test',{method:'POST',...jsonBody({target,settings})});if(id===seq.current)setResult(v)}
-    catch(e){if(id===seq.current)setError((e as Error).message)}
+    try{const v=await api<ModelTestResult>('/api/v1/admin/settings/retrieval/test',{method:'POST',...jsonBody({target,settings,key_edits:keyEditsPayload(keyEdits)})});if(id===seq.current)setResult(v)}
+    catch(e){if(id===seq.current)setError(t((e as Error).message))}
     finally{if(id===seq.current)setBusy(false)}
   }
   const label:Record<string,string>={embedding:t('Embedding model'),reranker:t('Reranker model'),enhancer:t('Enhancer model'),expansion:t('Query expansion'),decompose:t('Question splitting'),summary:t('Summary model')}

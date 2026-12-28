@@ -54,7 +54,7 @@ func (p *Postgres) SaveConfigRevision(ctx context.Context, rev *domain.ConfigRev
 		if _, err := tx.ExecContext(ctx, `LOCK TABLE system_settings IN SHARE ROW EXCLUSIVE MODE`); err != nil {
 			return err
 		}
-		current, err := readSettings(ctx, tx)
+		current, err := p.readSettings(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -62,6 +62,10 @@ func (p *Postgres) SaveConfigRevision(ctx context.Context, rev *domain.ConfigRev
 			return ErrConflict
 		}
 		for k, v := range values {
+			v, err := p.sealSetting(k, v, p.encryptModelKeys)
+			if err != nil {
+				return err
+			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO system_settings(key,value,updated_at) VALUES($1,$2,now()) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, k, v); err != nil {
 				return err
 			}
@@ -86,25 +90,6 @@ func (p *Postgres) SaveConfigRevision(ctx context.Context, rev *domain.ConfigRev
 	}
 	rev.ID = id
 	return nil
-}
-
-func readSettings(ctx context.Context, q interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}) (map[string]string, error) {
-	rows, err := q.QueryContext(ctx, `SELECT key,value FROM system_settings`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err != nil {
-			return nil, err
-		}
-		out[k] = v
-	}
-	return out, rows.Err()
 }
 
 func (p *Postgres) ConfigRevisionByID(ctx context.Context, id int64) (domain.ConfigRevision, error) {
@@ -136,7 +121,7 @@ func (s *SQLite) SaveConfigRevision(ctx context.Context, rev *domain.ConfigRevis
 	id := rev.ID
 	// The single write connection serializes the comparison and the write.
 	err = s.write(ctx, func(tx *sql.Tx) error {
-		current, err := readSettings(ctx, tx)
+		current, err := s.readSettings(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -144,6 +129,10 @@ func (s *SQLite) SaveConfigRevision(ctx context.Context, rev *domain.ConfigRevis
 			return ErrConflict
 		}
 		for k, v := range values {
+			v, err := s.sealSetting(k, v, s.encryptModelKeys)
+			if err != nil {
+				return err
+			}
 			if _, err := sqliteExec(ctx, tx, `INSERT INTO system_settings(key,value,updated_at) VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, k, v, time.Now()); err != nil {
 				return err
 			}

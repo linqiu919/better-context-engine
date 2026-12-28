@@ -261,6 +261,7 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `BCE_ADDR` | `:18181` | HTTP listen address |
 | `BCE_DATABASE_URL` | empty | PostgreSQL connection URL, or `sqlite:///data/bce.db` (experimental); empty uses in-memory store |
 | `BCE_ENCRYPTION_KEY` | empty | AES-256-GCM key for source encryption (required with PostgreSQL and SQLite) |
+| `BCE_ENCRYPT_MODEL_KEYS` | `false` | Set to `true` to store the model API keys saved in the console encrypted with `BCE_ENCRYPTION_KEY`; existing keys are converted at startup. Old backups and unused database pages can still hold the plaintext, so replace the keys afterwards. Before downgrading to v0.5.2 or older, set it back to `false` and restart once. |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | First administrator username |
 | `BOOTSTRAP_ADMIN_PASSWORD` | generated | First administrator password (printed to logs if omitted) |
 | `COOKIE_SECURE` | `false` | Set to `true` when deployed behind HTTPS |
