@@ -56,7 +56,24 @@
   color-scheme: dark;
 }
 
+/* Every px below is emitted as rem (vite.config.ts), so the root font size
+   scales every page. Up to 1920px wide it is the designed size; larger windows
+   magnify that layout, limited by height so ultrawide ones keep enough rows. */
+:root { font-size: max(16PX, min(100vw / 120, 100vh / 60)); }
+
 *, *::before, *::after { box-sizing: border-box; }
+/* Icons carry their size as an attribute, which cannot be relative. */
+:where(svg)[width="10"][height="10"] { width: 10px; height: 10px; }
+:where(svg)[width="11"][height="11"] { width: 11px; height: 11px; }
+:where(svg)[width="13"][height="13"] { width: 13px; height: 13px; }
+:where(svg)[width="14"][height="14"] { width: 14px; height: 14px; }
+:where(svg)[width="15"][height="15"] { width: 15px; height: 15px; }
+:where(svg)[width="16"][height="16"] { width: 16px; height: 16px; }
+:where(svg)[width="17"][height="17"] { width: 17px; height: 17px; }
+:where(svg)[width="18"][height="18"] { width: 18px; height: 18px; }
+:where(svg)[width="22"][height="22"] { width: 22px; height: 22px; }
+:where(svg)[width="30"][height="30"] { width: 30px; height: 30px; }
+:where(svg)[width="36"][height="36"] { width: 36px; height: 36px; }
 /* The document itself never scrolls (kills macOS elastic overscroll dragging
    the whole page, topbar included); every scrollable area is an inner
    container — .main for the app shell, .login-page for the login screen. */
@@ -68,6 +85,7 @@ html, body, #root {
 }
 body {
   margin: 0;
+  font-size: 1rem !important; /* Geist pins 16px */
   background: var(--bg) !important;
   color: var(--text) !important;
   font-family: "Geist Sans", "Helvetica Neue", -apple-system, BlinkMacSystemFont, sans-serif;
@@ -432,8 +450,8 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  /* Past the content cap the bar's ends follow the centered column. */
-  padding: 0 max(28px, calc((100% - var(--page-max)) / 2 + var(--page-pad)));
+  /* The bar's ends line up with the content column, also past its cap. */
+  padding: 0 max(var(--page-pad), calc((100% - var(--page-max)) / 2 + var(--page-pad)));
   position: sticky;
   top: 0;
   z-index: 30;
@@ -707,8 +725,8 @@ body {
   font-variant-numeric: tabular-nums;
   word-break: break-word;
 }
-/* Overview fills the viewport: the grid absorbs the leftover height so the
-   latency chart and health matrix stretch instead of leaving dead space. */
+/* Overview fills the viewport: only the latency chart absorbs the leftover
+   height; the health row keeps its natural size. */
 .overview-page {
   display: flex;
   flex-direction: column;
@@ -716,10 +734,10 @@ body {
 }
 .overview-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(300px, 1fr) auto;
   gap: 18px;
   flex: 1 1 auto;
-  min-height: 300px;
 }
 .overview-grid > * { min-width: 0; }
 .overview-grid .panel {
@@ -798,7 +816,7 @@ body {
   flex: 1 1 auto;
   min-height: 160px;
 }
-.latency-chart .recharts-text { fill: var(--muted); }
+.latency-chart .recharts-text { fill: var(--muted); font-size: 10px; }
 .chart-empty {
   height: 100%;
   min-height: 160px;
@@ -837,28 +855,33 @@ body {
 }
 .health-matrix {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-auto-rows: 1fr;
-  flex: 1 1 auto;
-  height: 100%;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 18px 32px;
 }
-.health-matrix > div {
-  padding: 16px 10px;
-  border-bottom: 1px solid var(--line);
-  display: grid;
-  grid-template-columns: 12px 1fr;
-  align-content: center;
+.health-matrix > div { min-width: 0; }
+.health-matrix span {
+  display: flex;
   align-items: center;
-  min-width: 0;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
 }
-.health-matrix > div:nth-child(odd) { border-right: 1px solid var(--line); }
-.health-matrix > div:nth-last-child(-n+2) { border-bottom: 0; }
-.health-matrix span:not(.status-dot) { font-size: 11px; color: var(--muted); }
 .health-matrix strong {
-  grid-column: 2;
-  font: 18px var(--font-mono);
-  margin-top: 7px;
+  display: block;
+  font: 600 22px var(--font-mono);
+  margin: 6px 0 10px;
 }
+.health-matrix small { font: 12px var(--font-mono); color: var(--muted); margin-left: 8px; }
+.health-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.health-track i { display: block; height: 100%; border-radius: inherit; background: var(--text); }
+.health-track .ok { background: var(--ok); }
+.health-track .warn { background: var(--warn); }
+.health-track .bad { background: var(--bad); }
 .status-dot {
   width: 7px;
   height: 7px;
@@ -1494,7 +1517,7 @@ code::after {
 /* Search */
 .search-workbench {
   display: grid;
-  grid-template-columns: minmax(240px, 330px) minmax(0, 1fr);
+  grid-template-columns: clamp(330px, 24%, 440px) minmax(0, 1fr);
   border: 1px solid var(--line);
   background: var(--surface);
   min-height: 420px;
@@ -1697,6 +1720,12 @@ code::after {
   max-width: 100%;
   border: 1px solid var(--line);
 }
+/* Side by side, the response uses the panel's full height and scrolls itself. */
+@media (min-width: 861px) {
+  .page-search .result-panel { display: flex; flex-direction: column; }
+  .page-search .result-panel > * { flex: 0 0 auto; }
+  .page-search .result-panel > .ace-output { flex: 0 1 auto; min-height: 210px; max-height: none; }
+}
 .form-error { font-size: 11px; color: var(--bad); margin: 10px 0; }
 .load-error { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .empty {
@@ -1732,6 +1761,10 @@ code::after {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
+}
+/* Quota page: four fields per row, so both sections share their columns. */
+@media (min-width: 1101px) {
+  .page-quota .settings-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 /* Model-provider connection cards (retrieval configuration): one card per
    provider connection, each split into a "connection" cluster (provider /
@@ -2005,13 +2038,8 @@ code::after {
 :root[data-theme="dark"] .select .value { color: var(--text) !important; }
 :root[data-theme="dark"] .select .placeholder,
 :root[data-theme="dark"] .select .icon { color: var(--muted) !important; }
-/* Geist always renders its light palette and gives options no state class, so
-   a flat dark color would hide which one is selected or disabled. Inverting the
-   text-only rows keeps those states; screen drops their black base. */
-:root[data-theme="dark"] .select-dropdown .option {
-  filter: invert(1);
-  mix-blend-mode: screen;
-}
+/* Geist hard-codes a light gray label here, which reads as enabled on dark. */
+:root[data-theme="dark"] .btn:disabled { color: #5c5c5c !important; }
 .setting-field textarea.api-keys-input[aria-invalid="true"] { border-color: var(--bad); }
 .setting-field .form-error { margin: 0; }
 /* Multi-line monospace field (JSON parameter overrides). */
@@ -3656,10 +3684,7 @@ html[lang="en"] .slogan em { font-size: .8em; }
     border-right: 0;
     grid-column: span 2;
   }
-  /* Stacked panels size to content; forcing viewport height here would
-     stretch each card absurdly tall. */
-  .overview-page { min-height: 0; }
-  .overview-grid { grid-template-columns: 1fr; min-height: 0; flex: 0 0 auto; }
+  .health-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .analytics-grid { grid-template-columns: 1fr; }
   .chart-area { min-height: 200px; }
   .panel-head > span {
@@ -3852,7 +3877,7 @@ html[lang="en"] .slogan em { font-size: .8em; }
   gap: 10px;
   color: var(--text); /* recharts grid strokes use currentColor */
 }
-.usage-chart .recharts-text { fill: var(--muted); }
+.usage-chart .recharts-text { fill: var(--muted); font-size: 10px; }
 .usage-legend {
   display: flex;
   gap: 16px;
