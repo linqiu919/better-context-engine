@@ -261,6 +261,7 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `BCE_ADDR` | `:18181` | HTTP 监听地址 |
 | `BCE_DATABASE_URL` | 空 | PostgreSQL 连接 URL，或 `sqlite:///data/bce.db`（实验性）；留空使用内存存储 |
 | `BCE_ENCRYPTION_KEY` | 空 | AES-256-GCM 源码加密密钥（使用 PostgreSQL 或 SQLite 时必填） |
+| `BCE_ENCRYPT_MODEL_KEYS` | `false` | 设为 `true` 后，后台保存的模型 API Key 用 `BCE_ENCRYPTION_KEY` 加密存储，已有密钥在启动时自动转换。旧备份和数据库空闲页里仍可能留有明文，建议开启后更换密钥。回退到 v0.5.2 及更早版本前，须先改回 `false` 并重启一次。 |
 | `BOOTSTRAP_ADMIN_USERNAME` | `admin` | 首个管理员用户名 |
 | `BOOTSTRAP_ADMIN_PASSWORD` | 自动生成 | 首个管理员密码（省略时生成值打印到日志） |
 | `COOKIE_SECURE` | `false` | 部署在 HTTPS 之后时设为 `true` |

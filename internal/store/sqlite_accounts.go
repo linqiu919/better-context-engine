@@ -374,21 +374,15 @@ func (s *SQLite) DismissedAnnouncement(ctx context.Context, userID string) (stri
 }
 
 func (s *SQLite) GetSettings(ctx context.Context) (map[string]string, error) {
-	out := map[string]string{}
-	err := sqliteQuery(ctx, s.r, `SELECT key,value FROM system_settings`, nil, func(row scanner) error {
-		var k, v string
-		err := row.Scan(&k, &v)
-		out[k] = v
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
+	return s.readSettings(ctx, s.r)
 }
 func (s *SQLite) SetSettings(ctx context.Context, values map[string]string) error {
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for k, v := range values {
+			v, err := s.sealSetting(k, v, s.encryptModelKeys)
+			if err != nil {
+				return err
+			}
 			if _, err := sqliteExec(ctx, tx, `INSERT INTO system_settings(key,value,updated_at) VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, k, v, time.Now()); err != nil {
 				return err
 			}
