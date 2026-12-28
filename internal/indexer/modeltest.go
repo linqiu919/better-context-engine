@@ -157,15 +157,31 @@ var probeHTTP = &http.Client{
 	},
 }
 
+type probeSettingsKey struct{}
+
+// WithProbeSettings makes connectivity tests under ctx take values as the
+// saved settings, so unsaved edits of the stored key lists are tested too.
+func WithProbeSettings(ctx context.Context, values map[string]string) context.Context {
+	return context.WithValue(ctx, probeSettingsKey{}, values)
+}
+
+func (s *Service) probeSettings(ctx context.Context) map[string]string {
+	if values, ok := ctx.Value(probeSettingsKey{}).(map[string]string); ok {
+		return values
+	}
+	values, _ := s.store.GetSettings(ctx)
+	return values
+}
+
 // probeKeys resolves credentials for a connectivity test. An explicit key in
 // the form always wins; stored/env credentials are only reused when the tested
 // URL matches the currently saved endpoint's origin, preventing an unsaved URL
 // from receiving the server's MODEL_API_KEY.
 func (s *Service) probeKeys(ctx context.Context, dedicated, targetURL, savedKeySetting, savedURLSetting, defaultURL string) []string {
-	if keys := splitAPIKeys(dedicated); len(keys) > 0 {
+	if keys := SplitAPIKeys(dedicated); len(keys) > 0 {
 		return keys
 	}
-	values, _ := s.store.GetSettings(ctx)
+	values := s.probeSettings(ctx)
 	savedURL := values[savedURLSetting]
 	if savedURL == "" {
 		savedURL = defaultURL
@@ -174,12 +190,12 @@ func (s *Service) probeKeys(ctx context.Context, dedicated, targetURL, savedKeyS
 		return nil
 	}
 	if v := values[savedKeySetting]; v != "" {
-		return splitAPIKeys(v)
+		return SplitAPIKeys(v)
 	}
 	if v := values["model_api_key"]; v != "" {
-		return splitAPIKeys(v)
+		return SplitAPIKeys(v)
 	}
-	return splitAPIKeys(s.defaults.ModelAPIKey)
+	return SplitAPIKeys(s.defaults.ModelAPIKey)
 }
 
 // rerankProbeKeys resolves a separate reranker's test credentials: the form's
@@ -187,12 +203,12 @@ func (s *Service) probeKeys(ctx context.Context, dedicated, targetURL, savedKeyS
 // reranker origin. Unlike probeKeys there is no fallback to the shared model
 // key — the runtime never sends it to a separate reranker either.
 func (s *Service) rerankProbeKeys(ctx context.Context, dedicated, targetURL string) []string {
-	if keys := splitAPIKeys(dedicated); len(keys) > 0 {
+	if keys := SplitAPIKeys(dedicated); len(keys) > 0 {
 		return keys
 	}
-	values, _ := s.store.GetSettings(ctx)
+	values := s.probeSettings(ctx)
 	if saved := strings.TrimSpace(values["reranker_url"]); saved != "" && sameProbeOrigin(targetURL, saved) {
-		return splitAPIKeys(values["reranker_api_key"])
+		return SplitAPIKeys(values["reranker_api_key"])
 	}
 	return nil
 }

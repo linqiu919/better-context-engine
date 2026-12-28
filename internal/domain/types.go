@@ -526,13 +526,22 @@ type RetrievalSettings struct {
 	// the accounts' separate rate limits. The legacy shared model_api_key
 	// (env MODEL_API_KEY / stored setting) remains a code-level fallback but
 	// is no longer exposed or editable through the API.
-	EmbeddingAPIKey       string    `json:"embedding_api_key"`
-	EnhancerAPIKey        string    `json:"enhancer_api_key"`
-	EmbeddingAPIKeyMasked string    `json:"embedding_api_key_masked,omitempty"`
-	RerankerAPIKey        string    `json:"reranker_api_key"`
-	RerankerAPIKeyMasked  string    `json:"reranker_api_key_masked,omitempty"`
-	EnhancerAPIKeyMasked  string    `json:"enhancer_api_key_masked,omitempty"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	EmbeddingAPIKey string `json:"embedding_api_key"`
+	EnhancerAPIKey  string `json:"enhancer_api_key"`
+	RerankerAPIKey  string `json:"reranker_api_key"`
+	// The stored keys as the console lists them; the plaintext fields above
+	// are blank in every response.
+	EmbeddingAPIKeys []MaskedAPIKey `json:"embedding_api_keys,omitempty"`
+	RerankerAPIKeys  []MaskedAPIKey `json:"reranker_api_keys,omitempty"`
+	EnhancerAPIKeys  []MaskedAPIKey `json:"enhancer_api_keys,omitempty"`
+	UpdatedAt        time.Time      `json:"updated_at"`
+}
+
+// MaskedAPIKey stands for one stored key: ID names it in an edit without
+// revealing it.
+type MaskedAPIKey struct {
+	ID     string `json:"id"`
+	Masked string `json:"masked"`
 }
 
 // Scopes a restricted API token may carry. Personal BCE tokens hold search and
