@@ -56,12 +56,12 @@ func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
 		Enabled: enabled,
 		URL:     get("embedding_url", s.defaults.EmbeddingURL),
 		Model:   get("reranker_model", s.defaults.RerankerModel),
-		APIKeys: splitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
+		APIKeys: SplitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
 		TopK:    topK,
 	}
 	// Same credential resolution as the embedding path: the dedicated key(s)
 	// of the shared provider win, empty falls back to the global model key.
-	if keys := splitAPIKeys(values["embedding_api_key"]); len(keys) > 0 {
+	if keys := SplitAPIKeys(values["embedding_api_key"]); len(keys) > 0 {
 		cfg.APIKeys = keys
 	}
 	// A separate reranker provider uses only its own URL and key(s): the
@@ -69,7 +69,7 @@ func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
 	if separate, _ := strconv.ParseBool(values["reranker_separate"]); separate {
 		if url := strings.TrimSpace(values["reranker_url"]); url != "" {
 			cfg.URL = url
-			cfg.APIKeys = splitAPIKeys(values["reranker_api_key"])
+			cfg.APIKeys = SplitAPIKeys(values["reranker_api_key"])
 		}
 	}
 	return cfg

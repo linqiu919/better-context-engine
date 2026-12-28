@@ -139,7 +139,7 @@ func (s *Server) applyRevision(w http.ResponseWriter, r *http.Request, st config
 		rev = saved
 	}
 	s.audit(ctx, user, auditAction, "system", "retrieval", "success", map[string]any{"revision": rev.ID})
-	writeJSON(w, 200, map[string]any{"revision": rev.ID, "checks": checks, "settings": redactRetrievalSettings(p.to.versioned())})
+	writeJSON(w, 200, map[string]any{"revision": rev.ID, "checks": checks, "settings": s.redactRetrievalSettings(p.to.versioned())})
 }
 
 func (s *Server) approveConfigRevision(w http.ResponseWriter, r *http.Request) {
