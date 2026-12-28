@@ -5,7 +5,7 @@ import type { Analytics, AnalyticsHour } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
-import { chartAxis, chartTooltip } from '../components/chartTheme'
+import { chartPx, chartXAxis, chartAxis, chartTooltip } from '../components/chartTheme'
 import { clock, ms } from '../lib/format'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
@@ -56,19 +56,19 @@ function HourChart({data,kind,dataKey,fmt,label}:{data:AnalyticsPoint[];kind:'ar
     {!has?<div className="chart-empty">{t('No samples in this window yet.')}</div>:
     <ResponsiveContainer width="100%" height="100%">
       {kind==='area'?
-      <AreaChart data={data} margin={{top:10,right:14,left:0,bottom:0}}>
+      <AreaChart data={data} margin={{top:10,right:chartPx(14),left:0,bottom:0}}>
         <defs><linearGradient id={`fill-${String(dataKey)}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="currentColor" stopOpacity={.16}/><stop offset="100%" stopColor="currentColor" stopOpacity={0}/></linearGradient></defs>
         <CartesianGrid stroke="currentColor" strokeOpacity={.07} vertical={false}/>
-        <XAxis dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']} tickFormatter={tick} minTickGap={44} {...chartAxis}/>
-        <YAxis tickFormatter={v=>fmt(Number(v))} width={56} {...chartAxis}/>
+        <XAxis dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']} tickFormatter={tick} minTickGap={44} {...chartXAxis()}/>
+        <YAxis tickFormatter={v=>fmt(Number(v))} width={chartPx(56)} {...chartAxis}/>
         <Tooltip formatter={v=>[fmt(Number(v)),label]} labelFormatter={v=>clock(Number(v),language)} cursor={{stroke:'var(--line-strong)'}} {...chartTooltip}/>
         <Area type="monotone" dataKey={String(dataKey)} stroke="currentColor" strokeWidth={1.5} fill={`url(#fill-${String(dataKey)})`} dot={false} activeDot={{r:3}} isAnimationActive={false}/>
       </AreaChart>
       :
-      <BarChart data={data} margin={{top:10,right:14,left:0,bottom:0}}>
+      <BarChart data={data} margin={{top:10,right:chartPx(14),left:0,bottom:0}}>
         <CartesianGrid stroke="currentColor" strokeOpacity={.07} vertical={false}/>
-        <XAxis dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']} tickFormatter={tick} minTickGap={44} {...chartAxis}/>
-        <YAxis tickFormatter={v=>fmt(Number(v))} width={56} {...chartAxis}/>
+        <XAxis dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']} tickFormatter={tick} minTickGap={44} {...chartXAxis()}/>
+        <YAxis tickFormatter={v=>fmt(Number(v))} width={chartPx(56)} {...chartAxis}/>
         <Tooltip formatter={v=>[fmt(Number(v)),label]} labelFormatter={v=>clock(Number(v),language)} cursor={{fill:'var(--line)',fillOpacity:.35}} {...chartTooltip}/>
         <Bar dataKey={String(dataKey)} fill="currentColor" fillOpacity={.55} radius={[3,3,0,0]} isAnimationActive={false}/>
       </BarChart>}

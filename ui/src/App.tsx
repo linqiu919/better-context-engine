@@ -25,9 +25,9 @@ import { PageContent } from './pages/PageContent'
 type Entry='landing'|'login'|'mcp'|'skill'|'register'
 
 // App is the shell: session + CSRF bootstrap, hash routing (public screens
-// when signed out, console pages when signed in), theme persistence, the SSE
+// when signed out, console pages when signed in), the SSE
 // refresh signal and the post-sign-in announcement popup.
-export default function App(){
+export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}){
   const {t,language}=useI18n()
   const [auth,setAuth] = useState<AuthState|null>(null)
   const [loading,setLoading] = useState(true)
@@ -35,7 +35,6 @@ export default function App(){
   // hashchange listener reads it back, so Back/Forward switch pages too.
   const parsePage=():Page|null=>{const h=location.hash.slice(1) as Page;return allNav.some(i=>i.page===h)?h:null}
   const [page,setPage] = useState<Page>(() => parsePage()??'overview')
-  const [dark,setDark] = useState(() => localStorage.getItem('bce-theme')==='dark')
   const [refresh,setRefresh] = useState(0)
   const [mobileNav,setMobileNav] = useState(false)
   // SSE link state behind the topbar "Live" pill: connecting → open, and on
@@ -76,7 +75,6 @@ export default function App(){
   const showLatestAnnouncement=()=>{api<{announcement:Announcement|null}>('/api/v1/me/announcement?latest=1').then(v=>{if(v.announcement)setAnnouncement(v.announcement)}).catch(()=>{})}
   useEffect(()=>{api<AuthConfig>('/api/v1/auth/config').then(setAuthCfg).catch(()=>{})},[])
   useEffect(()=>{const onHash=()=>{setEntry(parseEntry());const p=parsePage();if(p)setPage(p)};window.addEventListener('hashchange',onHash);return()=>window.removeEventListener('hashchange',onHash)},[])
-  useEffect(()=>{document.documentElement.dataset.theme=dark?'dark':'light';localStorage.setItem('bce-theme',dark?'dark':'light')},[dark])
   // Every search publishes latency.updated, so on a busy server it would
   // reload the open list page several times a second; it is coalesced to at
   // most one refresh per 15s (trailing, so the last search still shows).
@@ -128,7 +126,6 @@ export default function App(){
   // One active rail + hover fill slides across both nav sections. Called
   // before the early returns; the deps re-measure once the shell mounts.
   const navGlide=useGlide<HTMLDivElement>('.nav-item',[page,auth?.user.role,entry,loading,language])
-  const toggleTheme=()=>setDark(v=>!v)
   // Sign-in leaves the #login/#register screen behind (replace, so Back does
   // not return to a sign-in form); sign-out drops the CSRF token and the
   // console page so the next account starts on the overview.

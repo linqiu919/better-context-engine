@@ -7,7 +7,7 @@ import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
 import { MetricStrip } from '../components/MetricStrip'
-import { chartAxis, chartTooltip } from '../components/chartTheme'
+import { chartPx, chartXAxis, chartAxis, chartTooltip } from '../components/chartTheme'
 import { useGlide } from '../hooks/useGlide'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
@@ -60,11 +60,11 @@ function LatencyChart({points,summary,empty}:{points:MetricPoint[];summary:[stri
     <div className="chart-area">
       {data.length===0?<div className="chart-empty">{empty||t('No latency samples yet. Run a search to record one.')}</div>:
       <ResponsiveContainer width="100%" height="100%">
-        <AreaChart data={data} margin={{top:10,right:14,left:0,bottom:0}}>
+        <AreaChart data={data} margin={{top:10,right:chartPx(14),left:0,bottom:0}}>
           <defs><linearGradient id="latencyFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="currentColor" stopOpacity={.16}/><stop offset="100%" stopColor="currentColor" stopOpacity={0}/></linearGradient></defs>
           <CartesianGrid stroke="currentColor" strokeOpacity={.07} vertical={false}/>
-          <XAxis dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']} tickFormatter={tick} minTickGap={48} {...chartAxis}/>
-          <YAxis tickFormatter={v=>ms(Number(v))} width={58} {...chartAxis}/>
+          <XAxis dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']} tickFormatter={tick} minTickGap={48} {...chartXAxis()}/>
+          <YAxis tickFormatter={v=>ms(Number(v))} width={chartPx(58)} {...chartAxis}/>
           <Tooltip formatter={(v)=>[ms(Number(v)),t('Latency')]} labelFormatter={(v)=>clock(Number(v),language)} cursor={{stroke:'var(--line-strong)'}} {...chartTooltip}/>
           <Area type="monotone" dataKey="value" stroke="currentColor" strokeWidth={1.5} fill="url(#latencyFill)" dot={data.length<3?{r:3,fill:'currentColor',strokeWidth:0}:false} activeDot={{r:3}} isAnimationActive={false}/>
         </AreaChart>
@@ -74,11 +74,22 @@ function LatencyChart({points,summary,empty}:{points:MetricPoint[];summary:[stri
   </div>
 }
 
+// HealthMatrix is one row of figures, each with the share it stands for.
 function HealthMatrix({data}:{data:Overview}){
   const {t}=useI18n()
-  const coverage=data.chunks?`${Math.round(data.embedded_chunks/data.chunks*100)}%`:'—'
-  const rows=[['Healthy',data.healthy,'ok'],['Lagging',data.lagging,'warn'],['Failed jobs',data.failed_jobs,'bad'],['Vector coverage',coverage,'neutral']]
+  const share=(n:number,of:number)=>of?Math.round(n/of*100):0
+  const coverage=share(data.embedded_chunks,data.chunks)
+  const rows:[string,string|number,string,number,string][]=[
+    ['Healthy',data.healthy,`/ ${data.repositories}`,share(data.healthy,data.repositories),'ok'],
+    ['Lagging',data.lagging,`/ ${data.repositories}`,share(data.lagging,data.repositories),'warn'],
+    ['Failed jobs',data.failed_jobs,'',data.failed_jobs?100:0,'bad'],
+    ['Vector coverage',data.chunks?`${coverage}%`:'—',data.chunks?`${compact(data.embedded_chunks)} / ${compact(data.chunks)}`:'',coverage,'neutral'],
+  ]
   return <div className="health-matrix">
-    {rows.map(([label,value,tone])=><div key={String(label)}><span className={`status-dot ${tone}`}/><span>{t(String(label))}</span><strong>{value}</strong></div>)}
+    {rows.map(([label,value,note,pct,tone])=><div key={label}>
+      <span><i className={`status-dot ${tone}`}/>{t(label)}</span>
+      <strong>{value}{note&&<small>{note}</small>}</strong>
+      <div className="health-track"><i className={tone} style={{width:`${pct}%`}}/></div>
+    </div>)}
   </div>
 }
