@@ -325,6 +325,8 @@ type retrievalPatch struct {
 	// "" (auto) and 0 are valid values, so both need present/absent too.
 	EnhancerReasoningEffort *string `json:"enhancer_reasoning_effort"`
 	EnhancerReasoningTokens *int    `json:"enhancer_reasoning_tokens"`
+	// KeyEdits adds or removes single keys, by key field name.
+	KeyEdits map[string]apiKeyEdit `json:"key_edits"`
 }
 
 // newRetrievalPatch presets the fields without present/absent detection, so a
@@ -654,7 +656,9 @@ func keysNeeded(from, to domain.RetrievalSettings) []string {
 	if moved(from.EmbeddingURL, to.EmbeddingURL) {
 		out = append(out, "embedding_api_key")
 	}
-	if to.RerankerSeparate && to.RerankerURL != "" && moved(from.RerankerURL, to.RerankerURL) {
+	// Even while the separate service is off: turning it on later would send
+	// the stored key to the new address.
+	if (to.RerankerSeparate || from.RerankerAPIKey != "") && to.RerankerURL != "" && moved(from.RerankerURL, to.RerankerURL) {
 		out = append(out, "reranker_api_key")
 	}
 	if moved(from.EnhancerURL, to.EnhancerURL) {

@@ -122,7 +122,7 @@ function field(k, x, obj) {
   if (k === 'name' && ('snapshot_id' in obj || 'file_count' in obj)) return projects.get(x)
   if (k === 'branch') return branches.get(x)
   if (k === 'token') return FAKE_TOKEN
-  if (k.endsWith('_masked') || k.endsWith('api_key')) return fakeMasked(x)
+  if (k === 'masked' || k.endsWith('api_key')) return fakeMasked(x)
   if (k === 'target_id' && obj.target_type === 'user') return users.get(userByID.get(x) ?? x)
   if (k === 'target_id' && obj.target_type === 'ace_project') return projectLabel(x)
   return scrub(x)
@@ -225,7 +225,7 @@ async function maskRoutes(ctx) {
 // ---------- shots ----------
 
 // Turnstile never renders for a headless browser and would leave a blank gap.
-const BLUR_CSS = '.api-keys-input,.token-row code{filter:blur(4px)}.turnstile-box{display:none}'
+const BLUR_CSS = '.api-keys-input,.key-row code,.token-row code{filter:blur(4px)}.turnstile-box{display:none}'
 
 async function settle(page) {
   await page.waitForLoadState('load')

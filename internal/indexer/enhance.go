@@ -102,7 +102,7 @@ func (s *Service) enhanceConfig(ctx context.Context) EnhanceConfig {
 	cfg := EnhanceConfig{
 		URL:               get("enhancer_url", s.defaults.EnhancerURL),
 		Model:             get("enhancer_model", s.defaults.EnhancerModel),
-		APIKeys:           splitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
+		APIKeys:           SplitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
 		SummaryModel:      get("summary_model", s.defaults.SummaryModel),
 		SummaryBudget:     budget,
 		EnhancerOverrides: values["enhancer_overrides"],
@@ -113,7 +113,7 @@ func (s *Service) enhanceConfig(ctx context.Context) EnhanceConfig {
 	}
 	// Same credential resolution as the embedding/rerank paths: dedicated
 	// key(s) win, the legacy shared model_api_key is only a fallback.
-	if keys := splitAPIKeys(values["enhancer_api_key"]); len(keys) > 0 {
+	if keys := SplitAPIKeys(values["enhancer_api_key"]); len(keys) > 0 {
 		cfg.APIKeys = keys
 	}
 	return cfg

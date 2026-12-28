@@ -2014,7 +2014,7 @@ code::after {
 }
 .setting-field textarea.api-keys-input[aria-invalid="true"] { border-color: var(--bad); }
 .setting-field .form-error { margin: 0; }
-/* Multi-line credential field (one API key per line, load-balanced). */
+/* Multi-line monospace field (JSON parameter overrides). */
 .setting-field textarea.api-keys-input {
   box-sizing: border-box;
   display: block;
@@ -2036,8 +2036,6 @@ code::after {
   border-color: var(--blue);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
 }
-/* Label row with a trailing action (API key replace/cancel toggle). */
-.setting-field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .icon-toggle {
   display: inline-flex;
   align-items: center;
@@ -2054,7 +2052,45 @@ code::after {
   cursor: pointer;
 }
 .icon-toggle:hover { color: var(--text); background: var(--surface-2); }
-.setting-field textarea.api-keys-input[readonly] { color: var(--muted); }
+/* Stored and pending API keys, one row each, with the add input as last row. */
+.key-list {
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-2);
+}
+.key-list:focus-within { border-color: var(--line-strong); }
+.key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 3px 6px 3px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.key-row > em { flex: none; min-width: 12px; font: normal 10px var(--font-mono); color: var(--faint); }
+.key-row code { flex: 1; min-width: 0; font: 11px var(--font-mono); line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.key-row.removed code { color: var(--faint); text-decoration: line-through; }
+.key-tag { flex: none; font-size: 10.5px; color: var(--blue); white-space: nowrap; }
+.key-row.removed .key-tag { color: var(--bad); }
+.key-row .icon-toggle { flex: none; min-width: 26px; height: 26px; }
+.key-row .icon-toggle:hover, .key-add .icon-toggle:hover { background: var(--surface); }
+.key-row .icon-toggle.danger:hover { color: var(--bad); }
+.key-add { display: flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; }
+.key-add input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text);
+  font: 11px var(--font-mono);
+  outline: 0;
+}
+.key-add:focus-within {
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px var(--blue), 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent);
+}
 .setting-hint { font-size: 10.5px; color: var(--muted); line-height: 1.5; }
 /* Ordered tag list (OpenRouter provider slugs); the index shows try order. */
 .tag-input {

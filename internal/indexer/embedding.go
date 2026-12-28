@@ -79,9 +79,9 @@ func pickAPIKey(keys []string) string {
 	return keys[keyCursor.Add(1)%uint64(len(keys))]
 }
 
-// splitAPIKeys parses a settings value holding one or more API keys separated
+// SplitAPIKeys parses a settings value holding one or more API keys separated
 // by newlines, commas or whitespace (keys never contain any of those).
-func splitAPIKeys(raw string) []string {
+func SplitAPIKeys(raw string) []string {
 	fields := strings.FieldsFunc(raw, func(r rune) bool {
 		return r == '\n' || r == '\r' || r == ',' || r == ' ' || r == '\t'
 	})
@@ -106,11 +106,11 @@ func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
 		Provider: get("embedding_provider", s.defaults.EmbeddingProvider),
 		URL:      get("embedding_url", s.defaults.EmbeddingURL),
 		Model:    get("embedding_model", s.defaults.EmbeddingModel),
-		APIKeys:  splitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
+		APIKeys:  SplitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
 	}
 	// Dedicated credential(s) for the embedding/rerank provider (both paths
 	// share them — see rerankConfig); empty keeps the shared model key.
-	if keys := splitAPIKeys(values["embedding_api_key"]); len(keys) > 0 {
+	if keys := SplitAPIKeys(values["embedding_api_key"]); len(keys) > 0 {
 		cfg.APIKeys = keys
 	}
 	cfg.Dimensions = s.defaults.EmbeddingDimensions
@@ -562,7 +562,7 @@ func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body 
 func ParseProviderList(raw string) []string {
 	out := []string{}
 	seen := map[string]bool{}
-	for _, p := range splitAPIKeys(raw) {
+	for _, p := range SplitAPIKeys(raw) {
 		if !seen[p] {
 			seen[p] = true
 			out = append(out, p)
