@@ -1,7 +1,7 @@
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
-import { chartAxis, chartTooltip } from '../components/chartTheme'
+import { chartPx, chartXAxis, chartAxis, chartTooltip } from '../components/chartTheme'
 import { compact } from '../lib/format'
 
 // MCP usage pages. Endpoint accents reuse the three-path legend hues
@@ -41,10 +41,10 @@ export function UsageTrend({daily,days}:{daily:BceUsageDay[];days:number}){
     <div className="chart-area">
       {daily.length===0?<div className="chart-empty">{t('No MCP calls recorded yet.')}</div>:
       <ResponsiveContainer width="100%" height="100%">
-        <BarChart data={data} margin={{top:10,right:14,left:0,bottom:0}} barCategoryGap="28%">
+        <BarChart data={data} margin={{top:10,right:chartPx(14),left:0,bottom:0}} barCategoryGap="28%">
           <CartesianGrid stroke="currentColor" strokeOpacity={.07} vertical={false}/>
-          <XAxis dataKey="day" tickFormatter={label} minTickGap={32} {...chartAxis}/>
-          <YAxis allowDecimals={false} tickFormatter={v=>compact(Number(v))} width={40} {...chartAxis}/>
+          <XAxis dataKey="day" tickFormatter={label} minTickGap={32} {...chartXAxis()}/>
+          <YAxis allowDecimals={false} tickFormatter={v=>compact(Number(v))} width={chartPx(40)} {...chartAxis}/>
           <Tooltip formatter={(v,name)=>[compact(Number(v)),t(String(name))]} labelFormatter={v=>label(Number(v))} cursor={{fill:'var(--surface-2)',opacity:.6}} {...chartTooltip}/>
           {USAGE_ENDPOINTS.map(e=><Bar key={e} dataKey={e} stackId="calls" fill={usageColor[e]} isAnimationActive={false} maxBarSize={26}/>)}
         </BarChart>

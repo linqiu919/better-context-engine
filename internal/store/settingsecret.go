@@ -11,7 +11,8 @@ import (
 // Reading accepts plaintext and ciphertext; what is written is chosen by
 // Options.EncryptModelKeys, off by default because releases up to v0.5.2 would
 // send a stored ciphertext to the model service as the key itself.
-var secretSettings = []string{"embedding_api_key", "reranker_api_key", "enhancer_api_key"}
+// model_api_key is the older shared key, still read as a fallback.
+var secretSettings = []string{"embedding_api_key", "reranker_api_key", "enhancer_api_key", "model_api_key"}
 
 func settingAAD(key string) string { return "system_setting:" + key }
 
