@@ -476,7 +476,7 @@ const zh:Record<string,string> = {
   'Takes effect for all users after saving.':'保存后对所有用户生效。',
   'Light':'浅色',
   'Dark':'深色',
-  'Not set; only BCE is shown':'未配置，仅显示 BCE',
+  'Not set; only BCE is shown':'未配置',
   'Only PNG, JPG, SVG and WebP images are supported.':'仅支持 PNG、JPG、SVG 或 WebP 格式。',
   'The image exceeds 5 MB. Choose a smaller file.':'图片超过 5 MB，请选择更小的文件。',
   'The image could not be read. Choose another file.':'无法读取该图片，请更换文件。',

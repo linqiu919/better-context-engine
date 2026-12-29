@@ -176,7 +176,7 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
           text:only?t('{from} → {to}. Takes effect once confirmed.',{from:only.from||t('(empty)'),to:only.to||t('(empty)')}):t('Takes effect once confirmed.'),action:t('View'),onAction:()=>open('history')}
       })}/>}
       tabs={<Tabs value={tab} label={t('System settings')} onChange={open} items={[item('general','General'),item('models','Model services'),item('tuning','Search tuning'),item('history','Change history',pending.length)]}/>}/>
-    <div className="settings-column">
+    <div className={`settings-column ${tab}`}>
       {tab==='general'&&(!system.data||!company?system.error?<LoadError error={system.error} onRetry={system.reload}/>:<Loading/>:<>
         <CompanyPanel value={company} changed={key=>dirty.has(key)} onChange={patch=>{setCompanyDraft(current=>({...current,...patch}));edited()}}/>
         <SwitchesPanel settings={system.data} onChange={system.setData}/>
