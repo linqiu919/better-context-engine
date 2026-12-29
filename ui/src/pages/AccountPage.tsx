@@ -35,10 +35,10 @@ export function AccountPage({user}:{user:User}){
         :quota.unlimited?<p className="settings-intro">{t('Administrator accounts are not subject to quotas.')}</p>
         :<>
           <div className="quota-list">
-            <QuotaBar label={t('Retrieval today')} used={quota.usage.retrieval} limit={quota.limits.daily_retrieval} tone="blue"/>
-            <QuotaBar label={t('Enhance today')} used={quota.usage.enhance} limit={quota.limits.daily_enhance} tone="warn"/>
-            <QuotaBar label={t('Uploads today')} used={quota.usage.upload} limit={quota.limits.daily_upload} tone="ok"/>
-            <QuotaBar label={t('Storage')} used={quota.usage.storage_bytes} limit={quota.limits.storage_limit_mb*1048576} tone="neutral" format={bytes}/>
+            <QuotaBar label={t('Retrieval today')} used={quota.usage.retrieval} limit={quota.limits.daily_retrieval}/>
+            <QuotaBar label={t('Enhance today')} used={quota.usage.enhance} limit={quota.limits.daily_enhance}/>
+            <QuotaBar label={t('Uploads today')} used={quota.usage.upload} limit={quota.limits.daily_upload}/>
+            <QuotaBar label={t('Storage')} used={quota.usage.storage_bytes} limit={quota.limits.storage_limit_mb*1048576} format={bytes}/>
           </div>
           <p className="quota-note">{t('Daily counters reset at midnight Beijing time. Storage is a standing limit.')}</p>
         </>}

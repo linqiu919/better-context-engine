@@ -108,7 +108,10 @@ func (s *Server) linuxdoConfigured() bool {
 // it can hide what is not configured. The Turnstile site key is public by
 // design — it is embedded in every page that renders the widget.
 func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
+	brand := s.branding(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{
+		"company_name":         brand.name,
+		"company_icon":         brand.icon,
 		"registration_enabled": s.registrationOpen(r.Context()),
 		"turnstile_site_key":   s.config.TurnstileSiteKey,
 		"linuxdo_enabled":      s.linuxdoConfigured(),

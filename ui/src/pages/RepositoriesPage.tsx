@@ -13,7 +13,7 @@ import { useLeaving } from '../hooks/useLeaving'
 import { useFitRows } from '../hooks/useFitRows'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
-import { indexState } from '../lib/indexState'
+import { projectStatus } from '../lib/indexState'
 import { useGlide } from '../hooks/useGlide'
 import { ProjectGuideModal } from '../components/ProjectGuideModal'
 import { ProjectFilesDrawer } from '../components/ProjectFilesDrawer'
@@ -96,18 +96,8 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
   // Empty snapshot_id = placeholder row while the first upload is in flight
   // (MCP), or a cloud project that has never been published.
   const indexStatus=(p:ProjectRow)=>{
-    if(p.git){
-      if(p.git.status==='syncing'||p.git.status==='queued')return <span className="status-pill warn"><i className="status-dot warn"/><em>{t('Syncing')}</em></span>
-      if(p.git.status==='error')return <span className="status-pill bad" title={p.git.last_error||''}><i className="status-dot bad"/><em>{t('Sync failed')}</em></span>
-    }
-    const s=indexState(p)
-    switch(s.kind){
-      case'uploading':return <span className="status-pill warn"><i className="status-dot warn"/><em>{t('Uploading')}</em></span>
-      case'unpublished':return <span className="status-pill warn"><i className="status-dot warn"/><em>{t('Unpublished')}</em></span>
-      case'empty':return <>—</>
-      case'ready':return <span className="status-pill ok"><i className="status-dot ok"/><em>{t('Ready')}</em></span>
-      case'indexing':return <span className="status-pill warn"><i className="status-dot warn"/><em>{t('Indexing')} {s.pct}%</em></span>
-    }
+    const s=projectStatus(p)
+    return s?<span className={`status-pill ${s.tone}`} title={s.tone==='bad'?p.git?.last_error:undefined}><i className={`status-dot ${s.tone}`}/><em>{t(s.label)}{s.pct!==undefined&&` ${s.pct}%`}</em></span>:<>—</>
   }
   if(!projects)return list.error?<LoadError error={list.error} onRetry={list.reload}/>:<Loading/>
   return <>

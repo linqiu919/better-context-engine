@@ -2526,15 +2526,15 @@ func (p *Postgres) CreateAnnouncement(ctx context.Context, a domain.Announcement
 	return err
 }
 func (p *Postgres) ListAnnouncements(ctx context.Context, limit int) ([]domain.Announcement, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,title,content,author_id,author,created_at FROM announcements ORDER BY created_at DESC LIMIT $1`, limit)
+	rows, err := p.db.QueryContext(ctx, `SELECT `+announcementColumns+` FROM announcements ORDER BY created_at DESC LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []domain.Announcement{}
 	for rows.Next() {
-		var a domain.Announcement
-		if err := rows.Scan(&a.ID, &a.Title, &a.Content, &a.AuthorID, &a.Author, &a.CreatedAt); err != nil {
+		a, err := scanAnnouncement(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -2542,9 +2542,24 @@ func (p *Postgres) ListAnnouncements(ctx context.Context, limit int) ([]domain.A
 	return out, rows.Err()
 }
 func (p *Postgres) LatestAnnouncement(ctx context.Context) (domain.Announcement, error) {
-	var a domain.Announcement
-	err := p.db.QueryRowContext(ctx, `SELECT id,title,content,author_id,author,created_at FROM announcements ORDER BY created_at DESC LIMIT 1`).Scan(&a.ID, &a.Title, &a.Content, &a.AuthorID, &a.Author, &a.CreatedAt)
-	return a, mapSQLError(err)
+	return scanAnnouncement(p.db.QueryRowContext(ctx, `SELECT `+announcementColumns+` FROM announcements ORDER BY created_at DESC LIMIT 1`))
+}
+func (p *Postgres) UpdateAnnouncement(ctx context.Context, a domain.Announcement, renotify bool) (domain.Announcement, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Announcement{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stored, err := scanAnnouncement(tx.QueryRowContext(ctx, `UPDATE announcements SET title=$2,content=$3,updated_at=$4 WHERE id=$1 RETURNING `+announcementColumns, a.ID, a.Title, a.Content, a.UpdatedAt))
+	if err != nil {
+		return domain.Announcement{}, err
+	}
+	if renotify {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM announcement_dismissals WHERE announcement_id=$1`, a.ID); err != nil {
+			return domain.Announcement{}, err
+		}
+	}
+	return stored, tx.Commit()
 }
 func (p *Postgres) DeleteAnnouncement(ctx context.Context, id string) error {
 	result, err := p.db.ExecContext(ctx, `DELETE FROM announcements WHERE id=$1`, id)
@@ -2680,6 +2695,7 @@ ALTER TABLE index_jobs DROP CONSTRAINT IF EXISTS index_jobs_repository_id_fkey;
 CREATE TABLE IF NOT EXISTS ace_usage (user_id text NOT NULL, day date NOT NULL, endpoint text NOT NULL, calls bigint NOT NULL DEFAULT 0, units bigint NOT NULL DEFAULT 0, PRIMARY KEY(user_id,day,endpoint));
 CREATE TABLE IF NOT EXISTS user_quota_usage (user_id text NOT NULL, day date NOT NULL, kind text NOT NULL, used bigint NOT NULL DEFAULT 0, PRIMARY KEY(user_id,day,kind));
 CREATE TABLE IF NOT EXISTS announcements (id text PRIMARY KEY, title text NOT NULL, content text NOT NULL, author_id text NOT NULL, author text NOT NULL, created_at timestamptz NOT NULL);
+ALTER TABLE announcements ADD COLUMN IF NOT EXISTS updated_at timestamptz;
 CREATE INDEX IF NOT EXISTS announcements_created_idx ON announcements(created_at DESC);
 CREATE TABLE IF NOT EXISTS announcement_dismissals (user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, announcement_id text NOT NULL, dismissed_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS api_tokens (id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, token_prefix text NOT NULL, token_hash text NOT NULL UNIQUE, scopes text[] NOT NULL, project_ids text[] NOT NULL DEFAULT '{}', expires_at timestamptz, last_used_at timestamptz, revoked_at timestamptz, created_at timestamptz NOT NULL);

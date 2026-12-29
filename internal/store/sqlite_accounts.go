@@ -341,11 +341,16 @@ func (s *SQLite) ListAudit(ctx context.Context, limit int) ([]domain.AuditEvent,
 	})
 }
 
-const announcementSelect = `SELECT id,title,content,author_id,author,created_at FROM announcements ORDER BY created_at DESC LIMIT ?1`
+const (
+	announcementColumns = `id,title,content,author_id,author,created_at,updated_at`
+	announcementSelect  = `SELECT ` + announcementColumns + ` FROM announcements ORDER BY created_at DESC LIMIT ?1`
+)
 
 func scanAnnouncement(row scanner) (domain.Announcement, error) {
 	var a domain.Announcement
-	err := row.Scan(&a.ID, &a.Title, &a.Content, &a.AuthorID, &a.Author, &a.CreatedAt)
+	var updated sql.NullTime
+	err := row.Scan(&a.ID, &a.Title, &a.Content, &a.AuthorID, &a.Author, &a.CreatedAt, &updated)
+	a.UpdatedAt = nullTimePtr(updated)
 	return a, mapSQLError(err)
 }
 func (s *SQLite) CreateAnnouncement(ctx context.Context, a domain.Announcement) error {
@@ -357,6 +362,18 @@ func (s *SQLite) ListAnnouncements(ctx context.Context, limit int) ([]domain.Ann
 }
 func (s *SQLite) LatestAnnouncement(ctx context.Context) (domain.Announcement, error) {
 	return scanAnnouncement(sqliteQueryRow(ctx, s.r, announcementSelect, 1))
+}
+func (s *SQLite) UpdateAnnouncement(ctx context.Context, a domain.Announcement, renotify bool) (domain.Announcement, error) {
+	var stored domain.Announcement
+	err := s.write(ctx, func(tx *sql.Tx) error {
+		var err error
+		stored, err = scanAnnouncement(sqliteQueryRow(ctx, tx, `UPDATE announcements SET title=?2,content=?3,updated_at=?4 WHERE id=?1 RETURNING `+announcementColumns, a.ID, a.Title, a.Content, a.UpdatedAt))
+		if err == nil && renotify {
+			_, err = sqliteExec(ctx, tx, `DELETE FROM announcement_dismissals WHERE announcement_id=?1`, a.ID)
+		}
+		return err
+	})
+	return stored, err
 }
 func (s *SQLite) DeleteAnnouncement(ctx context.Context, id string) error {
 	return mustAffect(sqliteExec(ctx, s.w, `DELETE FROM announcements WHERE id=?1`, id))

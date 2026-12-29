@@ -5,6 +5,7 @@ import App from './App'
 import './styles.css'
 import { LocaleProvider } from './i18n'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { CompanyProvider } from './components/Company'
 
 // Geist sizes its controls in this unit; rem lets them scale with the page.
 const layout = { unit: '1rem' }
@@ -31,7 +32,7 @@ function Root() {
   return <GeistProvider themes={themes} themeType={dark ? 'bce-dark' : 'bce-light'}>
     <CssBaseline />
     <ErrorBoundary>
-      <LocaleProvider><App dark={dark} toggleTheme={() => setDark(v => !v)} /></LocaleProvider>
+      <LocaleProvider><CompanyProvider><App dark={dark} toggleTheme={() => setDark(v => !v)} /></CompanyProvider></LocaleProvider>
     </ErrorBoundary>
   </GeistProvider>
 }
