@@ -37,7 +37,7 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 | ![Search inspect](.github/assets/bce-search.png) | ![My projects](.github/assets/bce-projects.png) |
 
 <p align="center">
-  <img src=".github/assets/bce-admin-settings.png" alt="System settings — embedding, reranker, enhancer, and vector coarse search configuration" width="100%" />
+  <img src=".github/assets/bce-admin-settings.png" alt="System settings — embedding, reranking and language model configuration" width="100%" />
 </p>
 
 <details>
@@ -47,9 +47,9 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 
 **Workspace**
 
-| Index overview | MCP usage |
+| Overview | MCP usage |
 | :---: | :---: |
-| ![Index overview](.github/assets/bce-overview.png) | ![MCP usage](.github/assets/bce-mcp-usage.png) |
+| ![Overview](.github/assets/bce-overview.png) | ![MCP usage](.github/assets/bce-mcp-usage.png) |
 
 | MCP client setup | Agent Skill setup |
 | :---: | :---: |
@@ -86,7 +86,7 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 </p>
 
 1. **Delta ingest** – clients probe `/blobs/missing` or sync via `/checkpoint-blobs`, uploading only unseen files; AST chunks are written immediately so the workspace is searchable right away while vectors backfill in the background.
-2. **Three-way parallel recall** – BM25 lexical search (bounded in-memory TF cache, `camelCase`/`snake_case` splitting) + path/AST symbol structural scoring + `pgvector` semantic scoring (with 1-bit binary-quantized coarse screening enabled by default), fused via RRF. In **System settings**, adjust the BM25, structure and semantic weights (default `1:1:1`) or reset them together. For example, `1:1:2` doubles the semantic contribution. Non-negative decimals are allowed. Zero excludes a channel from fusion, at least one weight must be positive, and a query whose enabled channels return nothing falls back to `1:1:1`. Saving applies to subsequent searches without reindexing.
+2. **Three-way parallel recall** – BM25 lexical search (bounded in-memory TF cache, `camelCase`/`snake_case` splitting) + path/AST symbol structural scoring + `pgvector` semantic scoring (with 1-bit binary-quantized coarse screening enabled by default), fused via RRF. In **System settings → Search tuning**, adjust the BM25, structure and semantic weights (default `1:1:1`) or reset them together. For example, `1:1:2` doubles the semantic contribution. Non-negative decimals are allowed. Zero excludes a channel from fusion, at least one weight must be positive, and a query whose enabled channels return nothing falls back to `1:1:1`. Saving applies to subsequent searches without reindexing.
 3. **Rerank, curate & broad fallback** – cross-encoder reranking followed by per-file caps, adjacent-fragment merging, and small-fragment expansion; weak first-pass matches automatically switch to broad mode (LLM sub-query decomposition, manifest priors, skeleton excerpts).
 
 > [!IMPORTANT]
@@ -171,7 +171,7 @@ Point either integration at your BCE deployment — the first retrieval automati
 
 ### Model presets
 
-All model paths can be changed live from **Admin → System settings → Retrieval configuration** or via environment variables. Without any model configured, BCE runs on lexical + structural retrieval.
+All model paths can be changed live from **Admin → System settings → Model services** or via environment variables. Without any model configured, BCE runs on lexical + structural retrieval.
 
 #### 1. Out-of-the-box defaults (SiliconFlow)
 
@@ -193,7 +193,7 @@ One `MODEL_API_KEY` against `https://api.siliconflow.cn/v1` covers every path (o
 | Prompt enhancer | `google/gemini-4-hydrogen` (`google-ai-studio,google-vertex`) | OpenRouter |
 | Chunk summaries | `deepseek/deepseek-v4.1-flash-1017` (budget 10 / round) | OpenRouter |
 
-Under **System settings → Retrieval configuration**, enable **Distinguish query & document (`input_type`)** (and set **Dimensions field** to `output_dimension` when specifying a custom dimension).
+Under **System settings → Model services → Embedding → API compatibility**, enable **Distinguish query & document (`input_type`)** (and set **Dimensions field** to `output_dimension` when specifying a custom dimension).
 
 #### 3. Recommended self-hosted model — `ModaLeap/Canto-0.6B`
 
@@ -220,7 +220,7 @@ For private networks or zero cloud embedding/rerank fees, [**ModaLeap/Canto-0.6B
 ### Cloud projects (Experimental)
 
 > [!NOTE]
-> Disabled by default. Administrators can enable it under **Admin → System settings → Cloud projects** (turning it off only blocks creating new ones; existing projects keep syncing and serving).
+> Disabled by default. Administrators can enable it under **Admin → System settings → General** (turning it off only blocks creating new ones; existing projects keep syncing and serving).
 
 Host versioned snapshots on BCE so any agent can query repositories over HTTP via `project_id`, sharing the same content-addressed storage and hybrid retrieval pipeline:
 
@@ -331,7 +331,7 @@ When enabled, a term expansion may finish after the search returns, up to 5 seco
 
 ### Chat parameter overrides
 
-Under **System settings → Enhancer & summaries → Advanced parameter overrides**, enter a JSON object of up to 4096 bytes per role. Prompt overrides apply only to `/prompt-enhancer`. Query expansion and decomposition keep their own settings. Summaries use separate overrides even when both models share a name. Use **Test connection** before saving.
+Under **System settings → Model services → Language models → Advanced parameter overrides**, enter a JSON object of up to 4096 bytes per role. Prompt overrides apply only to `/prompt-enhancer`. Query expansion and decomposition keep their own settings. Summaries use separate overrides even when both models share a name. Use **Test connection** before saving.
 
 To disable thinking, use `{"reasoning_effort":"none"}` or `{"enable_thinking":false}` as required by the provider. Explicit thinking parameters take priority over the OpenRouter controls above the editors.
 
