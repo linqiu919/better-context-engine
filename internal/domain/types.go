@@ -437,6 +437,8 @@ type Announcement struct {
 	// so the record survives account changes.
 	Author    string    `json:"author"`
 	CreatedAt time.Time `json:"created_at"`
+	// UpdatedAt is set once the announcement has been edited.
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
 // QuotaSettings are the deployment-wide allowances applied to every non-admin

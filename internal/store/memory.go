@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -1276,6 +1277,20 @@ func (m *Memory) LatestAnnouncement(ctx context.Context) (domain.Announcement, e
 		return domain.Announcement{}, ErrNotFound
 	}
 	return all[0], nil
+}
+func (m *Memory) UpdateAnnouncement(_ context.Context, a domain.Announcement, renotify bool) (domain.Announcement, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	stored, ok := m.announces[a.ID]
+	if !ok {
+		return domain.Announcement{}, ErrNotFound
+	}
+	stored.Title, stored.Content, stored.UpdatedAt = a.Title, a.Content, a.UpdatedAt
+	m.announces[a.ID] = stored
+	if renotify {
+		maps.DeleteFunc(m.annDismiss, func(_, id string) bool { return id == a.ID })
+	}
+	return stored, nil
 }
 func (m *Memory) DeleteAnnouncement(_ context.Context, id string) error {
 	m.mu.Lock()

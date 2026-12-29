@@ -146,7 +146,7 @@ func (s *SQLite) migrate(ctx context.Context) error {
 	}
 	switch {
 	case version == sqliteSchemaVersion:
-		if _, err := tx.ExecContext(ctx, sqliteAdditions); err != nil {
+		if err := sqliteAdd(ctx, tx); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -155,13 +155,30 @@ func (s *SQLite) migrate(ctx context.Context) error {
 	case tables > 0:
 		return errors.New("SQLite file is not a BCE database")
 	}
-	if _, err := tx.ExecContext(ctx, sqliteSchema+sqliteAdditions); err != nil {
+	if _, err := tx.ExecContext(ctx, sqliteSchema); err != nil {
+		return err
+	}
+	if err := sqliteAdd(ctx, tx); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version=%d`, sqliteSchemaVersion)); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// sqliteAdd applies sqliteAdditions and the nullable columns added since
+// version 1. Older releases name their columns, so they ignore the new ones.
+func sqliteAdd(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, sqliteAdditions); err != nil {
+		return err
+	}
+	var edited int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('announcements') WHERE name='updated_at'`).Scan(&edited); err != nil || edited > 0 {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `ALTER TABLE announcements ADD COLUMN updated_at INTEGER`)
+	return err
 }
 
 // ---- driver adaptation ----
