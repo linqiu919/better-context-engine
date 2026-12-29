@@ -13,8 +13,8 @@ import { AnnouncementsPage } from './AnnouncementsPage'
 import { AuditPage } from './AuditPage'
 
 // PageContent maps the active console page to its screen; `refresh` bumps on
-// SSE index events so data pages can reload.
-export function PageContent({page,auth,refresh}:{page:Page;auth:AuthState;refresh:number}){
+// SSE index events so data pages can reload, `onDirty` reports unsaved edits.
+export function PageContent({page,auth,refresh,onNavigate,onDirty}:{page:Page;auth:AuthState;refresh:number;onNavigate:(page:Page)=>void;onDirty:(dirty:boolean)=>void}){
   switch(page){
     case'repositories':return <RepositoriesPage key='mine' refresh={refresh}/>
     case'search':return <SearchPage/>
@@ -24,10 +24,10 @@ export function PageContent({page,auth,refresh}:{page:Page;auth:AuthState;refres
     case'analytics':return <AnalyticsPage/>
     case'all-repositories':return <RepositoriesPage key='all' admin refresh={refresh}/>
     case'mcp-admin':return <McpAdminPage/>
-    case'infrastructure':return <InfrastructurePage/>
+    case'infrastructure':return <InfrastructurePage onDirty={onDirty}/>
     case'quota':return <QuotaPage/>
     case'announcements':return <AnnouncementsPage/>
     case'audit':return <AuditPage/>
-    default:return <OverviewPage refresh={refresh}/>
+    default:return <OverviewPage refresh={refresh} onNavigate={onNavigate}/>
   }
 }

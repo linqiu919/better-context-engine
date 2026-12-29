@@ -1,0 +1,221 @@
+import { useEffect, useRef, useState } from 'react'
+import { Button, Select } from '@geist-ui/core'
+import { Box, CheckInCircle, ChevronRight, List, MessageSquare, X, XCircle } from '@geist-ui/icons'
+import { api, jsonBody } from '../api'
+import type { ModelTestResult, RetrievalSettings } from '../types'
+import { useI18n } from '../i18n'
+import { Panel } from '../components/Panel'
+import { Segmented } from '../components/Segmented'
+import { SettingRow, Toggle } from '../components/SettingRow'
+import { ApiKeysField, keyEditsPayload, sameOrigin, type ApiKeyName, type KeyEdit, type KeyEdits } from '../components/ApiKeysField'
+
+type Update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>void
+type OverrideKey='enhancer_overrides'|'query_overrides'|'summary_overrides'
+const OVERRIDES:[OverrideKey,string,string,string][]=[
+  ['enhancer_overrides','Enhancer parameter overrides','Prompt enhancement requests.','{"reasoning_effort":"none"}'],
+  ['query_overrides','Search helper parameter overrides','Query expansion and question splitting requests.','{"reasoning":{"effort":"low"},"max_tokens":1024}'],
+  ['summary_overrides','Summary parameter overrides','Code summary requests.','{"enable_thinking":false}'],
+]
+const PROVIDERS=[['openai-compatible','OpenAI-compatible'],['ollama','Ollama']] as const
+
+function validOverrides(raw:string){
+  if(raw&&new TextEncoder().encode(raw).length>4096)return false
+  if(!raw?.trim())return true
+  try{
+    const value=JSON.parse(raw)
+    return value!==null&&typeof value==='object'&&!Array.isArray(value)
+  }catch{return false}
+}
+export const invalidOverrides=(settings:RetrievalSettings)=>OVERRIDES.some(([key])=>!validOverrides(settings[key]))
+
+// ModelPanels edits the three model connections: embedding, reranking (which
+// may borrow the embedding service) and the language models.
+export function ModelPanels({settings,stored,keyEdits,dirty,update,onKeyEdit}:{settings:RetrievalSettings;stored:RetrievalSettings;keyEdits:KeyEdits;dirty:Set<string>;update:Update;onKeyEdit:(name:ApiKeyName,edit:KeyEdit)=>void}){
+  const {t}=useI18n()
+  const popupHost=useRef<HTMLDivElement>(null)
+  const getPopupContainer=()=>popupHost.current||document.body
+  const embedding=useModelTest('semantic',settings,keyEdits,'embedding')
+  const reranker=useModelTest('semantic',settings,keyEdits,'reranker')
+  const language=useModelTest('language',settings,keyEdits)
+
+  type TextKey='embedding_url'|'embedding_model'|'reranker_url'|'reranker_model'|'enhancer_url'|'enhancer_model'|'summary_model'
+  const text=(key:TextKey,label:string,placeholder:string,hint?:string,after?:React.ReactNode)=><SettingRow label={label} hint={hint} changed={dirty.has(key)}>
+    <input className="setting-input" aria-label={label} spellCheck={false} value={settings[key]} placeholder={placeholder} onChange={e=>update(key,e.target.value)}/>{after}
+  </SettingRow>
+  const number=(key:'embedding_dimensions'|'reranker_top_k'|'summary_budget'|'enhancer_reasoning_tokens',value:number|'',label:string,min:number,max:number,extra:{hint?:string;placeholder?:string;after?:React.ReactNode}={})=><SettingRow label={label} hint={extra.hint} changed={dirty.has(key)}>
+    <input className="setting-input short" type="number" aria-label={label} min={min} max={max} value={value} placeholder={extra.placeholder} onChange={e=>update(key,Number(e.target.value)||0)}/>{extra.after}
+  </SettingRow>
+  const provider=(key:'embedding_provider'|'enhancer_provider')=><SettingRow label={t('Provider')} changed={dirty.has(key)}>
+    <Segmented large value={settings[key]} options={PROVIDERS} label={t('Provider')} onChange={v=>update(key,v)}/>
+  </SettingRow>
+  const keys=(name:ApiKeyName,url:'embedding_url'|'reranker_url'|'enhancer_url',note?:string)=><ApiKeysField stored={settings[`${name}s`]} edit={keyEdits[name]} changed={dirty.has(name)} note={note}
+    moved={!!settings[url].trim()&&!sameOrigin(stored[url],settings[url])} onChange={edit=>onKeyEdit(name,edit)}/>
+  const reembeds=(key:string)=>dirty.has(key)&&<small className="setting-hint warn">{t('Saving re-embeds every project, which takes time and incurs API usage.')}</small>
+  const openRouter=settings.enhancer_url.includes('openrouter')
+  const overrides=OVERRIDES.filter(([key])=>settings[key]?.trim()).length
+
+  return <div className="settings-popup-host" ref={popupHost}>
+    <Panel title={t('Embedding')} icon={Box} sub={t('Converts code and queries into vectors for semantic search.')} actions={<TestButton test={embedding}/>} flush>
+      <TestDetails test={embedding}/>
+      {provider('embedding_provider')}
+      {text('embedding_url',t('Service URL'),'https://api.voyageai.com/v1')}
+      {keys('embedding_api_key','embedding_url')}
+      {text('embedding_model',t('Model'),'voyage-code-4',undefined,reembeds('embedding_model'))}
+      {number('embedding_dimensions',settings.embedding_dimensions||'',t('Dimensions'),128,8192,{hint:t('Leave blank to use the model default.'),placeholder:t('Model default'),after:reembeds('embedding_dimensions')})}
+      {settings.embedding_provider!=='ollama'&&<More title={t('API compatibility')} note={settings.embedding_input_type?t('input_type enabled'):''}>
+        <SettingRow inline label={t('Distinguish query & document (input_type)')} changed={dirty.has('embedding_input_type')}
+          hint={t('Tells the model whether each input is a query or a code document. Enable it for services such as Voyage AI; keep it off for standard OpenAI endpoints.')}>
+          <Toggle label={t('Distinguish query & document (input_type)')} checked={settings.embedding_input_type} onChange={v=>update('embedding_input_type',v)}/>
+        </SettingRow>
+        {settings.embedding_dimensions>0&&<SettingRow label={t('Dimensions field')} changed={dirty.has('embedding_dimensions_field')}>
+          <Select width="100%" value={settings.embedding_dimensions_field||'dimensions'} getPopupContainer={getPopupContainer} onChange={v=>update('embedding_dimensions_field',String(v))} aria-label={t('Dimensions field')}>
+            <Select.Option value="dimensions">dimensions ({t('Standard OpenAI')})</Select.Option>
+            <Select.Option value="output_dimension">output_dimension ({t('Voyage AI')})</Select.Option>
+          </Select>
+        </SettingRow>}
+      </More>}
+    </Panel>
+
+    <Panel title={t('Rerank')} icon={List} sub={t('Rescores the top fused results to improve their order.')} flush
+      actions={<>{settings.reranker_enabled&&<TestButton test={reranker}/>}<Toggle label={t('Enable reranking')} checked={settings.reranker_enabled} onChange={v=>update('reranker_enabled',v)}/></>}>
+      {settings.reranker_enabled&&<>
+        <TestDetails test={reranker}/>
+        <SettingRow label={t('Connection')} changed={dirty.has('reranker_separate')}>
+          <Segmented large value={settings.reranker_separate?'separate':'shared'} label={t('Connection')} onChange={v=>update('reranker_separate',v==='separate')}
+            options={[['shared',t('Use the embedding service')],['separate',t('Separate service')]] as const}/>
+        </SettingRow>
+        {settings.reranker_separate&&<>
+          {text('reranker_url',t('Service URL'),'https://api.jina.ai/v1',t('Jina/Cohere-compatible endpoint; /rerank is appended automatically.'))}
+          {keys('reranker_api_key','reranker_url',t('Keys of the embedding service are never sent to this address.'))}
+        </>}
+        {text('reranker_model',t('Model'),'rerank-2.5')}
+        {number('reranker_top_k',settings.reranker_top_k,t('Results to rerank (Top-K)'),1,200)}
+      </>}
+    </Panel>
+
+    <Panel title={t('Language models')} icon={MessageSquare} sub={t('Shared by prompt enhancement, search helpers and code summaries.')} actions={<TestButton test={language} disabled={invalidOverrides(settings)}/>} flush>
+      <TestDetails test={language}/>
+      {provider('enhancer_provider')}
+      {text('enhancer_url',t('Service URL'),'https://api.siliconflow.cn/v1')}
+      {keys('enhancer_api_key','enhancer_url')}
+      {/* OpenRouter fronts many upstream providers for one model; the listed
+          slugs are tried first, in order, before its own routing. */}
+      {openRouter&&<ProviderTagsRow value={settings.enhancer_providers??[]} changed={dirty.has('enhancer_providers')} onChange={v=>update('enhancer_providers',v)}/>}
+      {text('enhancer_model',t('Enhancer model'),'Qwen/Qwen3.5-9B',t('Also used for query expansion and question splitting.'))}
+      {/* The built-in reasoning selector is specific to OpenRouter. */}
+      {openRouter&&<>
+        <SettingRow label={t('Enhancer reasoning effort')} changed={dirty.has('enhancer_reasoning_effort')}>
+          <Select width="100%" value={settings.enhancer_reasoning_effort||'auto'} getPopupContainer={getPopupContainer} onChange={v=>update('enhancer_reasoning_effort',v==='auto'?'':String(v))} aria-label={t('Enhancer reasoning effort')}>
+            <Select.Option value="auto">{t('Auto (off when allowed)')}</Select.Option>
+            <Select.Option value="minimal">minimal</Select.Option>
+            <Select.Option value="low">low</Select.Option>
+            <Select.Option value="medium">medium</Select.Option>
+            <Select.Option value="high">high</Select.Option>
+          </Select>
+        </SettingRow>
+        {number('enhancer_reasoning_tokens',settings.enhancer_reasoning_tokens??1536,t('Reasoning tokens'),0,8192)}
+      </>}
+      {text('summary_model',t('Summary model'),'Qwen/Qwen3-8B')}
+      {number('summary_budget',settings.summary_budget,t('Summary budget'),0,500,{hint:t('Maximum model calls per embedding round. At 0, descriptions are generated by rules only.')})}
+      <More title={t('Advanced parameter overrides')} note={overrides?t('{n} set',{n:overrides}):''} initialOpen={invalidOverrides(settings)}>
+        {OVERRIDES.map(([key,label,hint,example])=>{const invalid=!validOverrides(settings[key]);return <SettingRow key={key} label={t(label)} hint={t(hint)} changed={dirty.has(key)}>
+          <textarea className="setting-input" rows={2} spellCheck={false} aria-label={t(label)} aria-invalid={invalid} placeholder={example} value={settings[key]??''} onChange={e=>update(key,e.target.value)}/>
+          {invalid&&<small role="alert" className="form-error">{t('Enter a JSON object of up to 4096 bytes or leave blank.')}</small>}
+        </SettingRow>})}
+        <div className="setting-notes">
+          <p>{t('Each value is a JSON object of up to 4096 bytes, merged into the matching requests. Use null to remove a field or leave blank to reset. Do not enter API keys here.')}</p>
+          <p>{t('Overriding token limits changes the default output length and can truncate prompts, expansions or summaries.')}</p>
+          {openRouter&&<p>{t('JSON thinking parameters take priority over the OpenRouter options above.')}</p>}
+        </div>
+      </More>
+    </Panel>
+  </div>
+}
+
+// More folds the settings few deployments touch; note says what is set inside.
+function More({title,note,initialOpen=false,children}:{title:string;note:string;initialOpen?:boolean;children:React.ReactNode}){
+  const [open,setOpen]=useState(initialOpen)
+  return <details className="setting-more" open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary><ChevronRight size={14} aria-hidden="true"/>{title}{note&&<em>{note}</em>}</summary>
+    {children}
+  </details>
+}
+
+// ProviderTagsRow edits the ordered OpenRouter provider slug list: Enter or
+// comma commits a tag, Backspace on an empty input removes the last one.
+function ProviderTagsRow({value,changed,onChange}:{value:string[];changed:boolean;onChange:(v:string[])=>void}){
+  const {t}=useI18n()
+  const [draft,setDraft]=useState('')
+  const commit=()=>{
+    const added=draft.split(/[\s,]+/).map(v=>v.trim()).filter(v=>v&&!value.includes(v))
+    if(added.length)onChange([...value,...added])
+    setDraft('')
+  }
+  return <SettingRow label={t('OpenRouter providers')} hint={t('Provider slugs tried first, in order; OpenRouter falls back to its own routing if all are unavailable. Leave empty for default routing.')} changed={changed}>
+    <div className="tag-input">
+      {value.map((p,i)=><span key={p} className="tag-chip"><em>{i+1}</em>{p}<button type="button" onClick={()=>onChange(value.filter(v=>v!==p))} aria-label={t('Remove')}><X size={11}/></button></span>)}
+      <input value={draft} aria-label={t('OpenRouter providers')} onChange={e=>setDraft(e.target.value)} onBlur={commit}
+        onKeyDown={e=>{
+          if(e.key==='Enter'||e.key===','){e.preventDefault();commit()}
+          else if(e.key==='Backspace'&&!draft&&value.length)onChange(value.slice(0,-1))
+        }}
+        placeholder={value.length?'':'deepinfra, together, …'}/>
+    </div>
+  </SettingRow>
+}
+
+// useModelTest probes the current (possibly unsaved) form values against the
+// live provider. Results are dropped whenever the form changes so a stale pass
+// never vouches for edited values; the sequence number also drops a test still
+// in flight when the form changed, instead of letting it land late. only keeps
+// one model's check; when the server stopped before reaching it, the checks it
+// did return explain why.
+type ModelTestState={busy:boolean;error:string;checks:ModelTestResult['checks'];run:()=>void}
+function useModelTest(target:'semantic'|'language',settings:RetrievalSettings,keyEdits:KeyEdits,only?:string):ModelTestState{
+  const {t}=useI18n()
+  const [busy,setBusy]=useState(false)
+  const [checks,setChecks]=useState<ModelTestResult['checks']>([])
+  const [error,setError]=useState('')
+  const seq=useRef(0)
+  useEffect(()=>{seq.current++;setChecks([]);setError('');setBusy(false)},[settings,keyEdits])
+  useEffect(()=>()=>{seq.current++},[])
+  const run=async()=>{
+    const id=++seq.current
+    setBusy(true);setChecks([]);setError('')
+    try{
+      const v=await api<ModelTestResult>('/api/v1/admin/settings/retrieval/test',{method:'POST',...jsonBody({target,settings,key_edits:keyEditsPayload(keyEdits)})})
+      const own=v.checks.filter(c=>c.name===only)
+      if(id===seq.current)setChecks(own.length?own:v.checks)
+    }catch(e){if(id===seq.current)setError(t((e as Error).message))}
+    finally{if(id===seq.current)setBusy(false)}
+  }
+  return {busy,error,checks,run}
+}
+function TestButton({test,disabled}:{test:ModelTestState;disabled?:boolean}){
+  const {t}=useI18n()
+  const {checks}=test,passed=checks.length>0&&checks.every(c=>c.ok)
+  return <>
+    {passed&&<span className="test-passed" role="status">{t('Connected · {n} ms',{n:Math.max(...checks.map(c=>c.ms))})}</span>}
+    <Button auto scale={.7} loading={test.busy} disabled={disabled} title={t('Tests the values in this card before saving.')} onClick={test.run}>{t('Test connection')}</Button>
+  </>
+}
+// TestDetails lists the checks when a single line cannot say it all: several
+// models, or a failure.
+function TestDetails({test}:{test:ModelTestState}){
+  const {t}=useI18n()
+  const {checks,error}=test
+  const label:Record<string,string>={embedding:t('Embedding model'),reranker:t('Reranker model'),enhancer:t('Enhancer model'),expansion:t('Query expansion'),decompose:t('Question splitting'),summary:t('Summary model')}
+  if(!error&&(!checks.length||checks.length===1&&checks[0].ok))return null
+  return <div className="mc-test">
+    {error&&<p className="form-error" role="alert">{error}</p>}
+    {checks.length>0&&<ul className="mc-test-results">
+      {checks.map(c=><li key={c.name} className={c.ok?'ok':'bad'}>
+        {c.ok?<CheckInCircle size={14}/>:<XCircle size={14}/>}
+        <div>
+          <strong>{label[c.name]??c.name}</strong><code>{c.model||'—'}</code>{c.ms>0&&<span className="mc-test-ms">{c.ms} ms</span>}
+          <p>{c.detail}</p>
+        </div>
+      </li>)}
+    </ul>}
+  </div>
+}

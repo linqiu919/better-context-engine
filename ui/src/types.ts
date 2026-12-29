@@ -1,9 +1,11 @@
 export type Role = 'user' | 'admin'
 export type User = { id:string; username:string; role:Role; disabled:boolean; email?:string; avatar_url?:string; linuxdo_id?:number; linuxdo_username?:string; trust_level?:number; max_output_tokens?:number; auto_purge_days?:number; quota_storage_mb?:number; quota_daily_retrieval?:number; quota_daily_enhance?:number; quota_daily_upload?:number; rpm_retrieval?:number; rpm_upload?:number; rpm_enhance?:number; created_at:string; last_active_at:string; repositories?:number; storage_bytes?:number; search_p95_ms?:number; retrieval_today?:number; enhance_today?:number; upload_today?:number }
-export type AuthConfig = { registration_enabled:boolean; turnstile_site_key:string; linuxdo_enabled:boolean; email_domains?:string[]; version?:string }
+export type AuthConfig = { registration_enabled:boolean; turnstile_site_key:string; linuxdo_enabled:boolean; email_domains?:string[]; version?:string; company_name?:string; company_icon?:string }
 export type QuotaSettings = { storage_limit_mb:number; daily_retrieval:number; daily_enhance:number; daily_upload:number; rpm_retrieval:number; rpm_upload:number; rpm_enhance:number }
 export type QuotaStatus = { limits:QuotaSettings; unlimited:boolean; usage:{ storage_bytes:number; retrieval:number; enhance:number; upload:number } }
 export type Overview = { repositories:number; files:number; chunks:number; embedded_chunks:number; storage_bytes:number; healthy:number; lagging:number; failed_jobs:number; active_users:number; search_p50_ms:number; search_p95_ms:number; search_p99_ms:number; latency_points:MetricPoint[] }
+// IndexJob is one recorded index update; repository reads "name (branch)".
+export type IndexJob = { id:string; repository:string; status:'queued'|'running'|'completed'|'failed'|'cancelled'; files_added:number; files_updated:number; files_deleted:number; error?:string; created_at:string; completed_at?:string }
 export type MetricPoint = { scope:string; repository_id?:string; name:string; value:number; timestamp:string }
 export type SearchHit = { path:string; start_line:number; end_line:number; symbol?:string; content:string; score:number; lexical_score:number; path_score:number; symbol_score:number; semantic_score:number; rerank_score?:number }
 export type SearchResponse = { formatted_retrieval:string; hits:SearchHit[]; duration_ms:number; candidate_count:number; token_estimate:number; degraded:boolean }
@@ -24,8 +26,8 @@ export type ProjectDirStat = { path:string; file_count:number; size_bytes:number
 export type ProjectFileStat = { path:string; size_bytes:number; chunk_count:number; embedded_count:number; noisy?:boolean; noise_reason?:string }
 export type ProjectInspect = { snapshot_id:string; model_id:string; file_count:number; storage_bytes:number; chunk_count:number; embedded_count:number; noisy_files:number; noisy_bytes:number; unembedded_count:number; ignore_patterns?:string[]; directories:ProjectDirStat[]; files:ProjectFileStat[] }
 export type AuditEvent = { id:string; actor:string; action:string; target_type:string; target_id:string; result:string; metadata?:Record<string,unknown>; created_at:string }
-export type SystemSettings = { registration_enabled:boolean; smtp_configured:boolean; ci_projects_enabled:boolean }
-export type Announcement = { id:string; title:string; content:string; author:string; created_at:string }
+export type SystemSettings = { company_name:string; company_icon:string; registration_enabled:boolean; smtp_configured:boolean; ci_projects_enabled:boolean }
+export type Announcement = { id:string; title:string; content:string; author:string; created_at:string; updated_at?:string }
 export type RRFWeights = { lexical:number; structural:number; semantic:number }
 export type MaskedApiKey = { id:string; masked:string }
 export type RetrievalSettings = { version?:string; embedding_provider:string; embedding_url:string; embedding_model:string; embedding_dimensions:number; embedding_input_type:boolean; embedding_dimensions_field:string; vector_coarse_mode:string; vector_coarse_n:number; rrf_weights?:RRFWeights; reranker_enabled:boolean; reranker_model:string; reranker_top_k:number; reranker_separate:boolean; reranker_url:string; reranker_api_key:string; reranker_api_keys?:MaskedApiKey[]; enhancer_provider:string; enhancer_url:string; enhancer_model:string; summary_model:string; enhancer_overrides:string; summary_overrides:string; query_overrides:string; summary_budget:number; enhancer_providers:string[]; enhancer_reasoning_effort:string; enhancer_reasoning_tokens:number; embedding_api_key:string; enhancer_api_key:string; embedding_api_keys?:MaskedApiKey[]; enhancer_api_keys?:MaskedApiKey[]; updated_at:string }
