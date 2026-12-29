@@ -331,6 +331,10 @@ type Store interface {
 	CreateAnnouncement(context.Context, domain.Announcement) error
 	ListAnnouncements(context.Context, int) ([]domain.Announcement, error)
 	LatestAnnouncement(context.Context) (domain.Announcement, error)
+	// UpdateAnnouncement rewrites the title and content of the announcement
+	// with a.ID, stamps a.UpdatedAt and returns the stored row. With renotify
+	// it also forgets who dismissed it, so the popup shows again.
+	UpdateAnnouncement(ctx context.Context, a domain.Announcement, renotify bool) (domain.Announcement, error)
 	DeleteAnnouncement(context.Context, string) error
 	DismissAnnouncement(context.Context, string, string) error
 	DismissedAnnouncement(context.Context, string) (string, error)
