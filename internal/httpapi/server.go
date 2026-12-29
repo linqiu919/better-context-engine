@@ -206,6 +206,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("PATCH /api/v1/admin/settings/system", s.adminOnly(s.updateSystemSettings))
 	api.HandleFunc("GET /api/v1/admin/announcements", s.adminOnly(s.adminListAnnouncements))
 	api.HandleFunc("POST /api/v1/admin/announcements", s.adminOnly(s.adminCreateAnnouncement))
+	api.HandleFunc("PATCH /api/v1/admin/announcements/{id}", s.adminOnly(s.adminUpdateAnnouncement))
 	api.HandleFunc("DELETE /api/v1/admin/announcements/{id}", s.adminOnly(s.adminDeleteAnnouncement))
 	api.HandleFunc("GET /api/v1/admin/audit-log", s.adminOnly(s.auditLog))
 	mux.Handle("/api/v1/", s.authenticate(api))

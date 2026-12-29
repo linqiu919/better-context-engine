@@ -20,7 +20,7 @@ import { siteBaseUrl } from './mcpConfig'
 // The live-indexing screen rotates through three copy sets — one per ingest
 // property (save-time checkpoints / diff-only upload / branch & worktree).
 const liveCopySets = [
-  { eyebrow: 'Live indexing', title: 'Your code, indexed as you save', lead: 'Every save becomes an incremental checkpoint: code is split into fragments while terms, symbols and vectors update in step — your next search always sees the latest code.' },
+  { eyebrow: 'Live indexing', title: 'Your code, indexed as you save', lead: 'Every save becomes an incremental checkpoint: code is split into fragments, the lexical and structural indexes are ready at once, and semantic vectors are completed in the background.' },
   { eyebrow: 'Diff-only upload', title: 'Only changed content travels', lead: 'Fragments are content-addressed. The client asks which blobs the server is missing and uploads only those — unchanged code never crosses the wire twice.' },
   { eyebrow: 'Branches & worktrees', title: 'Every branch keeps its own index', lead: 'Each branch and worktree is tracked as its own project, while the content they share is stored — and counted against your quota — exactly once.' },
 ]
@@ -33,9 +33,9 @@ const heroStages = [
   { key: 'Curate', note: 'merge · expand · relate', from: 22, width: 2, ms: '40 ms' },
 ]
 const heroHits: [string, string, string][] = [
-  ['internal/auth/ratelimit.go', 'L18–64', '0.92'],
-  ['internal/httpapi/login.go', 'L102–141', '0.86'],
-  ['internal/httpapi/redis.go', 'L77–110', '0.71'],
+  ['internal/httpapi/redis.go', 'L186–277', '0.92'],
+  ['internal/httpapi/server.go', 'L347–378', '0.86'],
+  ['internal/httpapi/quota.go', 'L117–152', '0.71'],
 ]
 
 const skillSnippet = `# 1 · environment
@@ -146,7 +146,7 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
             </div>
             <div className="console-hits">
               {heroHits.map(([p,l,s],i)=><div className="console-hit" key={p} style={{'--i':i} as React.CSSProperties}><code>{p}</code><span className="hit-lines">{l}</span><span className="hit-score">{s}</span></div>)}
-              <div className="console-related"><span>related_symbols</span><code>loginLimiter.Allow · RetryAfter</code></div>
+              <div className="console-related"><span>related_symbols</span><code>loginThrottled · noteLoginFailure</code></div>
             </div>
           </div>
         </div>
@@ -212,7 +212,7 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
         <div className="landing-features">
           {eyebrow('retrieval-screen','Retrieval pipeline')}
           <h2>{t('Four stages between your question and the answer')}</h2>
-          <p className="section-lead">{t('Three recalls run in parallel, a reranker judges every candidate, curation turns the survivors into readable context, and a relation pass points at the code they touch.')}</p>
+          <p className="section-lead">{t('Three recalls run in parallel, a reranker rescores the top fused candidates, curation arranges the selected fragments into readable context, and a relation pass points at the code they touch.')}</p>
           <ol className="pipeline">
             <li className="pipe-stage">
               <span className="pipe-node">1</span>
@@ -223,7 +223,7 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
             <li className="pipe-stage">
               <span className="pipe-node">2</span>
               <h3>{t('Rerank')}</h3>
-              <p>{t('A cross-encoder scores every candidate against the question and cuts the list where relevance drops off.')}</p>
+              <p>{t('A cross-encoder scores the top fused candidates against the question and cuts the list where relevance drops off.')}</p>
             </li>
             <li className="pipe-stage">
               <span className="pipe-node">3</span>
@@ -255,7 +255,7 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
             <ul className="broad-points">
               <li><Layers size={15}/><span>{t('Sub-queries recalled and reranked in parallel')}</span></li>
               <li><Share2 size={15}/><span>{t('Manifests, configs and entry points as structural priors')}</span></li>
-              <li><BookOpen size={15}/><span>{t('Skeleton excerpts: up to 24 files, two signatures each')}</span></li>
+              <li><BookOpen size={15}/><span>{t('Skeleton excerpts: up to 24 fragments, no more than two per file')}</span></li>
             </ul>
           </div>
           <div className="broad-panel" aria-hidden="true">
@@ -266,9 +266,9 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
               <span>{t('storage layer')}</span>
             </div>
             <div className="broad-skeleton">
-              <div className="skel-file"><code>cmd/server/main.go</code><pre>{'func main()\nfunc newServer(cfg Config) *Server'}</pre></div>
-              <div className="skel-file"><code>internal/indexer/service.go</code><pre>{'func (s *Service) SyncRepository(...)\nfunc (s *Service) Search(...)'}</pre></div>
-              <div className="skel-file"><code>internal/store/store.go</code><pre>{'type Store interface { ... }\nfunc NewPostgres(dsn string) (*Postgres, error)'}</pre></div>
+              <div className="skel-file"><code>internal/httpapi/server.go</code><pre>{'func New(cfg config.Config, st store.Store, ...) *Server\nfunc (s *Server) authenticate(next http.Handler) http.Handler'}</pre></div>
+              <div className="skel-file"><code>internal/indexer/service.go</code><pre>{'func (s *Service) SyncRepository(...)\nfunc (s *Service) SearchRepository(...)'}</pre></div>
+              <div className="skel-file"><code>internal/store/open.go</code><pre>{'type Options struct { ... }\nfunc Open(ctx context.Context, o Options) (Store, error)'}</pre></div>
             </div>
           </div>
         </div>
@@ -290,9 +290,9 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
             <div className="enh-card enh-after">
               <span className="enh-label">{t('Enhanced prompt')}</span>
               <div className="enh-output">
-                <span className="enh-line">{t('Fix the login failure. Token validation lives in internal/auth/middleware.go (lines 12–48); credentials are checked and the session issued in internal/auth/service.go (lines 90–121).')}</span>{' '}
+                <span className="enh-line">{t('Fix the login failure. Session validation lives in internal/httpapi/server.go (lines 278–298); credentials are checked and the session issued in internal/auth/service.go (lines 68–95).')}</span>{' '}
                 <span className="enh-line">{t('First reproduce the failing request, then trace where the session cookie is set and compare it with what the middleware reads.')}</span>{' '}
-                <span className="enh-line">{t('Verify by signing in through ui/src/pages/Login.tsx and confirming the next API call returns 200.')}<i className="enh-caret"/></span>
+                <span className="enh-line">{t('Verify by signing in through ui/src/auth/Login.tsx and confirming the next API call returns 200.')}<i className="enh-caret"/></span>
               </div>
             </div>
           </div>
@@ -318,11 +318,11 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
             </div>
           </div>
           <div className="change-list">
-            <div className="change-row"><span className="change-icon"><UploadCloud size={18}/></span><div><h3>{t('Diff-only upload')}</h3><p>{t('Before uploading, the client asks which blobs are missing; you are only charged for content the server has never seen.')}</p></div></div>
+            <div className="change-row"><span className="change-icon"><UploadCloud size={18}/></span><div><h3>{t('Diff-only upload')}</h3><p>{t('Before uploading, the client asks which blobs are missing; only content your account does not already hold counts toward usage.')}</p></div></div>
             <div className="change-row"><span className="change-icon"><GitBranch size={18}/></span><div><h3>{t('Shared across branches')}</h3><p>{t('Branches and worktrees share identical content, so storage counts each file version once.')}</p></div></div>
-            <div className="change-row"><span className="change-icon"><Shield size={18}/></span><div><h3>{t('Quotas you can see')}</h3><p>{t('Requests per minute, daily calls and storage are shown on your account page — no surprise bills.')}</p></div></div>
+            <div className="change-row"><span className="change-icon"><Shield size={18}/></span><div><h3>{t('Quotas you can see')}</h3><p>{t('Daily calls and storage are shown on your account page, so the remaining allowance is always clear.')}</p></div></div>
             <div className="change-row"><span className="change-icon"><Trash2 size={18}/></span><div><h3>{t('Idle projects clean themselves up')}</h3><p>{t('Projects untouched for 60 days are purged automatically; change the window or turn it off any time.')}</p></div></div>
-            <div className="change-row"><span className="change-icon"><Clock size={18}/></span><div><h3>{t('Repeat questions are instant')}</h3><p>{t('Identical queries on the same checkpoint are served from cache.')}</p></div></div>
+            <div className="change-row"><span className="change-icon"><Clock size={18}/></span><div><h3>{t('Repeat questions are instant')}</h3><p>{t('With the Redis cache enabled, identical queries on the same checkpoint are served from cache.')}</p></div></div>
           </div>
         </div>
       </section>

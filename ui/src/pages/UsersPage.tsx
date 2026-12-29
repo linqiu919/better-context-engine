@@ -133,9 +133,9 @@ export function UsersPage(){
             <td>{user.role==='admin'||!eff
               ?<span className="quota-exempt">{t('Unlimited')}</span>
               :<div className="usage-mini">
-                <span title={t('Retrieval today')}><i className="dot-blue"/>{user.retrieval_today||0}/{eff.daily_retrieval}</span>
-                <span title={t('Enhance today')}><i className="dot-warn"/>{user.enhance_today||0}/{eff.daily_enhance}</span>
-                <span title={t('Uploads today')}><i className="dot-ok"/>{user.upload_today||0}/{eff.daily_upload}</span>
+                <span title={t('Retrieval today')}><i className="dot-retrieval"/>{user.retrieval_today||0}/{eff.daily_retrieval}</span>
+                <span title={t('Enhance today')}><i className="dot-enhance"/>{user.enhance_today||0}/{eff.daily_enhance}</span>
+                <span title={t('Uploads today')}><i className="dot-upload"/>{user.upload_today||0}/{eff.daily_upload}</span>
               </div>}</td>
             <td>{formatDate(user.last_active_at,language)}</td>
             <td><div className="row-actions">

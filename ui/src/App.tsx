@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Bell, BookOpen, LogOut, Menu, Terminal } from '@geist-ui/icons'
 import { Button, Loading } from '@geist-ui/core'
 import { api, jsonBody, setCSRF, setUnauthorizedHandler } from './api'
@@ -12,6 +12,8 @@ import { formatDate } from './lib/format'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { NavItem } from './components/NavItem'
 import { ToolGroup } from './components/ToolGroup'
+import { ConfirmModal } from './components/ConfirmModal'
+import { CompanyLockup, useCompany } from './components/Company'
 import { useGlide } from './hooks/useGlide'
 import { LangThemeSwitch } from './components/LangThemeSwitch'
 import { DeepSeekLink, McpMark } from './components/ToolMarks'
@@ -29,6 +31,7 @@ type Entry='landing'|'login'|'mcp'|'skill'|'register'
 // refresh signal and the post-sign-in announcement popup.
 export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}){
   const {t,language}=useI18n()
+  const company=useCompany()
   const [auth,setAuth] = useState<AuthState|null>(null)
   const [loading,setLoading] = useState(true)
   // Console page follows the hash both ways: navigate() writes it and the
@@ -73,8 +76,18 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
   // Topbar bell: reopen the latest announcement on demand — ?latest=1 skips
   // the dismissal filter, since dismissing only silences the sign-in popup.
   const showLatestAnnouncement=()=>{api<{announcement:Announcement|null}>('/api/v1/me/announcement?latest=1').then(v=>{if(v.announcement)setAnnouncement(v.announcement)}).catch(()=>{})}
-  useEffect(()=>{api<AuthConfig>('/api/v1/auth/config').then(setAuthCfg).catch(()=>{})},[])
-  useEffect(()=>{const onHash=()=>{setEntry(parseEntry());const p=parsePage();if(p)setPage(p)};window.addEventListener('hashchange',onHash);return()=>window.removeEventListener('hashchange',onHash)},[])
+  useEffect(()=>{api<AuthConfig>('/api/v1/auth/config').then(v=>{setAuthCfg(v);company.setCompany({name:v.company_name||'',icon:v.company_icon||''})}).catch(()=>{})},[])
+  // Leaving a page with unsaved edits asks first. Back/Forward has already
+  // moved the hash by then, so the current page is put back until confirmed.
+  const unsaved=useRef(false)
+  const onDirty=useCallback((dirty:boolean)=>{unsaved.current=dirty},[])
+  const pageRef=useRef(page);pageRef.current=page
+  const [leaving,setLeaving]=useState<Page|null>(null)
+  useEffect(()=>{const onHash=()=>{
+    const p=parsePage()
+    if(p&&p!==pageRef.current&&unsaved.current){history.pushState(null,'','#'+pageRef.current);setLeaving(p);return}
+    setEntry(parseEntry());if(p)setPage(p)
+  };window.addEventListener('hashchange',onHash);return()=>window.removeEventListener('hashchange',onHash)},[])
   // Every search publishes latency.updated, so on a busy server it would
   // reload the open list page several times a second; it is coalesced to at
   // most one refresh per 15s (trailing, so the last search still shows).
@@ -130,7 +143,12 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
   // not return to a sign-in form); sign-out drops the CSRF token and the
   // console page so the next account starts on the overview.
   const signIn=(v:AuthState)=>{setCSRF(v.csrf_token);if(entry==='login'||entry==='register'){history.replaceState(null,'',location.pathname+location.search+'#'+page);setEntry('landing')};setAuth(v)}
-  const navigate=(next:Page)=>{location.hash=next;setPage(next);setMobileNav(false)}
+  const navigate=(next:Page)=>{
+    setMobileNav(false)
+    if(unsaved.current&&next!==page){setLeaving(next);return}
+    location.hash=next;setPage(next)
+  }
+  const leave=()=>{if(!leaving)return;unsaved.current=false;setLeaving(null);location.hash=leaving;setPage(leaving)}
   const logout=async()=>{await api('/api/v1/auth/logout',{method:'POST'}).catch(()=>{});setCSRF('');location.hash='';setEntry('landing');setPage('overview');setAuth(null)}
   if(loading)return <div className="center"><Loading>{t('Live index telemetry')}</Loading></div>
   if(!auth)return entry==='login'
@@ -176,6 +194,7 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
       <header className="topbar">
         <div className="topbar-left">
           <button className="icon-button mobile-menu" onClick={()=>setMobileNav(true)} aria-label={t('Open navigation')}><Menu size={18}/></button>
+          <CompanyLockup name={company.name} icon={company.icon}/>
           <nav className="crumb" aria-label={t('Current page')}><span>{t(section)}</span><span className="crumb-sep" aria-hidden="true">/</span><strong>{t(current?.label??'Overview')}</strong></nav>
         </div>
         <div className="top-actions">
@@ -190,7 +209,7 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
           </ToolGroup>
         </div>
       </header>
-      <div className={`page-container page-${shown}`}><ErrorBoundary resetKey={shown}><PageContent page={shown} auth={auth} refresh={refresh}/></ErrorBoundary></div>
+      <div className={`page-container page-${shown}`}><ErrorBoundary resetKey={shown}><PageContent page={shown} auth={auth} refresh={refresh} onNavigate={navigate} onDirty={onDirty}/></ErrorBoundary></div>
     </main>
     {announcement&&<div className="modal-backdrop"><div className="modal-card announcement-card" role="dialog" aria-modal="true" aria-label={t('Announcement')}>
       <span className="announcement-kicker"><Bell size={13}/>{t('Announcement')}</span>
@@ -198,5 +217,6 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
       <div className="announcement-body"><Markdown source={announcement.content}/></div>
       <div className="modal-actions announcement-actions"><small>{formatDate(announcement.created_at,language)}</small><Button auto scale={.8} type="secondary" onClick={dismissAnnouncement}>{t('Got it')}</Button></div>
     </div></div>}
+    {leaving&&<ConfirmModal title={t('Leave without saving?')} text={t('Changes on this page have not been saved and will be lost.')} confirmLabel={t('Leave')} danger onCancel={()=>setLeaving(null)} onConfirm={leave}/>}
   </div>
 }
