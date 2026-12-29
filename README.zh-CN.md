@@ -37,7 +37,7 @@ BCE 内置控制台（`go:embed` 嵌入，支持中英双语与明暗主题）�
 | ![检索调试](.github/assets/bce-search.png) | ![我的项目](.github/assets/bce-projects.png) |
 
 <p align="center">
-  <img src=".github/assets/bce-admin-settings.png" alt="系统设置 — 嵌入、重排、提示增强与向量粗筛实时配置" width="100%" />
+  <img src=".github/assets/bce-admin-settings.png" alt="系统设置 — 嵌入、重排与语言模型配置" width="100%" />
 </p>
 
 <details>
@@ -47,9 +47,9 @@ BCE 内置控制台（`go:embed` 嵌入，支持中英双语与明暗主题）�
 
 **工作区**
 
-| 索引概览 | MCP 用量 |
+| 概览 | MCP 用量 |
 | :---: | :---: |
-| ![索引概览](.github/assets/bce-overview.png) | ![MCP 用量](.github/assets/bce-mcp-usage.png) |
+| ![概览](.github/assets/bce-overview.png) | ![MCP 用量](.github/assets/bce-mcp-usage.png) |
 
 | MCP 客户端接入 | Agent Skill 接入 |
 | :---: | :---: |
@@ -86,7 +86,7 @@ BCE 内置控制台（`go:embed` 嵌入，支持中英双语与明暗主题）�
 </p>
 
 1. **实时增量入库** – 客户端通过 `/blobs/missing` 或 `/checkpoint-blobs` 仅上传差异文件；入库即写入 AST 分块，项目立即可查，向量在后台异步补齐。
-2. **三路并行召回** – BM25 词法（内存词频缓存，支持 `camelCase`/`snake_case` 拆分）+ 路径/AST 符号结构打分 + `pgvector` 语义打分（默认开启 1-bit 二值量化粗筛），经 RRF 融合。可在**系统设置**中调整 BM25、结构和语义权重，或一键恢复默认值 `1:1:1`。例如，`1:1:2` 将语义通道的贡献加倍。权重支持非负小数，设为 0 的通道不参与融合，至少一项须大于 0；若启用的通道都没有结果，该次查询按 `1:1:1` 兜底。保存后对后续查询生效，无需重建索引。
+2. **三路并行召回** – BM25 词法（内存词频缓存，支持 `camelCase`/`snake_case` 拆分）+ 路径/AST 符号结构打分 + `pgvector` 语义打分（默认开启 1-bit 二值量化粗筛），经 RRF 融合。可在**系统设置 → 检索调优**中调整 BM25、结构和语义权重，或一键恢复默认值 `1:1:1`。例如，`1:1:2` 将语义通道的贡献加倍。权重支持非负小数，设为 0 的通道不参与融合，至少一项须大于 0；若启用的通道都没有结果，该次查询按 `1:1:1` 兜底。保存后对后续查询生效，无需重建索引。
 3. **重排精选与宽泛兜底** – 交叉编码器重排后做单文件上限控制、相邻片段合并与小片段扩展；首轮匹配偏弱时自动切入宽泛模式（LLM 子查询分解、清单先验、骨架化摘录）。
 
 > [!IMPORTANT]
@@ -171,7 +171,7 @@ BOOTSTRAP_ADMIN_PASSWORD=development-admin-password DEMO_DATA=true go run ./cmd/
 
 ### 模型配置方案
 
-全部模型通路均可在 **管理后台 → 系统设置 → 检索配置** 实时修改或通过环境变量指定；不配模型时仍可走词法 + 结构两路检索。
+全部模型通路均可在 **管理后台 → 系统设置 → 模型服务** 实时修改或通过环境变量指定；不配模型时仍可走词法 + 结构两路检索。
 
 #### 1. 出厂默认（硅基流动）
 
@@ -193,7 +193,7 @@ BOOTSTRAP_ADMIN_PASSWORD=development-admin-password DEMO_DATA=true go run ./cmd/
 | 提示增强 | `google/gemini-4-hydrogen`（`google-ai-studio,google-vertex`） | OpenRouter |
 | 代码摘要 | `deepseek/deepseek-v4.1-flash-1017`（每轮预算 10 次） | OpenRouter |
 
-在 **系统设置 → 检索配置** 中开启 **区分查询与文档（`input_type`）**（若指定自定义维度，同时将 **维度参数字段** 选为 `output_dimension`）。
+在 **系统设置 → 模型服务 → 嵌入 → 接口兼容选项** 中开启 **区分查询与文档（`input_type`）**（若指定自定义维度，同时将 **维度参数字段** 选为 `output_dimension`）。
 
 #### 3. 推荐自部署模型 — `ModaLeap/Canto-0.6B`
 
@@ -220,7 +220,7 @@ BOOTSTRAP_ADMIN_PASSWORD=development-admin-password DEMO_DATA=true go run ./cmd/
 ### 云端项目（实验性）
 
 > [!NOTE]
-> 默认关闭。启用前需管理员在 **管理后台 → 系统设置 → 云端项目** 中手动开启（关闭后仅禁止新建，已有项目照常同步与检索）。
+> 默认关闭。启用前需管理员在 **管理后台 → 系统设置 → 常规** 中手动开启（关闭后仅禁止新建，已有项目照常同步与检索）。
 
 云端项目将代码快照托管在服务端并原子发布，供任意 Agent 直接通过 HTTP 携带 `project_id` 检索，与本地 MCP 工作区共用同一套内容寻址存储与混合检索管线：
 
@@ -331,7 +331,7 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 
 ### 对话模型覆盖参数
 
-在 **系统设置 → 提示增强与摘要 → 高级参数覆盖** 中，为两个用途分别填写 JSON 对象，每组最多 4096 字节。提示增强覆盖参数仅用于 `/prompt-enhancer`，不影响检索扩词和查询分解。即使两个模型同名，摘要仍使用独立配置。保存前可点击 **测试连接** 验证。
+在 **系统设置 → 模型服务 → 语言模型 → 高级参数覆盖** 中，为两个用途分别填写 JSON 对象，每组最多 4096 字节。提示增强覆盖参数仅用于 `/prompt-enhancer`，不影响检索扩词和查询分解。即使两个模型同名，摘要仍使用独立配置。保存前可点击 **测试连接** 验证。
 
 根据渠道要求，可填写 `{"reasoning_effort":"none"}` 或 `{"enable_thinking":false}` 关闭思考。JSON 中的思考参数优先于上方的 OpenRouter 思考选项。
 

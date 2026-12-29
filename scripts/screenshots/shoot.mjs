@@ -47,7 +47,7 @@ const SHOTS = [
   { name: 'admin-analytics', file: 'bce-admin-analytics.png', hash: 'analytics', auth: 'admin' },
   { name: 'admin-projects', file: 'bce-admin-projects.png', hash: 'all-repositories', auth: 'admin' },
   { name: 'admin-mcp', file: 'bce-admin-mcp.png', hash: 'mcp-admin', auth: 'admin' },
-  { name: 'admin-settings', file: 'bce-admin-settings.png', hash: 'infrastructure', auth: 'admin' },
+  { name: 'admin-settings', file: 'bce-admin-settings.png', hash: 'infrastructure', auth: 'admin', action: openModelServices },
   { name: 'admin-quota', file: 'bce-admin-quota.png', hash: 'quota', auth: 'admin' },
   { name: 'admin-announcements', file: 'bce-admin-announcements.png', hash: 'announcements', auth: 'admin' },
   { name: 'admin-audit', file: 'bce-admin-audit.png', hash: 'audit', auth: 'admin' },
@@ -240,6 +240,12 @@ async function runSearch(page) {
   await page.locator('.query-actions button').click()
   await done
   await page.waitForTimeout(1500)
+}
+
+// System settings opens on its General tab; the models are on the second.
+async function openModelServices(page) {
+  await page.locator('.page-infrastructure [role=tab]').nth(1).click()
+  await page.waitForTimeout(500)
 }
 
 async function main() {
