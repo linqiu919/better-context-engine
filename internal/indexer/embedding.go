@@ -397,9 +397,9 @@ func (c *queryLRU[T]) flush() {
 	c.lru = nil
 }
 
-// embedBatch sends one request. A rate-limited background batch gets back in
-// line, so the limit costs it time and not its vectors; searches cannot wait
-// and get the error.
+// embedBatch sends one request. A background batch refused by a rate limit or
+// an overloaded provider gets back in line, so that costs it time and not its
+// vectors; searches cannot wait and get the error.
 func embedBatch(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, error) {
 	search := cfg.search || kind == "query"
 	for try := 1; ; try++ {
@@ -414,7 +414,7 @@ func embedBatch(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind 
 			vectors, err = embedOpenAI(ctx, cfg, grant.key, inputs, kind)
 		}
 		cfg.limiter.release(cfg, grant, err, ctx.Err() != nil)
-		if !isRateLimited(err) || search || cfg.limiter == nil || try == embedMaxTries {
+		if retry := isRateLimited(err) || isOverloaded(err); !retry || search || cfg.limiter == nil || try == embedMaxTries {
 			return vectors, err
 		}
 	}

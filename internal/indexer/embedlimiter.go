@@ -24,14 +24,14 @@ const (
 	// it grows to while the provider keeps up.
 	embedLimitStart = 12
 	embedLimitMax   = 64
-	// Pause after a rate limit; doubles while the key keeps being limited.
+	// Pause after a refusal; doubles while the key keeps being refused.
 	embedPauseBase = time.Second
 	embedPauseMax  = 5 * time.Minute
 	// Requests wait in line through pauses up to this long. Past it workers
 	// give up and leave the rest to the backfill, instead of holding file
 	// contents in memory for minutes.
 	embedPatience = 30 * time.Second
-	// Tries of one rate-limited document batch before its worker moves on.
+	// Tries of one refused document batch before its worker moves on.
 	embedMaxTries = 8
 )
 
@@ -117,9 +117,10 @@ func isInputTooLong(err error) bool {
 // embedLimiter decides how many document embedding requests run at once,
 // across all background workers. The limit adapts per API key, because each key
 // usually has a quota of its own: it grows while requests succeed, and halves
-// after a rate limit, which also pauses the key briefly. Searches (the query
-// vector and the inline backfill) are counted but never wait in line. All
-// methods accept a nil receiver (trial and connection-test configurations).
+// after a rate limit, a server error or a timeout, which also pause the key
+// briefly. Searches (the query vector and the inline backfill) are counted but
+// never wait in line. All methods accept a nil receiver (trial and
+// connection-test configurations).
 type embedLimiter struct {
 	mu      sync.Mutex
 	keys    map[string]*embedKeyState
@@ -133,7 +134,7 @@ type embedKeyState struct {
 	cut      bool // was limited before, so grow slowly
 	cutAt    time.Time
 	until    time.Time // paused until then
-	strikes  int       // rate limits in a row
+	strikes  int       // refusals in a row
 }
 
 // embedGrant is the permission to send one request.
@@ -267,8 +268,13 @@ func (l *embedLimiter) release(cfg EmbeddingConfig, grant embedGrant, err error,
 			state.limit = max(state.limit, min(state.limit+1, embedLimitCap(cfg)))
 			state.streak = 0
 		}
-	case isRateLimited(err):
+	case isRateLimited(err), isOverloaded(err):
 		pause := min(embedPauseBase<<min(state.strikes, 10), embedPauseMax)
+		if !isRateLimited(err) {
+			// It may be this one input the provider fails on, so never pause
+			// long enough to turn other work away.
+			pause = min(pause, embedPatience)
+		}
 		var status *modelHTTPError
 		if errors.As(err, &status) && status.RetryAfter > 0 {
 			pause = status.RetryAfter
@@ -276,10 +282,7 @@ func (l *embedLimiter) release(cfg EmbeddingConfig, grant embedGrant, err error,
 		state.strikes++
 		state.until = now.Add(pause)
 		state.lower(now)
-		slog.Info("embedding rate limited: lowering concurrency", "limit", state.limit, "pause", pause.Round(time.Millisecond).String())
-	case isOverloaded(err):
-		state.lower(now)
-		slog.Info("embedding provider overloaded: lowering concurrency", "limit", state.limit, "error", err)
+		slog.Info("embedding refused: lowering concurrency", "limit", state.limit, "pause", pause.Round(time.Millisecond).String(), "rate_limited", isRateLimited(err))
 	}
 	if !now.Before(state.until) {
 		l.wakeLocked(state.limit - state.inflight)
