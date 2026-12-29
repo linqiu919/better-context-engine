@@ -1,6 +1,7 @@
 package indexer
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"maps"
 	"math"
 	"path/filepath"
 	"runtime"
@@ -159,6 +161,7 @@ type Service struct {
 	// them another try.
 	embedRejected map[string]bool
 	embedLimiter  embedLimiter
+	embedShare    embedShare
 	embedWrites   chan struct{} // slots for vector writes
 	// embedWake asks the backfill to run now instead of at its next period.
 	embedWake chan struct{}
@@ -247,6 +250,7 @@ func (s *Service) InvalidateSettingsCache() {
 	s.embedRejected = map[string]bool{}
 	s.embedMu.Unlock()
 	s.embedLimiter.reset()
+	s.embedShare.recent.flush()
 	s.queryEmbedCache.flush()
 	s.expansions.invalidate()
 }
@@ -1322,6 +1326,9 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 		scoreStructural(cand, structuralTerms)
 	}
 	structRank := rankBy(candidates, func(c *candidate) float64 { return c.structuralTotal() })
+	// Right after an upload the best candidates have no vectors yet. Which ones
+	// to embed does not depend on the query vector, so both go out together.
+	early := s.startCandidateEmbeds(ctx, candidates, deadline, lexDone)
 	// The query vector earns a bounded wait drawn from the unified deadline:
 	// always drain an already-ready buffered result first, otherwise wait up to
 	// min(queryEmbedWait, remaining budget above rerankRoom + finishReserve).
@@ -1346,10 +1353,11 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	stages.EmbedCached = embedRes.cached
 	stages.EmbedMS = embedRes.durMS
 	semStart := time.Now()
-	semRank, degraded, pendingVectors, inlineEmbedMS := s.semanticRank(ctx, embedRes, candidates, deadline, lexDone)
+	semRank, degraded, pendingVectors, inlineEmbedMS := s.semanticRank(ctx, embedRes, candidates, deadline, lexDone, early)
 	stages.PendingVectors = pendingVectors
 	stages.VectorMS = max(0, int(time.Since(semStart).Milliseconds())-int(inlineEmbedMS))
 	<-lexDone
+	<-early.picked // it reads the lexical scores, which change below
 	stages.BM25MS = bm25MS
 	stages.BM25Hits = bm25Diag.Hits
 	stages.BM25Misses = bm25Diag.Misses
@@ -1731,10 +1739,10 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 // pending counts the candidates left without a vector (the backfill still owes
 // them), not those the provider refuses for good.
 //
-// lexDone closes once the concurrent BM25 pass has filled candidate.lex; only
-// the inline backfill reads that field (it embeds the lexical head first), so
-// only that branch waits for it.
-func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidates []*candidate, deadline time.Time, lexDone <-chan struct{}) (rank []int, degraded bool, pending int, inlineMS float64) {
+// early is the inline backfill started along with the query embedding, if any.
+// Without one it starts here, and needs lexDone, which closes once the
+// concurrent BM25 pass has filled candidate.lex.
+func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidates []*candidate, deadline time.Time, lexDone <-chan struct{}, early *inlineEmbeds) (rank []int, degraded bool, pending int, inlineMS float64) {
 	if !q.ok || len(candidates) == 0 {
 		return nil, true, 0, 0
 	}
@@ -1777,17 +1785,35 @@ func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidat
 			vectors = map[string][]float32{}
 		}
 		if len(vectors) < len(missing) {
-			<-lexDone
-			vectors = s.embedCandidatesNow(ctx, q.cfg, candidates, missing, vectors, deadline)
+			close(early.asked)
+			<-early.ready
+			if len(early.sent) == 0 {
+				<-lexDone
+				early = s.embedCandidatesNow(ctx, q.cfg, s.withoutVector(q.cfg, embedOrder(candidates), missing, vectors), deadline, early.asked)
+				<-early.ready
+			}
+			for id, v := range early.vectors {
+				if _, ok := scores[id]; !ok {
+					vectors[id] = v
+				}
+			}
 		}
 		for id, v := range vectors {
 			scores[id] = dot(q.vec, v)
 		}
+		blobOf := make(map[string]string, len(candidates))
+		for _, c := range candidates {
+			blobOf[c.chunk.ID] = c.chunk.BlobName
+		}
+		blobs := map[string]bool{}
 		for _, id := range missing {
 			if _, ok := scores[id]; !ok && !s.isEmbedRejected(q.cfg.Model, id) {
 				pending++
+				blobs[blobOf[id]] = true
 			}
 		}
+		// The background does the rest, unless a worker already is.
+		s.EnsureEmbeddingsAsync(slices.Collect(maps.Keys(blobs)))
 		inlineMS = time.Since(inlineStart).Seconds() * 1000
 	}
 	if len(scores) == 0 {
@@ -1813,86 +1839,206 @@ func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidat
 const (
 	syncEmbedLimit = 256
 	syncEmbedTTL   = 20 * time.Second
+	// How the early start looks for candidates without a vector: this many per
+	// query, at most this many queries.
+	embedProbeSize  = 512
+	embedProbePages = 2
+	// A search with everything else in hand gives the last eighth of its
+	// batches this much longer, once the strongest embedHeadBatches are in.
+	embedStragglerWait = 300 * time.Millisecond
+	embedHeadBatches   = 4
 )
+
+// inlineEmbeds is the embedding work a search waits for.
+type inlineEmbeds struct {
+	picked chan struct{} // closes once the candidates' scores have been read
+	asked  chan struct{} // closed when the search has nothing else to wait for
+	ready  chan struct{} // closes when all vectors are in or time is up
+	// Valid after ready closes.
+	sent    []*candidate
+	vectors map[string][]float32
+}
+
+// embedOrder sorts candidates by how much an answer needs their vector: the
+// strongest lexical and structural matches first.
+func embedOrder(candidates []*candidate) []*candidate {
+	out := slices.Clone(candidates)
+	slices.SortStableFunc(out, func(a, b *candidate) int {
+		return cmp.Compare(b.lex+b.structuralTotal(), a.lex+a.structuralTotal())
+	})
+	return out
+}
+
+// withoutVector returns, in order, the first syncEmbedLimit candidates that
+// are among ids and neither in vectors nor refused by the provider for good.
+func (s *Service) withoutVector(cfg EmbeddingConfig, order []*candidate, ids []string, vectors map[string][]float32) []*candidate {
+	wanted := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		wanted[id] = true
+	}
+	var out []*candidate
+	for _, c := range order {
+		if len(out) == syncEmbedLimit {
+			break
+		}
+		if _, ok := vectors[c.chunk.ID]; !ok && wanted[c.chunk.ID] && !s.isEmbedRejected(cfg.Model, c.chunk.ID) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// startCandidateEmbeds starts the inline backfill without waiting for the query
+// vector. It only looks at files a worker is embedding right now, so searches
+// of a finished project cost nothing extra; semanticRank catches the rest.
+func (s *Service) startCandidateEmbeds(ctx context.Context, candidates []*candidate, deadline time.Time, lexDone <-chan struct{}) *inlineEmbeds {
+	out := &inlineEmbeds{picked: make(chan struct{}), asked: make(chan struct{}), ready: make(chan struct{})}
+	cfg := s.embeddingConfig(ctx)
+	s.embedMu.Lock()
+	down := time.Now().Before(s.embedDownUntil) && !isTrial(ctx)
+	var held []*candidate
+	if len(s.embedding) > 0 {
+		for _, c := range candidates {
+			if s.embedding[c.chunk.BlobName] {
+				held = append(held, c)
+			}
+		}
+	}
+	s.embedMu.Unlock()
+	if !cfg.enabled() || down || len(held) == 0 {
+		close(out.picked)
+		close(out.ready)
+		return out
+	}
+	go func() {
+		defer close(out.ready)
+		<-lexDone
+		order := embedOrder(held)
+		close(out.picked)
+		pctx, cancel := context.WithDeadline(ctx, inlineDeadline(deadline))
+		defer cancel()
+		var missing []*candidate
+		for page := 0; page < embedProbePages && page*embedProbeSize < len(order) && len(missing) < syncEmbedLimit; page++ {
+			part := order[page*embedProbeSize : min((page+1)*embedProbeSize, len(order))]
+			ids := make([]string, len(part))
+			for i, c := range part {
+				ids[i] = c.chunk.ID
+			}
+			vectors, err := s.store.EmbeddingsByChunkIDs(pctx, ids, cfg.Model)
+			if err != nil {
+				return
+			}
+			missing = append(missing, s.withoutVector(cfg, part, ids, vectors)...)
+		}
+		work := s.embedCandidatesNow(ctx, cfg, missing[:min(len(missing), syncEmbedLimit)], deadline, out.asked)
+		<-work.ready
+		out.sent, out.vectors = work.sent, work.vectors
+	}()
+	return out
+}
+
+// inlineDeadline is when a search stops waiting for candidate vectors: it
+// spends only what the search budget can spare after holding room for a rerank
+// round. First-search-after-upload coverage bows to the latency target, not the
+// other way around.
+func inlineDeadline(deadline time.Time) time.Time {
+	return deadline.Add(-rerankRoom - finishReserve)
+}
 
 // embedCandidatesNow embeds candidates that have no vector yet so the first
 // search after an upload (or a model switch) already gets the semantic path
-// instead of a degraded lexical-only answer. The strongest lexical/structural
-// candidates are embedded, all batches in parallel, and a deadline mid-way
-// keeps the batches that made it. Chunk texts come from the candidates
-// themselves (no store round trips), PutEmbeddings upserts, and the async
-// blob-level backfill is queued regardless, so racing the background worker
-// is harmless and the tail still fills in later.
-func (s *Service) embedCandidatesNow(ctx context.Context, cfg EmbeddingConfig, candidates []*candidate, ids []string, vectors map[string][]float32, deadline time.Time) map[string][]float32 {
-	byID := make(map[string]*candidate, len(candidates))
-	for _, c := range candidates {
-		byID[c.chunk.ID] = c
-	}
-	missing := make([]*candidate, 0, len(ids)-len(vectors))
-	pendingBlobs := map[string]bool{}
-	for _, id := range ids {
-		if _, ok := vectors[id]; ok {
-			continue
-		}
-		if c := byID[id]; c != nil && !s.isEmbedRejected(cfg.Model, id) {
-			missing = append(missing, c)
-			pendingBlobs[c.chunk.BlobName] = true
-		}
-	}
-	if len(missing) == 0 {
-		return vectors
-	}
-	sort.Slice(missing, func(i, j int) bool {
-		return missing[i].lex+missing[i].structuralTotal() > missing[j].lex+missing[j].structuralTotal()
-	})
-	inline := missing
-	if len(inline) > syncEmbedLimit {
-		inline = inline[:syncEmbedLimit]
-	}
-	// The inline backfill spends only what the search budget can spare after
-	// holding room for a rerank round; a non-positive allowance yields an
-	// already-expired context, nothing is sent, and everything stays with the
-	// async worker below. First-search-after-upload coverage bows to the
-	// latency target, not the other way around.
-	ectx, cancel := context.WithTimeout(ctx, min(syncEmbedTTL, time.Until(deadline)-rerankRoom-finishReserve))
-	defer cancel()
-	texts := make([]string, len(inline))
-	for i, c := range inline {
-		// Inline embeds cannot wait for the summarizer, but the free
-		// path+symbol enrichment (plus any summary already persisted)
-		// keeps them in the same document shape as background vectors.
-		texts[i] = embedDocText(c.path, c.chunk, c.content)
+// instead of a degraded lexical-only answer. All batches fly in parallel, and
+// the search takes those that made it by its deadline, or shortly after asked
+// closes when only a few are left. The others are paid for as well, so they
+// finish and are stored too. Chunk texts come from the
+// candidates themselves (no store round trips).
+func (s *Service) embedCandidatesNow(ctx context.Context, cfg EmbeddingConfig, missing []*candidate, deadline time.Time, asked <-chan struct{}) *inlineEmbeds {
+	out := &inlineEmbeds{ready: make(chan struct{}), sent: missing, vectors: map[string][]float32{}}
+	wait := time.Until(inlineDeadline(deadline))
+	if len(missing) == 0 || wait <= 0 {
+		close(out.ready)
+		return out
 	}
 	cfg.search = true
-	embedded, _, _ := embedInputs(ectx, cfg, texts, "document", false)
-	puts := make([]domain.ChunkEmbedding, 0, len(inline))
-	for i, c := range inline {
-		if len(embedded[i]) == 0 {
-			continue // failed or out of time; the async worker retries it
-		}
-		vectors[c.chunk.ID] = embedded[i]
-		puts = append(puts, domain.ChunkEmbedding{ChunkID: c.chunk.ID, ContentHash: c.chunk.ContentHash, ModelID: cfg.Model, Dims: len(embedded[i]), Vector: embedded[i]})
+	resume := cfg.limiter.yield()
+	work, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncEmbedTTL)
+	type result struct {
+		n       int
+		batch   []*candidate
+		vectors [][]float32
 	}
-	// Everything not embedded inline (overflow, deadline, or failure) still
-	// backfills asynchronously together with the rest of each touched blob
-	// (claimEmbedding dedupes, embedMissing skips chunks that just landed).
-	blobs := make([]string, 0, len(pendingBlobs))
-	for name := range pendingBlobs {
-		blobs = append(blobs, name)
-	}
-	// The answer needs the vectors, not the rows: storing them must not eat
-	// into the rerank budget. The backfill starts after, so it skips them.
-	go func() {
-		if len(puts) > 0 {
+	results := make(chan result, len(missing)/embedBatchSize+1)
+	var wg sync.WaitGroup
+	batches := slices.Collect(slices.Chunk(missing, embedBatchSize))
+	for n, batch := range batches {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			texts := make([]string, len(batch))
+			for i, c := range batch {
+				// Inline embeds cannot wait for the summarizer, but the free
+				// path+symbol enrichment (plus any summary already persisted)
+				// keeps them in the same document shape as background vectors.
+				texts[i] = embedDocText(c.path, c.chunk, c.content)
+			}
+			vectors, _, _ := embedInputs(work, cfg, texts, "document", false)
+			results <- result{n, batch, vectors}
+			// The answer needs the vectors, not the rows: storing them must not
+			// hold it up.
+			puts := make([]domain.ChunkEmbedding, 0, len(batch))
+			for i, c := range batch {
+				if len(vectors[i]) > 0 { // the async worker retries failures
+					puts = append(puts, domain.ChunkEmbedding{ChunkID: c.chunk.ID, ContentHash: c.chunk.ContentHash, ModelID: cfg.Model, Dims: len(vectors[i]), Vector: vectors[i]})
+				}
+			}
+			if len(puts) == 0 {
+				return
+			}
 			s.embedWrites <- struct{}{}
+			defer func() { <-s.embedWrites }()
 			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
 			_ = s.store.PutEmbeddings(pctx, puts)
-			cancel()
-			<-s.embedWrites
+		}()
+	}
+	go func() {
+		defer close(out.ready)
+		defer resume()
+		timeout := time.NewTimer(wait)
+		defer timeout.Stop()
+		left, head := len(batches), min(embedHeadBatches, len(batches))
+		var stragglers <-chan time.Time
+		for left > 0 {
+			select {
+			case r := <-results:
+				left--
+				if r.n < embedHeadBatches {
+					head--
+				}
+				for i, c := range r.batch {
+					if len(r.vectors[i]) > 0 {
+						out.vectors[c.chunk.ID] = r.vectors[i]
+					}
+				}
+			case <-asked:
+				asked = nil
+			case <-stragglers:
+				return
+			case <-timeout.C:
+				return
+			case <-ctx.Done():
+				return
+			}
+			if asked == nil && stragglers == nil && head == 0 && left*8 <= len(batches) {
+				stragglers = time.After(embedStragglerWait)
+			}
 		}
-		s.EnsureEmbeddingsAsync(blobs)
 	}()
-	return vectors
+	go func() {
+		wg.Wait()
+		cancel()
+	}()
+	return out
 }
 
 // buildOrder sorts the fused RRF map into a deterministic ranking; it runs

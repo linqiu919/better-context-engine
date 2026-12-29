@@ -24,6 +24,9 @@ const (
 	// it grows to while the provider keeps up.
 	embedLimitStart = 12
 	embedLimitMax   = 64
+	// Background work keeps one in this many of its slots while a search waits
+	// for its own vectors.
+	embedYieldShare = 4
 	// Pause after a refusal; doubles while the key keeps being refused.
 	embedPauseBase = time.Second
 	embedPauseMax  = 5 * time.Minute
@@ -119,12 +122,15 @@ func isInputTooLong(err error) bool {
 // usually has a quota of its own: it grows while requests succeed, and halves
 // after a rate limit, a server error or a timeout, which also pause the key
 // briefly. Searches (the query vector and the inline backfill) are counted but
-// never wait in line. All methods accept a nil receiver (trial and
-// connection-test configurations).
+// never wait in line, and background work slows down while one waits for its
+// vectors. All methods accept a nil receiver (trial and connection-test
+// configurations).
 type embedLimiter struct {
 	mu      sync.Mutex
 	keys    map[string]*embedKeyState
 	waiters []chan struct{}
+	// searches embedding their candidates now
+	searches int
 }
 
 type embedKeyState struct {
@@ -175,7 +181,7 @@ func (l *embedLimiter) pickLocked(cfg EmbeddingConfig, first string, search bool
 			wait = min(wait, pause)
 			continue
 		}
-		if search || state.inflight < state.limit {
+		if search || state.inflight < l.roomLocked(state) {
 			return key, state, 0
 		}
 		wait = min(wait, time.Second) // a finished request wakes us earlier
@@ -227,6 +233,36 @@ func (l *embedLimiter) acquire(ctx context.Context, cfg EmbeddingConfig, search 
 		if err := ctx.Err(); err != nil {
 			return embedGrant{}, err
 		}
+	}
+}
+
+// roomLocked is how many requests background work may have in flight. It keeps
+// a quarter while a search waits, so a stream of first searches cannot stop it.
+func (l *embedLimiter) roomLocked(state *embedKeyState) int {
+	if l.searches > 0 {
+		return max(1, state.limit/embedYieldShare)
+	}
+	return state.limit
+}
+
+// yield makes background work step back for a search until the returned
+// function is called.
+func (l *embedLimiter) yield() (done func()) {
+	if l == nil {
+		return func() {}
+	}
+	l.mu.Lock()
+	l.searches++
+	l.mu.Unlock()
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.searches--
+		free := 0
+		for _, state := range l.keys {
+			free += max(0, l.roomLocked(state)-state.inflight)
+		}
+		l.wakeLocked(free)
 	}
 }
 
@@ -285,7 +321,7 @@ func (l *embedLimiter) release(cfg EmbeddingConfig, grant embedGrant, err error,
 		slog.Info("embedding refused: lowering concurrency", "limit", state.limit, "pause", pause.Round(time.Millisecond).String(), "rate_limited", isRateLimited(err))
 	}
 	if !now.Before(state.until) {
-		l.wakeLocked(state.limit - state.inflight)
+		l.wakeLocked(l.roomLocked(state) - state.inflight)
 	}
 }
 

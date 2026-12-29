@@ -39,6 +39,8 @@ type EmbeddingConfig struct {
 	// limiter is the service-wide concurrency control; nil runs without one
 	// (trials, connection tests).
 	limiter *embedLimiter
+	// share avoids embedding one text twice at the same time; nil like limiter.
+	share *embedShare
 	// search marks document embeds a search is waiting for: they skip the
 	// line of background work.
 	search bool
@@ -130,7 +132,7 @@ func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
 	}
 	cfg.DimensionsField = NormalizeEmbeddingDimensionsField(values["embedding_dimensions_field"])
 	if !isTrial(ctx) {
-		cfg.limiter = &s.embedLimiter
+		cfg.limiter, cfg.share = &s.embedLimiter, &s.embedShare
 	}
 	return cfg
 }
@@ -251,9 +253,6 @@ func embedInputs(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 // chunk costs neither its neighbours nor its own vector.
 func embedSplitting(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, []bool, error) {
 	vectors, err := embedBatch(ctx, cfg, inputs, kind)
-	if err == nil {
-		err = checkVectors(cfg, vectors, len(inputs))
-	}
 	if err == nil {
 		return vectors, make([]bool, len(inputs)), nil
 	}
@@ -397,23 +396,54 @@ func (c *queryLRU[T]) flush() {
 	c.lru = nil
 }
 
-// embedBatch sends one request. A background batch refused by a rate limit or
-// an overloaded provider gets back in line, so that costs it time and not its
-// vectors; searches cannot wait and get the error.
+// embedBatch sends one request, without the texts another one is embedding. A
+// background batch refused by a rate limit or an overloaded provider gets back
+// in line, so that costs it time and not its vectors; searches cannot wait and
+// get the error.
 func embedBatch(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, error) {
 	search := cfg.search || kind == "query"
+	share := cfg.share
+	if kind == "query" {
+		share = nil // startQueryEmbed has its own cache
+	}
 	for try := 1; ; try++ {
 		grant, err := cfg.limiter.acquire(ctx, cfg, search)
 		if err != nil {
 			return nil, err
 		}
-		var vectors [][]float32
-		if strings.EqualFold(cfg.Provider, "ollama") {
-			vectors, err = embedOllama(ctx, cfg, grant.key, inputs)
-		} else {
-			vectors, err = embedOpenAI(ctx, cfg, grant.key, inputs, kind)
+		// The slot goes back before waiting for texts others are embedding.
+		vectors, missing, err := share.request(ctx, cfg, inputs, search, func(texts []string) (vectors [][]float32, err error) {
+			switch {
+			case len(texts) == 0:
+				cfg.limiter.release(cfg, grant, nil, true)
+				return nil, nil
+			case strings.EqualFold(cfg.Provider, "ollama"):
+				vectors, err = embedOllama(ctx, cfg, grant.key, texts)
+			default:
+				vectors, err = embedOpenAI(ctx, cfg, grant.key, texts, kind)
+			}
+			if err == nil {
+				err = checkVectors(cfg, vectors, len(texts))
+			}
+			cfg.limiter.release(cfg, grant, err, ctx.Err() != nil)
+			if err != nil {
+				return nil, err
+			}
+			return vectors, nil
+		})
+		if len(missing) > 0 {
+			rest := make([]string, len(missing))
+			for j, i := range missing {
+				rest[j] = inputs[i]
+			}
+			again, err := embedBatch(ctx, cfg, rest, kind)
+			if err != nil {
+				return nil, err
+			}
+			for j, i := range missing {
+				vectors[i] = again[j]
+			}
 		}
-		cfg.limiter.release(cfg, grant, err, ctx.Err() != nil)
 		if retry := isRateLimited(err) || isOverloaded(err); !retry || search || cfg.limiter == nil || try == embedMaxTries {
 			return vectors, err
 		}
