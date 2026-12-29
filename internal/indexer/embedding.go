@@ -5,10 +5,12 @@ import (
 	"container/list"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +36,9 @@ type EmbeddingConfig struct {
 	Dimensions      int
 	InputType       bool
 	DimensionsField string
+	// limiter is the service-wide concurrency control; nil runs without one
+	// (trials, connection tests).
+	limiter *embedLimiter
 }
 
 // EmbeddingDimensionsFields lists the accepted JSON field names for requesting
@@ -60,8 +65,7 @@ func (c EmbeddingConfig) requestDimensions() int {
 	return 0
 }
 
-func (c EmbeddingConfig) enabled() bool  { return c.URL != "" && c.Model != "" }
-func (c EmbeddingConfig) apiKey() string { return pickAPIKey(c.APIKeys) }
+func (c EmbeddingConfig) enabled() bool { return c.URL != "" && c.Model != "" }
 
 // keyCursor is the global round-robin position over multi-key credential
 // lists. One counter for both embedding and rerank requests: each Voyage-style
@@ -122,21 +126,28 @@ func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
 		cfg.InputType, _ = strconv.ParseBool(v)
 	}
 	cfg.DimensionsField = NormalizeEmbeddingDimensionsField(values["embedding_dimensions_field"])
+	if !isTrial(ctx) {
+		cfg.limiter = &s.embedLimiter
+	}
 	return cfg
 }
 
 const (
 	embedBatchSize = 16
 	embedMaxChars  = 24000
-	// Batches within one embedTexts call fly in parallel up to this cap: the
-	// cloud embedding provider tolerates far more concurrency than a serial
-	// batch chain uses, and the first-search inline backfill was spending its
-	// whole budget waiting on 16 sequential round trips.
+	// Texts the provider refuses as too long are halved down to this size.
+	embedMinInputBytes = 512
+	// Batches within one embedInputs call fly in parallel up to this cap.
 	embedBatchConcurrency = 8
 	// Backfill commit granularity: vectors persist per group of this many
-	// chunks, with this many groups embedding in parallel.
+	// chunks. A worker keeps this many groups going, enough to fill
+	// embedLimitMax on its own; embedLimiter decides how many requests are
+	// really in flight.
 	embedCommitSize        = 64
-	embedCommitConcurrency = 3
+	embedCommitConcurrency = 16
+	// Vector writes at once, over all workers and searches, so a fast provider
+	// cannot take the database connections searches need.
+	embedWriteConcurrency = 4
 	// Chunks per "which already have a vector" query of the backfill.
 	embedLookupBatch = 2000
 	// Cap model API response bodies so a misbehaving or hostile upstream
@@ -153,35 +164,44 @@ var embedHTTP = &http.Client{
 	Transport: &http.Transport{
 		Proxy:               http.ProxyFromEnvironment,
 		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        64,
-		MaxIdleConnsPerHost: 32,
+		MaxIdleConns:        128,
+		MaxIdleConnsPerHost: 64,
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 	},
 }
 
-// embedTexts returns one L2-normalized vector per input, preserving order.
-// All bulk paths embed documents; the query side goes through embedQuery.
 func embedTexts(ctx context.Context, cfg EmbeddingConfig, inputs []string) ([][]float32, error) {
 	return embedTextsKind(ctx, cfg, inputs, "document")
 }
 
+// embedTextsKind returns one L2-normalized vector per input, preserving order,
+// or an error when any input has none.
 func embedTextsKind(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, error) {
+	vectors, rejected, err := embedInputs(ctx, cfg, inputs, kind, true)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Contains(rejected, true) {
+		return nil, errors.New("embedding server refused an input as too long")
+	}
+	return vectors, nil
+}
+
+// embedInputs returns one L2-normalized vector per input, preserving order; an
+// input without one is nil. rejected marks inputs the provider refuses even
+// shortened, so retrying them is pointless; err is the first other failure.
+// With failFast one failed batch aborts the rest, otherwise the other batches
+// finish and their vectors are returned along with err.
+func embedInputs(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string, failFast bool) ([][]float32, []bool, error) {
 	out := make([][]float32, len(inputs))
+	rejected := make([]bool, len(inputs))
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	sem := make(chan struct{}, embedBatchConcurrency)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
-	fail := func(err error) {
-		mu.Lock()
-		if firstErr == nil {
-			firstErr = err
-		}
-		mu.Unlock()
-		cancel() // one failed batch aborts the rest; the call is all-or-nothing
-	}
 	for start := 0; start < len(inputs) && cctx.Err() == nil; start += embedBatchSize {
 		end := min(start+embedBatchSize, len(inputs))
 		batch := make([]string, 0, end-start)
@@ -201,46 +221,78 @@ func embedTextsKind(ctx context.Context, cfg EmbeddingConfig, inputs []string, k
 		go func(start int, batch []string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			vectors, err := embedBatch(cctx, cfg, batch, kind)
-			if err == nil && len(vectors) != len(batch) {
-				err = fmt.Errorf("embedding server returned %d vectors for %d inputs", len(vectors), len(batch))
-			}
-			// The width is enforced only when one is configured (and thus
-			// requested): otherwise the model's default width stands (vector reads filter by
-			// dims=len(query)), and only empty vectors are rejected.
-			if err == nil {
-				want := cfg.requestDimensions()
-				for _, v := range vectors {
-					if len(v) == 0 {
-						err = fmt.Errorf("embedding server returned an empty vector")
-						break
-					}
-					if want > 0 && len(v) != want {
-						err = fmt.Errorf("embedding server returned %d dimensions, requested %d", len(v), want)
-						break
-					}
-				}
-			}
+			vectors, refused, err := embedSplitting(cctx, cfg, batch, kind)
+			copy(out[start:], vectors)
+			copy(rejected[start:], refused)
 			if err != nil {
-				fail(err)
-				return
-			}
-			for i, v := range vectors {
-				out[start+i] = v
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+				if failFast {
+					cancel()
+				}
 			}
 		}(start, batch)
 	}
 	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	if firstErr == nil {
+		firstErr = ctx.Err()
 	}
 	for _, v := range out {
 		normalize(v)
 	}
-	return out, nil
+	return out, rejected, firstErr
+}
+
+// embedSplitting embeds one batch. When the provider refuses it for its size
+// the batch is halved, and a single refused text is shortened, so one oversized
+// chunk costs neither its neighbours nor its own vector.
+func embedSplitting(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, []bool, error) {
+	vectors, err := embedBatch(ctx, cfg, inputs, kind)
+	if err == nil {
+		err = checkVectors(cfg, vectors, len(inputs))
+	}
+	if err == nil {
+		return vectors, make([]bool, len(inputs)), nil
+	}
+	if !isInputTooLong(err) {
+		return make([][]float32, len(inputs)), make([]bool, len(inputs)), err
+	}
+	if len(inputs) == 1 {
+		if len(inputs[0]) <= embedMinInputBytes {
+			return make([][]float32, 1), []bool{true}, nil
+		}
+		return embedSplitting(ctx, cfg, []string{truncateUTF8(inputs[0], max(embedMinInputBytes, len(inputs[0])/2))}, kind)
+	}
+	mid := len(inputs) / 2
+	left, leftRejected, err := embedSplitting(ctx, cfg, inputs[:mid], kind)
+	right, rightRejected, rightErr := embedSplitting(ctx, cfg, inputs[mid:], kind)
+	if err == nil {
+		err = rightErr
+	}
+	return slices.Concat(left, right), slices.Concat(leftRejected, rightRejected), err
+}
+
+// checkVectors validates the response shape. The width is enforced only when
+// one is configured (and thus requested): otherwise the model's default width
+// stands (vector reads filter by dims=len(query)), and only empty vectors are
+// rejected.
+func checkVectors(cfg EmbeddingConfig, vectors [][]float32, inputs int) error {
+	if len(vectors) != inputs {
+		return fmt.Errorf("embedding server returned %d vectors for %d inputs", len(vectors), inputs)
+	}
+	want := cfg.requestDimensions()
+	for _, v := range vectors {
+		if len(v) == 0 {
+			return fmt.Errorf("embedding server returned an empty vector")
+		}
+		if want > 0 && len(v) != want {
+			return fmt.Errorf("embedding server returned %d dimensions, requested %d", len(v), want)
+		}
+	}
+	return nil
 }
 
 // embedQuery embeds the search query. Instruction-aware embedding models take
@@ -345,25 +397,41 @@ func (c *queryLRU[T]) flush() {
 	c.lru = nil
 }
 
+// embedBatch sends one request. A rate-limited background batch gets back in
+// line, so the limit costs it time and not its vectors; searches cannot wait
+// and get the error.
 func embedBatch(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, error) {
-	if strings.EqualFold(cfg.Provider, "ollama") {
-		return embedOllama(ctx, cfg, inputs)
+	search := kind == "query"
+	for try := 1; ; try++ {
+		grant, err := cfg.limiter.acquire(ctx, cfg, search)
+		if err != nil {
+			return nil, err
+		}
+		var vectors [][]float32
+		if strings.EqualFold(cfg.Provider, "ollama") {
+			vectors, err = embedOllama(ctx, cfg, grant.key, inputs)
+		} else {
+			vectors, err = embedOpenAI(ctx, cfg, grant.key, inputs, kind)
+		}
+		cfg.limiter.release(cfg, grant, err, ctx.Err() != nil)
+		if !isRateLimited(err) || search || cfg.limiter == nil || try == embedMaxTries {
+			return vectors, err
+		}
 	}
-	return embedOpenAI(ctx, cfg, inputs, kind)
 }
 
-func embedOllama(ctx context.Context, cfg EmbeddingConfig, inputs []string) ([][]float32, error) {
+func embedOllama(ctx context.Context, cfg EmbeddingConfig, key string, inputs []string) ([][]float32, error) {
 	var response struct {
 		Embeddings [][]float32 `json:"embeddings"`
 	}
 	url := strings.TrimSuffix(cfg.URL, "/") + "/api/embed"
-	if err := postJSON(ctx, url, cfg.apiKey(), map[string]any{"model": cfg.Model, "input": inputs}, &response); err != nil {
+	if err := postJSON(ctx, url, key, map[string]any{"model": cfg.Model, "input": inputs}, &response); err != nil {
 		return nil, err
 	}
 	return response.Embeddings, nil
 }
 
-func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, error) {
+func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, key string, inputs []string, kind string) ([][]float32, error) {
 	var response struct {
 		Data []struct {
 			Index     *int      `json:"index"`
@@ -386,7 +454,7 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind
 	if d := cfg.requestDimensions(); d > 0 {
 		body[NormalizeEmbeddingDimensionsField(cfg.DimensionsField)] = d
 	}
-	if err := postJSON(ctx, url+"/embeddings", cfg.apiKey(), body, &response); err != nil {
+	if err := postJSON(ctx, url+"/embeddings", key, body, &response); err != nil {
 		return nil, err
 	}
 	if len(response.Data) != len(inputs) {
@@ -598,7 +666,7 @@ func postJSONWithClient(ctx context.Context, client *http.Client, url, apiKey st
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
-		return fmt.Errorf("model server %s: %s", res.Status, strings.TrimSpace(string(body)))
+		return &modelHTTPError{StatusCode: res.StatusCode, Status: res.Status, Body: strings.TrimSpace(string(body)), RetryAfter: parseRetryAfter(res.Header.Get("Retry-After"))}
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, maxModelResponseBytes)).Decode(output)
 }
