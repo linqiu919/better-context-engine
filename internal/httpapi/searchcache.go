@@ -33,9 +33,10 @@ type searchCacheEntry struct {
 
 // Bump when retrieval semantics or output shape change so stale results cannot
 // hide the new behavior for another six hours. v4 separates encrypted
-// entries from legacy JSON during rolling upgrades.
+// entries from legacy JSON during rolling upgrades; v5 drops answers cached
+// while part of the workspace still had no vectors.
 // The same key also isolates the single-flight group used by bceSearch.
-const searchCacheRevision = "encrypted-v4"
+const searchCacheRevision = "encrypted-v5"
 
 func searchCacheKey(checkpointID, query string, maxOutput int, configFP string, filter indexer.SearchFilter) string {
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s|%s", searchCacheRevision, configFP, checkpointID, maxOutput, filter.CacheKey(), query)))

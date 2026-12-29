@@ -479,7 +479,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		if !result.Degraded && result.MissingBlobs == 0 && result.FormattedRetrieval != "" {
+		if !result.Degraded && !result.Incomplete && result.MissingBlobs == 0 && result.FormattedRetrieval != "" {
 			s.searchCachePut(sctx, cacheKey, searchCacheEntry{Formatted: result.FormattedRetrieval, Tokens: int64(result.TokenEstimate)})
 		}
 		return result, nil
@@ -511,7 +511,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		"broad", result.Stages.Broad, "broad_ms", result.Stages.BroadMS, "broad_subs", result.Stages.BroadSubs, "broad_bm25_ms", result.Stages.BroadBM25MS,
 		"load_ms", result.Stages.LoadMS,
 		"bm25_ms", result.Stages.BM25MS, "bm25_hits", result.Stages.BM25Hits, "bm25_misses", result.Stages.BM25Misses, "bm25_tok_ms", result.Stages.BM25TokMS, "bm25_score_ms", result.Stages.BM25ScoreMS, "bm25_terms", result.Stages.BM25Terms, "bm25_db_fallback", result.Stages.BM25DBFallback,
-		"vector_ms", result.Stages.VectorMS, "inline_ms", int(result.InlineEmbedMS),
+		"vector_ms", result.Stages.VectorMS, "pending_vectors", result.Stages.PendingVectors, "incomplete", result.Incomplete, "inline_ms", int(result.InlineEmbedMS),
 		"fuse_ms", result.Stages.FuseMS, "relate_ms", result.Stages.RelateMS, "tail_ms", result.Stages.TailMS,
 		"budget_left_ms", result.Stages.BudgetLeftMS)
 	s.recordBCEUsage(r, "retrieval", int64(result.TokenEstimate))
@@ -534,8 +534,8 @@ type retrievalStatus struct {
 	// Broad: the query was answered in broad (architecture) mode.
 	Broad bool `json:"broad"`
 	// Cached: served from the search cache without running the pipeline;
-	// only complete (non-degraded, ghost-free) answers are ever cached, and
-	// the per-run flags above are not recorded for them.
+	// only complete (non-degraded, fully embedded, ghost-free) answers are
+	// ever cached, and the per-run flags above are not recorded for them.
 	Cached bool `json:"cached"`
 }
 
