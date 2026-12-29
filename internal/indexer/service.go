@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"html"
 	"log/slog"
@@ -146,6 +147,14 @@ type Service struct {
 	embedding       map[string]bool
 	embedDownUntil  time.Time
 	rerankDownUntil time.Time
+	// embedRejected holds chunks (by rejectedKey) the provider refuses even
+	// shortened. In memory on purpose: a restart or a settings change gives
+	// them another try.
+	embedRejected map[string]bool
+	embedLimiter  embedLimiter
+	embedWrites   chan struct{} // slots for vector writes
+	// embedWake asks the backfill to run now instead of at its next period.
+	embedWake chan struct{}
 
 	tfCache         tfLRU
 	queryEmbedCache queryLRU[[]float32]
@@ -169,7 +178,7 @@ const settingsCacheTTL = 5 * time.Second
 
 func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
-	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, stopCtx: stopCtx, stopCancel: stopCancel, tfCache: tfLRU{max: max(0, defaults.TFCacheMB) << 20}}
+	return &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, embedRejected: map[string]bool{}, embedWake: make(chan struct{}, 1), embedWrites: make(chan struct{}, embedWriteConcurrency), stopCtx: stopCtx, stopCancel: stopCancel, tfCache: tfLRU{max: max(0, defaults.TFCacheMB) << 20}}
 }
 
 // Close cancels background work and waits for it until ctx expires.
@@ -221,6 +230,10 @@ func (s *Service) InvalidateSettingsCache() {
 	s.settingsCache = nil
 	s.settingsExp = time.Time{}
 	s.settingsMu.Unlock()
+	s.embedMu.Lock()
+	s.embedRejected = map[string]bool{}
+	s.embedMu.Unlock()
+	s.embedLimiter.reset()
 	s.queryEmbedCache.flush()
 	s.expansions.invalidate()
 }
@@ -467,6 +480,7 @@ func (s *Service) finishEmbedding(repoID string, job domain.IndexJob, blobNames 
 	defer cancel()
 	embedStart := time.Now()
 	_, err := s.embedMissing(ctx, cfg, blobNames)
+	s.wakeBackfill(err)
 	job.EmbeddingMS = time.Since(embedStart).Milliseconds()
 	s.completeJob(ctx, repoID, job, start, err)
 	status := domain.RepositoryHealthy
@@ -492,8 +506,23 @@ func (s *Service) EnsureEmbeddingsAsync(blobNames []string) {
 		if !cfg.enabled() {
 			return
 		}
-		_, _ = s.embedMissing(ctx, cfg, blobNames)
+		_, err := s.embedMissing(ctx, cfg, blobNames)
+		s.wakeBackfill(err)
 	}()
+}
+
+// wakeBackfill hands chunks a worker left behind to the backfill right away
+// when a rate limit or the worker's deadline stopped it. Other failures keep
+// waiting for the periodic pass: the provider is likely down, and listing the
+// missing chunks is an expensive query.
+func (s *Service) wakeBackfill(err error) {
+	if !isRateLimited(err) && !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	select {
+	case s.embedWake <- struct{}{}:
+	default:
+	}
 }
 
 // StartEmbeddingBackfill resumes vector backfill for chunks that never got
@@ -503,23 +532,53 @@ func (s *Service) EnsureEmbeddingsAsync(blobNames []string) {
 // safety net; the claim mechanism prevents double work with upload workers.
 func (s *Service) StartEmbeddingBackfill() {
 	go func() {
-		time.Sleep(15 * time.Second)
+		if !s.pause(15 * time.Second) {
+			return
+		}
 		for {
 			s.drainMissingEmbeddings()
-			time.Sleep(10 * time.Minute)
+			select {
+			case <-s.embedWake:
+			case <-time.After(10 * time.Minute):
+			case <-s.stopCtx.Done():
+				return
+			}
 		}
 	}()
 }
 
+// pause waits d; false means the service is stopping.
+func (s *Service) pause(d time.Duration) bool {
+	select {
+	case <-time.After(d):
+		return true
+	case <-s.stopCtx.Done():
+		return false
+	}
+}
+
 func (s *Service) drainMissingEmbeddings() {
-	for {
+	for s.stopCtx.Err() == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		cfg := s.embeddingConfig(ctx)
 		if !cfg.enabled() {
 			cancel()
 			return
 		}
-		names, err := s.store.BlobsMissingEmbeddings(ctx, cfg.Model, cfg.requestDimensions(), 100)
+		if wait := cfg.limiter.stalled(cfg); wait > 0 {
+			cancel()
+			slog.Info("embedding backfill: rate limited; resuming after cooldown", "wait", wait.Round(time.Second).String())
+			if !s.pause(wait) {
+				return
+			}
+			continue
+		}
+		// Blobs other workers hold and rejected chunks still count as missing;
+		// ask for that many more so they cannot crowd out the actual work.
+		s.embedMu.Lock()
+		skip := min(len(s.embedding)+len(s.embedRejected), 2000)
+		s.embedMu.Unlock()
+		names, err := s.store.BlobsMissingEmbeddings(ctx, cfg.Model, cfg.requestDimensions(), 100+skip)
 		if err != nil {
 			slog.Warn("embedding backfill: listing missing blobs failed", "error", err)
 		}
@@ -534,10 +593,11 @@ func (s *Service) drainMissingEmbeddings() {
 		} else if done > 0 {
 			slog.Info("embedding backfill: batch committed", "embedded", done)
 		}
-		// Zero progress means the embedder is down (its cooldown handles
-		// retries) or another worker holds the claims; either way stop and
-		// let the next periodic pass pick it up.
-		if err != nil || done == 0 {
+		// A rate limit only pauses the pass (at the top of the loop), and a
+		// failed group does not hold up the others while there is progress.
+		// Zero progress means the embedder is down or another worker holds the
+		// claims; stop and let the next periodic pass pick it up.
+		if done == 0 && !isRateLimited(err) {
 			return
 		}
 	}
@@ -548,6 +608,9 @@ func (s *Service) drainMissingEmbeddings() {
 // batch-upload path never embed the same blob twice; already-embedded chunks
 // are skipped, which makes retries after partial failures cheap.
 func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNames []string) (int, error) {
+	if cfg.limiter.stalled(cfg) > 0 {
+		return 0, errEmbedCooling // before spending summary calls on this pass
+	}
 	claimed := s.claimEmbedding(blobNames)
 	defer s.releaseEmbedding(claimed)
 	if len(claimed) == 0 {
@@ -585,7 +648,7 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	seenHash := map[string]bool{}
 	pending := make([]domain.Chunk, 0, len(chunks))
 	for _, c := range chunks {
-		if embedded[c.ID] {
+		if embedded[c.ID] || s.isEmbedRejected(cfg.Model, c.ID) {
 			continue
 		}
 		if c.ContentHash != "" {
@@ -682,28 +745,52 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 		go func(group []domain.Chunk, groupTexts []string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			vectors, err := embedTexts(ctx, cfg, groupTexts)
-			if err == nil {
-				puts := make([]domain.ChunkEmbedding, 0, len(group))
-				for i, c := range group {
+			vectors, rejected, err := embedInputs(ctx, cfg, groupTexts, "document", false)
+			puts := make([]domain.ChunkEmbedding, 0, len(group))
+			for i, c := range group {
+				if rejected[i] {
+					s.rejectEmbedding(cfg.Model, c.ID)
+					slog.Warn("embedding backfill: chunk refused as too long", "path", blobPath[c.BlobName], "line", c.StartLine)
+				} else if len(vectors[i]) > 0 {
 					puts = append(puts, domain.ChunkEmbedding{ChunkID: c.ID, ContentHash: c.ContentHash, ModelID: cfg.Model, Dims: len(vectors[i]), Vector: vectors[i]})
 				}
-				if err = s.store.PutEmbeddings(ctx, puts); err == nil {
-					mu.Lock()
-					done += len(puts)
-					mu.Unlock()
-					return
-				}
 			}
+			s.embedWrites <- struct{}{}
+			defer func() { <-s.embedWrites }()
+			// Vectors already paid for are stored even when a sibling batch
+			// failed or the pass just ran out of time.
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			putErr := s.store.PutEmbeddings(pctx, puts)
 			mu.Lock()
-			if firstErr == nil {
+			defer mu.Unlock()
+			if putErr == nil {
+				done += len(puts)
+			} else if err == nil {
+				err = putErr
+			}
+			// A rate limit outranks other errors: it is the one callers resume.
+			if firstErr == nil || (isRateLimited(err) && !isRateLimited(firstErr)) {
 				firstErr = err
 			}
-			mu.Unlock()
 		}(group, groupTexts)
 	}
 	wg.Wait()
 	return done, firstErr
+}
+
+func rejectedKey(model, chunkID string) string { return model + "\x00" + chunkID }
+
+func (s *Service) rejectEmbedding(model, chunkID string) {
+	s.embedMu.Lock()
+	defer s.embedMu.Unlock()
+	s.embedRejected[rejectedKey(model, chunkID)] = true
+}
+
+func (s *Service) isEmbedRejected(model, chunkID string) bool {
+	s.embedMu.Lock()
+	defer s.embedMu.Unlock()
+	return s.embedRejected[rejectedKey(model, chunkID)]
 }
 
 func (s *Service) claimEmbedding(names []string) []string {
@@ -719,6 +806,7 @@ func (s *Service) claimEmbedding(names []string) []string {
 	}
 	return out
 }
+
 func (s *Service) releaseEmbedding(names []string) {
 	s.embedMu.Lock()
 	defer s.embedMu.Unlock()
@@ -1573,8 +1661,9 @@ func (s *Service) startQueryEmbed(ctx context.Context, query string) <-chan quer
 		defer cancel()
 		vec, err := embedQuery(qctx, cfg, query)
 		if err != nil {
-			// A caller cancellation says nothing about embedding backend health.
-			if ctx.Err() == nil && !isTrial(ctx) {
+			// A caller cancellation says nothing about embedding backend health,
+			// and a rate limit passes quickly: the next search tries again.
+			if ctx.Err() == nil && !isTrial(ctx) && !isRateLimited(err) {
 				s.embedMu.Lock()
 				s.embedDownUntil = time.Now().Add(30 * time.Second)
 				s.embedMu.Unlock()
@@ -1699,7 +1788,7 @@ func (s *Service) embedCandidatesNow(ctx context.Context, cfg EmbeddingConfig, c
 		if _, ok := vectors[id]; ok {
 			continue
 		}
-		if c := byID[id]; c != nil {
+		if c := byID[id]; c != nil && !s.isEmbedRejected(cfg.Model, id) {
 			missing = append(missing, c)
 			pendingBlobs[c.chunk.BlobName] = true
 		}
