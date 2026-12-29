@@ -1686,13 +1686,7 @@ code::after {
    color language as the fusion diagram and usage charts. */
 /* Cards stretch to the row height (no align-items:start), so the pair always
    reads as one aligned band regardless of which side has more fields. */
-.settings-popup-host {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
+.settings-popup-host { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 18px; }
 .settings-section + .settings-section {
   margin-top: 22px;
   padding-top: 20px;
@@ -4031,8 +4025,14 @@ button.kpi[aria-pressed="true"]::after { content: ""; position: absolute; inset:
 /* The page is at least a screen tall, so the sticky save bar sits at the
    bottom even when a tab is short. */
 .page-container.page-infrastructure { display: flex; flex-direction: column; min-height: calc(100dvh - var(--topbar-h)); padding-bottom: 18px; }
-.settings-column { display: flex; flex-direction: column; gap: 18px; width: 100%; max-width: 960px; padding-bottom: 24px; }
-.setting-row { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); align-items: start; gap: 8px 32px; padding: 14px 20px; font-size: 13px; }
+.settings-column { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 18px; width: 100%; padding-bottom: 24px; }
+/* Wide windows pair the panels, so rows do not stretch across the page. */
+@media (min-width: 1600px) {
+  .settings-column:is(.general, .tuning), .settings-popup-host { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .settings-popup-host { grid-template-rows: auto 1fr; }
+  .settings-popup-host > :nth-child(3) { grid-column: 2; grid-row: 1 / span 2; }
+}
+.setting-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: 8px 32px; padding: 14px 20px; font-size: 13px; }
 .setting-row + .setting-row,
 .setting-row + .setting-more,
 .setting-more + .setting-row,
@@ -4084,7 +4084,7 @@ textarea.setting-input { height: auto; min-height: 56px; padding: 9px 10px; line
 .setting-hint.warn, .setting-row-label em.warn, .announcement-actions small.warn { color: var(--warn); }
 .setting-row-label em.bad { color: var(--bad); }
 
-.save-bar { position: sticky; bottom: 18px; z-index: 12; width: 100%; max-width: 960px; margin-top: auto; }
+.save-bar { position: sticky; bottom: 18px; z-index: 12; width: 100%; margin-top: auto; }
 .save-bar > div { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 10px 12px 10px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow-md); }
 .save-bar p { flex: 1; min-width: 0; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .save-bar p.ok { color: var(--ok); }
