@@ -1259,7 +1259,7 @@ const (
 	searchBudget     = 5 * time.Second
 	queryEmbedWait   = 2 * time.Second         // cap on waiting for the query vector
 	rerankMinBudget  = 800 * time.Millisecond  // below this a rerank round is not worth firing
-	firstRerankFloor = 1200 * time.Millisecond // minimum budget preserved for first-pass rerank before reserving broad room
+	firstRerankFloor = 1200 * time.Millisecond // time the prefilter leaves for the first rerank round
 	rerankRoom       = 1800 * time.Millisecond // time other stages leave for a rerank round
 	finishReserve    = 200 * time.Millisecond  // local post-processing tail
 )
@@ -1454,22 +1454,10 @@ func (s *Service) searchWith(ctx context.Context, query string, files []domain.R
 	// spread across the codebase (or absent), so retrieval re-runs in broad
 	// mode. Without a rerank signal the surface heuristic is the fallback
 	// classifier.
-	// A live decompose prefetch means broad mode is anticipated, so the first
-	// pass holds room for the second rerank round; clearly focused queries get
-	// everything that is left — reserving for a stage that will not run would
-	// clip healthy first-pass rounds in the common case.
-	avail := time.Until(deadline) - finishReserve
-	firstBudget := avail
-	if decomposeCh != nil {
-		// Hold room for a potential broad-mode second rerank when budget is
-		// ample, but never let speculative reservation starve the first rerank
-		// below firstRerankFloor on heavy workspaces (otherwise skipping first
-		// rerank forces broad mode even for focused queries).
-		firstBudget = avail - rerankRoom
-		if avail >= rerankMinBudget && firstBudget < firstRerankFloor {
-			firstBudget = min(avail, firstRerankFloor)
-		}
-	}
+	// The first pass gets all the time left. Cutting it short to hold room for
+	// broad mode cost both rounds when the reranker was slow: each was paid for
+	// and cancelled. Broad mode still reranks when enough time remains.
+	firstBudget := time.Until(deadline) - finishReserve
 	rerankStart := time.Now()
 	order, rerankTop, steep, reranked := s.applyRerank(ctx, query, expandQueries(nil), candidates, order, false, firstBudget)
 	stages.RerankBudgetMS = int(firstBudget.Milliseconds())
