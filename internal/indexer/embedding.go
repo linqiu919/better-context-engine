@@ -39,6 +39,9 @@ type EmbeddingConfig struct {
 	// limiter is the service-wide concurrency control; nil runs without one
 	// (trials, connection tests).
 	limiter *embedLimiter
+	// search marks document embeds a search is waiting for: they skip the
+	// line of background work.
+	search bool
 }
 
 // EmbeddingDimensionsFields lists the accepted JSON field names for requesting
@@ -137,8 +140,9 @@ const (
 	embedMaxChars  = 24000
 	// Texts the provider refuses as too long are halved down to this size.
 	embedMinInputBytes = 512
-	// Batches within one embedInputs call fly in parallel up to this cap.
-	embedBatchConcurrency = 8
+	// Batches within one embedInputs call fly in parallel up to this cap: all
+	// of the first-search inline backfill (syncEmbedLimit) at once.
+	embedBatchConcurrency = 16
 	// Backfill commit granularity: vectors persist per group of this many
 	// chunks. A worker keeps this many groups going, enough to fill
 	// embedLimitMax on its own; embedLimiter decides how many requests are
@@ -169,10 +173,6 @@ var embedHTTP = &http.Client{
 		IdleConnTimeout:     90 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 	},
-}
-
-func embedTexts(ctx context.Context, cfg EmbeddingConfig, inputs []string) ([][]float32, error) {
-	return embedTextsKind(ctx, cfg, inputs, "document")
 }
 
 // embedTextsKind returns one L2-normalized vector per input, preserving order,
@@ -401,7 +401,7 @@ func (c *queryLRU[T]) flush() {
 // line, so the limit costs it time and not its vectors; searches cannot wait
 // and get the error.
 func embedBatch(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind string) ([][]float32, error) {
-	search := kind == "query"
+	search := cfg.search || kind == "query"
 	for try := 1; ; try++ {
 		grant, err := cfg.limiter.acquire(ctx, cfg, search)
 		if err != nil {

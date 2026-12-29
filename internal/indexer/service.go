@@ -1812,15 +1812,14 @@ func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidat
 // search after an upload at seconds, not minutes.
 const (
 	syncEmbedLimit = 256
-	syncEmbedSlice = 64
 	syncEmbedTTL   = 20 * time.Second
 )
 
 // embedCandidatesNow embeds candidates that have no vector yet so the first
 // search after an upload (or a model switch) already gets the semantic path
 // instead of a degraded lexical-only answer. The strongest lexical/structural
-// candidates go first and work proceeds in slices, so a deadline mid-way
-// still leaves the head embedded. Chunk texts come from the candidates
+// candidates are embedded, all batches in parallel, and a deadline mid-way
+// keeps the batches that made it. Chunk texts come from the candidates
 // themselves (no store round trips), PutEmbeddings upserts, and the async
 // blob-level backfill is queued regardless, so racing the background worker
 // is harmless and the tail still fills in later.
@@ -1852,35 +1851,27 @@ func (s *Service) embedCandidatesNow(ctx context.Context, cfg EmbeddingConfig, c
 	}
 	// The inline backfill spends only what the search budget can spare after
 	// holding room for a rerank round; a non-positive allowance yields an
-	// already-expired context, the loop no-ops, and everything stays with the
+	// already-expired context, nothing is sent, and everything stays with the
 	// async worker below. First-search-after-upload coverage bows to the
 	// latency target, not the other way around.
 	ectx, cancel := context.WithTimeout(ctx, min(syncEmbedTTL, time.Until(deadline)-rerankRoom-finishReserve))
 	defer cancel()
-	puts := make([]domain.ChunkEmbedding, 0, len(inline))
-	for start := 0; start < len(inline); start += syncEmbedSlice {
-		if ectx.Err() != nil {
-			break
-		}
-		end := min(start+syncEmbedSlice, len(inline))
-		texts := make([]string, 0, end-start)
-		for _, c := range inline[start:end] {
-			// Inline embeds cannot wait for the summarizer, but the free
-			// path+symbol enrichment (plus any summary already persisted)
-			// keeps them in the same document shape as background vectors.
-			texts = append(texts, embedDocText(c.path, c.chunk, c.content))
-		}
-		embedded, err := embedTexts(ectx, cfg, texts)
-		if err != nil {
-			break
-		}
-		for i, c := range inline[start:end] {
-			vectors[c.chunk.ID] = embedded[i]
-			puts = append(puts, domain.ChunkEmbedding{ChunkID: c.chunk.ID, ContentHash: c.chunk.ContentHash, ModelID: cfg.Model, Dims: len(embedded[i]), Vector: embedded[i]})
-		}
+	texts := make([]string, len(inline))
+	for i, c := range inline {
+		// Inline embeds cannot wait for the summarizer, but the free
+		// path+symbol enrichment (plus any summary already persisted)
+		// keeps them in the same document shape as background vectors.
+		texts[i] = embedDocText(c.path, c.chunk, c.content)
 	}
-	if len(puts) > 0 {
-		_ = s.store.PutEmbeddings(ctx, puts)
+	cfg.search = true
+	embedded, _, _ := embedInputs(ectx, cfg, texts, "document", false)
+	puts := make([]domain.ChunkEmbedding, 0, len(inline))
+	for i, c := range inline {
+		if len(embedded[i]) == 0 {
+			continue // failed or out of time; the async worker retries it
+		}
+		vectors[c.chunk.ID] = embedded[i]
+		puts = append(puts, domain.ChunkEmbedding{ChunkID: c.chunk.ID, ContentHash: c.chunk.ContentHash, ModelID: cfg.Model, Dims: len(embedded[i]), Vector: embedded[i]})
 	}
 	// Everything not embedded inline (overflow, deadline, or failure) still
 	// backfills asynchronously together with the rest of each touched blob
@@ -1889,7 +1880,18 @@ func (s *Service) embedCandidatesNow(ctx context.Context, cfg EmbeddingConfig, c
 	for name := range pendingBlobs {
 		blobs = append(blobs, name)
 	}
-	s.EnsureEmbeddingsAsync(blobs)
+	// The answer needs the vectors, not the rows: storing them must not eat
+	// into the rerank budget. The backfill starts after, so it skips them.
+	go func() {
+		if len(puts) > 0 {
+			s.embedWrites <- struct{}{}
+			pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			_ = s.store.PutEmbeddings(pctx, puts)
+			cancel()
+			<-s.embedWrites
+		}
+		s.EnsureEmbeddingsAsync(blobs)
+	}()
 	return vectors
 }
 
