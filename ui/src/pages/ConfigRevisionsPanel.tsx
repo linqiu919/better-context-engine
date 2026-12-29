@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
+import { Clock } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { ConfigRevision, ConfigRevisions, RetrievalSettings } from '../types'
 import { useI18n } from '../i18n'
@@ -15,8 +16,9 @@ type Decision={kind:'approve'|'reject'|'restore';revision:ConfigRevision}
 // ConfigRevisionsPanel lists the retrieval configuration's history and lets an
 // administrator confirm or reject what agents proposed, restore an earlier
 // configuration and mark the one a full reset returns to. `version` changes
-// whenever the form above saves, which reloads the list.
-export function ConfigRevisionsPanel({version,onApplied}:{version:string;onApplied:(settings:RetrievalSettings)=>void}){
+// whenever the form saves, which reloads the list; onPending reports the
+// proposals still waiting.
+export function ConfigRevisionsPanel({version,onApplied,onPending}:{version:string;onApplied:(settings:RetrievalSettings)=>void;onPending:(pending:ConfigRevision[])=>void}){
   const {t,language}=useI18n()
   const loaded=useResource(()=>api<ConfigRevisions>(`${BASE}/revisions`),[version])
   const [decision,setDecision]=useState<Decision|null>(null)
@@ -24,6 +26,7 @@ export function ConfigRevisionsPanel({version,onApplied}:{version:string;onAppli
   const [marking,setMarking]=useState(false)
   const [error,setError]=useState('')
   const data=loaded.data
+  useEffect(()=>onPending(data?.pending||[]),[data,onPending])
   const markStable=async()=>{
     setMarking(true);setError('')
     try{await api(`${BASE}/stable`,{method:'POST',...jsonBody({})});loaded.reload()}
@@ -34,11 +37,10 @@ export function ConfigRevisionsPanel({version,onApplied}:{version:string;onAppli
   // The stable configuration is in effect when its row has nothing to restore.
   const stableNow=!!data?.stable&&data.history.some(r=>r.id===data.stable&&!r.restorable)
   const rows=data?(showAll?data.history:data.history.slice(0,PAGE)):[]
-  return <Panel title={t('Configuration history')} actions={<Button auto scale={.6} loading={marking} disabled={!data||stableNow} onClick={()=>void markStable()}>{t(stableNow?'Current configuration is stable':'Mark current as stable')}</Button>}>
-    <p className="settings-intro">{t('Every change to the retrieval configuration, by administrators or by agents. A full reset by an agent returns to the configuration you mark as stable.')}</p>
-    {error&&<p className="form-error">{error}</p>}
-    {loaded.error&&<LoadError error={loaded.error} onRetry={loaded.reload}/>}
-    {!data?!loaded.error&&<Loading/>:<>
+  return <Panel title={t('Configuration history')} icon={Clock} sub={t('Records every change to the retrieval configuration. A full reset by an agent returns to the stable version.')} flush actions={<Button auto scale={.7} loading={marking} disabled={!data||stableNow} onClick={()=>void markStable()}>{t(stableNow?'Current configuration is stable':'Mark current as stable')}</Button>}>
+    {error&&<p className="form-error panel-note">{error}</p>}
+    {loaded.error&&<div className="panel-note"><LoadError error={loaded.error} onRetry={loaded.reload}/></div>}
+    {!data?!loaded.error&&<div className="panel-note"><Loading/></div>:<>
       {data.pending.map(r=><div key={r.id} className="config-pending">
         <div className="config-pending-head">
           <span className="status-pill warn"><i className="status-dot warn"/><em>{t('Waiting for confirmation')}</em></span>
@@ -51,7 +53,7 @@ export function ConfigRevisionsPanel({version,onApplied}:{version:string;onAppli
           <Button auto scale={.62} type="secondary" onClick={()=>setDecision({kind:'approve',revision:r})}>{t('Review and confirm')}</Button>
         </div>
       </div>)}
-      {!data.history.length?<p className="settings-intro">{t('No changes recorded yet.')}</p>
+      {!data.history.length?<p className="panel-note">{t('No changes recorded yet.')}</p>
       :<div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Configuration history')}>
         <table className="data-table config-table">
           <thead><tr><th>{t('Time')}</th><th>{t('Changed by')}</th><th>{t('Changes')}</th><th/></tr></thead>
@@ -68,7 +70,7 @@ export function ConfigRevisionsPanel({version,onApplied}:{version:string;onAppli
           </tr>)}</tbody>
         </table>
       </div>}
-      {!showAll&&data.history.length>PAGE&&<div className="settings-actions"><Button auto scale={.7} onClick={()=>setShowAll(true)}>{t('Show all')}</Button></div>}
+      {!showAll&&data.history.length>PAGE&&<div className="panel-foot"><Button auto scale={.7} onClick={()=>setShowAll(true)}>{t('Show all')}</Button></div>}
     </>}
     {decision&&<DecisionModal decision={decision} onClose={()=>setDecision(null)} onDone={settings=>{
       setDecision(null)

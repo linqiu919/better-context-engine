@@ -1,4 +1,4 @@
-import type { BceProject } from '../types'
+import type { BceProject, ProjectRow } from '../types'
 
 // IndexState is the one reading of a BCE project's index lifecycle, derived
 // from its counts (the API has no status column): uploading (placeholder row,
@@ -12,4 +12,20 @@ export function indexState(p:BceProject&{kind?:'managed'}):IndexState{
   if(!p.chunk_count)return {kind:'empty'}
   if(p.embedded_count>=p.chunk_count)return {kind:'ready'}
   return {kind:'indexing',pct:Math.min(99,Math.floor(p.embedded_count/p.chunk_count*100))}
+}
+
+// projectStatus is what a project row says about itself: its Git sync first,
+// then its index. Empty projects have nothing to report.
+export type ProjectStatus={tone:'ok'|'warn'|'bad';label:string;pct?:number}
+export function projectStatus(p:ProjectRow):ProjectStatus|null{
+  if(p.git?.status==='syncing'||p.git?.status==='queued')return {tone:'warn',label:'Syncing'}
+  if(p.git?.status==='error')return {tone:'bad',label:'Sync failed'}
+  const s=indexState(p)
+  switch(s.kind){
+    case'uploading':return {tone:'warn',label:'Uploading'}
+    case'unpublished':return {tone:'warn',label:'Unpublished'}
+    case'indexing':return {tone:'warn',label:'Indexing',pct:s.pct}
+    case'ready':return {tone:'ok',label:'Ready'}
+    case'empty':return null
+  }
 }

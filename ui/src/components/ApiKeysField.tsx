@@ -1,6 +1,7 @@
 import { Trash2 } from '@geist-ui/icons'
 import type { MaskedApiKey } from '../types'
 import { useI18n } from '../i18n'
+import { SettingRow } from './SettingRow'
 
 export type ApiKeyName='embedding_api_key'|'reranker_api_key'|'enhancer_api_key'
 // draft is text still in the add input; saving or testing counts it as added.
@@ -33,7 +34,7 @@ export function sameOrigin(a:string,b:string){
 // never returns a stored key. Adding and removing take effect when the
 // configuration is saved. moved means the service address now points to
 // another origin, where the stored keys are dropped.
-export function ApiKeysField({stored=[],edit=NO_EDIT,moved,onChange}:{stored?:MaskedApiKey[];edit?:KeyEdit;moved:boolean;onChange:(edit:KeyEdit)=>void}){
+export function ApiKeysField({stored=[],edit=NO_EDIT,moved,changed,note,onChange}:{stored?:MaskedApiKey[];edit?:KeyEdit;moved:boolean;changed:boolean;note?:string;onChange:(edit:KeyEdit)=>void}){
   const {t}=useI18n()
   const commit=(raw:string)=>onChange({...edit,add:merge(edit.add,raw),draft:''})
   const rows=stored.length+edit.add.length
@@ -42,8 +43,7 @@ export function ApiKeysField({stored=[],edit=NO_EDIT,moved,onChange}:{stored?:Ma
   const hint=moved&&stored.length>0&&added===0?'The service address changed. Enter its API key again; stored keys are never sent to the new address. For a service without keys, enter any text.'
     :stored.length>0&&total===0?'After saving, this service has no key of its own.'
     :total>1?'Several keys take turns, one per request, to share the rate limits.':''
-  return <div className="setting-field">
-    <span>{t('API keys')}{total>1&&` · ${total}`}</span>
+  return <SettingRow label={<>{t('API keys')}{total>1&&` · ${total}`}</>} hint={note} changed={changed}>
     <div className="key-list">
       {stored.map((row,i)=>{
         const removed=moved||edit.remove.includes(row.id)
@@ -71,7 +71,7 @@ export function ApiKeysField({stored=[],edit=NO_EDIT,moved,onChange}:{stored?:Ma
       </div>
     </div>
     {(hint||rows>0)&&<small className="setting-hint">{hint&&t(hint)} {t('Stored keys cannot be viewed again.')}</small>}
-  </div>
+  </SettingRow>
 }
 
 function RemoveButton({onClick}:{onClick:()=>void}){

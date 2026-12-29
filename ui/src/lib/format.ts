@@ -9,6 +9,14 @@ export const short=(v:string)=>v?v.length>10?`${v.slice(0,8)}…`:v:'—'
 // times 8 hours early.
 export const SITE_TZ='Asia/Shanghai'
 export const formatDate=(v:string,language:Language)=>{if(!v)return'—';const d=new Date(v);if(Number.isNaN(d.getTime()))return'—';return new Intl.DateTimeFormat(language==='zh'?'zh-CN':'en',{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:SITE_TZ}).format(d)}
+// formatRecent names today and yesterday instead of dating them.
+export const formatRecent=(v:string,language:Language)=>{
+  const at=Date.parse(v);if(Number.isNaN(at))return'—'
+  const day=(ms:number)=>Math.floor((ms+8*3600000)/86400000),ago=day(at)-day(Date.now())
+  if(ago!==0&&ago!==-1)return formatDate(v,language)
+  const name=new Intl.RelativeTimeFormat(language==='zh'?'zh-CN':'en',{numeric:'auto'}).format(ago,'day')
+  return `${language==='zh'?name:name[0].toUpperCase()+name.slice(1)} ${clock(at,language)}`
+}
 // formatDay formats a server Beijing calendar day ("YYYY-MM-DD") without a
 // clock suffix so UTC-midnight parsing never renders a bogus "08:00".
 export const formatDay=(v:string,language:Language)=>{if(!v)return'—';const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(v);if(!m)return'—';const epoch=Date.UTC(Number(m[1]),Number(m[2])-1,Number(m[3]));if(Number.isNaN(epoch))return'—';return new Intl.DateTimeFormat(language==='zh'?'zh-CN':'en',{year:'numeric',month:'short',day:'2-digit',timeZone:'UTC'}).format(epoch)}
