@@ -974,7 +974,7 @@ code::after {
 .users-table th:nth-child(5) { width: 146px; }
 .users-table th:nth-child(6) { width: 222px; }
 .users-table th:nth-child(7) { width: 122px; }
-.users-table th:nth-child(8) { width: 140px; }
+.users-table th:nth-child(8) { width: 216px; }
 .user-cell > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .users-table .user-cell > div { min-width: 0; }
 .users-table .user-cell small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
@@ -2037,6 +2037,9 @@ code::after {
 .account-card h2 { font-size: 18px; margin: 0; word-break: break-word; }
 .account-card p { font-size: 12px; }
 .account-card small { color: var(--muted); }
+.account-facts { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+.account-facts > i { color: var(--faint); font-style: normal; }
+.account-facts > span { min-width: 0; overflow-wrap: anywhere; }
 
 /* Login — centered single column, same paper as the landing page. */
 .login-page {
@@ -4417,4 +4420,10 @@ textarea.setting-input { height: auto; min-height: 56px; padding: 9px 10px; line
   .config-table tr:last-child { border-bottom: 0; }
   .config-table td { height: auto; padding: 0; border: 0; color: var(--muted); }
   .config-table td:nth-child(4) { grid-area: 1 / 1 / 2 / -1; }
+}
+@media (max-width: 560px) {
+  /* Four actions leave no room for the usage beside them on a phone. */
+  .users-table tr { height: 122px; }
+  .users-table .c-meta { grid-area: 2 / 1 / 3 / 3; }
+  .users-table .c-act { grid-area: 3 / 1 / 4 / 3; }
 }

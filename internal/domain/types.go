@@ -21,8 +21,8 @@ type User struct {
 	// re-display it; the postgres store encrypts it at rest.
 	BCEToken     string `json:"-"`
 	PasswordHash string `json:"-"`
-	// Email is set by self-registration (verified via emailed code); empty for
-	// bootstrap and OAuth-created accounts until they bind one.
+	// Email is set at sign-up (verified via emailed code) and can be changed by
+	// its owner or an administrator without that check; it may be empty.
 	Email     string `json:"email,omitempty"`
 	AvatarURL string `json:"avatar_url,omitempty"`
 	// LinuxDoID is the immutable forum user id from LinuxDo Connect; non-zero

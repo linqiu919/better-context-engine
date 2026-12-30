@@ -1,28 +1,20 @@
 import { useEffect, useState } from 'react'
-import { Button, Input, Select } from '@geist-ui/core'
+import { Button, Input } from '@geist-ui/core'
 import { api, jsonBody } from '../api'
 import type { AuthConfig } from '../types'
 import { useI18n } from '../i18n'
 import type { AuthState } from '../nav'
+import { EmailField } from '../components/EmailField'
 import { LoginShell } from './LoginShell'
 import { Turnstile } from './Turnstile'
 
 export function Register({onLogin,onBack,cfg,dark,toggleTheme}:{onLogin:(a:AuthState)=>void;onBack:()=>void;cfg:AuthConfig|null;dark:boolean;toggleTheme:()=>void}){
   const {t}=useI18n()
-  // 邮箱域名白名单由后端 authConfig 下发；输入拆成「前缀 + 域名下拉」，
-  // 粘贴完整邮箱时自动按 @ 拆分（域名在白名单内则同步选中）。
-  const domains=cfg?.email_domains||[]
-  const [emailLocal,setEmailLocal]=useState(''),[emailDomain,setEmailDomain]=useState(domains[0]||'')
-  const email=emailLocal.trim()&&emailDomain?`${emailLocal.trim()}@${emailDomain}`:''
-  const onEmailLocal=(v:string)=>{const i=v.indexOf('@');if(i<0){setEmailLocal(v);return}const dom=v.slice(i+1);setEmailLocal(v.slice(0,i));if(domains.includes(dom))setEmailDomain(dom)}
-  const [username,setUsername]=useState(''),[code,setCode]=useState('')
+  const [username,setUsername]=useState(''),[email,setEmail]=useState(''),[code,setCode]=useState('')
   const [password,setPassword]=useState(''),[confirm,setConfirm]=useState('')
   const [error,setError]=useState(''),[notice,setNotice]=useState(''),[busy,setBusy]=useState(false)
   const [sending,setSending]=useState(false),[countdown,setCountdown]=useState(0)
   const [tsToken,setTsToken]=useState(''),[tsReset,setTsReset]=useState(0)
-  // The whitelist may arrive after mount: re-pick when the chosen domain is
-  // not one of the offered options.
-  useEffect(()=>{if(!domains.includes(emailDomain))setEmailDomain(domains[0]||'')},[domains.join(','),emailDomain])
   // The send cooldown and "code sent" note belong to one address; editing
   // the email starts over.
   useEffect(()=>{setCountdown(0);setNotice('')},[email])
@@ -50,13 +42,7 @@ export function Register({onLogin,onBack,cfg,dark,toggleTheme}:{onLogin:(a:AuthS
     <span className="login-fields-title">{t('Create account')}</span>
     <p className="login-hint">{t('Create your BCE account with a verified email.')}</p>
     <Input crossOrigin="" width="100%" autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)}>{t('Username')}</Input>
-    <div className="email-row">
-      <Input crossOrigin="" width="100%" autoComplete="off" value={emailLocal} onChange={e=>onEmailLocal(e.target.value)}>{t('Email')}</Input>
-      <span className="email-at" aria-hidden="true">@</span>
-      <Select className="email-domain" value={emailDomain} onChange={v=>setEmailDomain(v as string)} aria-label={t('Email provider')}>
-        {domains.map(d=><Select.Option key={d} value={d}>{d}</Select.Option>)}
-      </Select>
-    </div>
+    <EmailField domains={cfg?.email_domains||[]} label={t('Email')} onChange={setEmail}/>
     <div className="code-row">
       <Input crossOrigin="" width="100%" autoComplete="one-time-code" value={code} onChange={e=>setCode(e.target.value)}>{t('Verification code')}</Input>
       <Button auto className="code-btn" onClick={sendCode} disabled={sending||busy||countdown>0||!email||(!!cfg?.turnstile_site_key&&!tsToken)} loading={sending}>{countdown>0?`${countdown}s`:t('Send code')}</Button>

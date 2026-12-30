@@ -160,6 +160,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/v1/me", s.me)
 	api.HandleFunc("PATCH /api/v1/me/settings", s.updateMySettings)
+	api.HandleFunc("PUT /api/v1/me/email", s.changeMyEmail)
 	api.HandleFunc("POST /api/v1/me/ace-token", s.generateBCEToken)
 	api.HandleFunc("GET /api/v1/me/ace-token", s.currentBCEToken)
 	api.HandleFunc("GET /api/v1/me/ace-projects", s.myBCEProjects)
@@ -413,8 +414,11 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+// me describes the signed-in account; email_domains lists the providers it may
+// change its email to.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"user": currentUser(r), "csrf_token": currentSession(r).CSRFToken})
+	user := currentUser(r)
+	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf_token": currentSession(r).CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(r.Context())})
 }
 
 // updateMySettings lets a user edit their own preferences: the per-retrieval

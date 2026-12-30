@@ -260,6 +260,12 @@ func TestUsersAndSessions(t *testing.T) {
 		if !got.Disabled || got.BCEToken != "bce_other" || got.Email != "" {
 			t.Fatalf("update lost fields: %+v", got)
 		}
+		must(t, s.UpdateUser(ctx, domain.User{ID: "u2", Username: "u2", Role: domain.RoleUser, Email: "b@example.com", CreatedAt: now(), LastActiveAt: now()}))
+		taken := u
+		taken.Email = "b@example.com"
+		if err := s.UpdateUser(ctx, taken); err == nil {
+			t.Fatal("update to another account's email accepted")
+		}
 		wantErr(t, "update unknown user", s.UpdateUser(ctx, domain.User{ID: "nope", Username: "nope"}), ErrNotFound)
 		equal(t, "user count", len(val(s.ListUsers(ctx))(t)), 3)
 

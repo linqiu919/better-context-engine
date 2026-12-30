@@ -11,9 +11,16 @@ import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 import { bytes, formatDate, projectLabel } from '../lib/format'
 import { AccessTokensPanel } from './AccessTokensPanel'
+import { ChangeEmailModal } from './ChangeEmailModal'
+
+type AccountView={user:User;has_password:boolean;email_domains:string[]}
 
 export function AccountPage({user}:{user:User}){
   const {t,language}=useI18n()
+  // The user prop dates from sign-in, so the email comes from the server.
+  const account=useResource(()=>api<AccountView>('/api/v1/me'),[])
+  const email=account.data?.user.email
+  const [changingEmail,setChangingEmail]=useState(false)
   return <>
     <PageHeader title={t('Account settings')} description={t('Local identity and session details.')}/>
     <Panel title={t('Profile')}>
@@ -21,7 +28,11 @@ export function AccountPage({user}:{user:User}){
         <span className="avatar large">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
         <div>
           <h2>{user.linuxdo_username||user.username}{user.linuxdo_id!=null&&user.trust_level!=null&&<span className="trust-badge">Lv{user.trust_level}</span>}</h2>
-          <p>{t('Role')}: <code className="inline-code">{t(user.role)}</code></p>
+          <p className="account-facts" aria-busy={!account.data}>{t('Role')}: <code className="inline-code">{t(user.role)}</code>
+            <i aria-hidden="true">·</i>{t('Email')}: <span>{account.data?email||t('Not set'):'—'}</span>
+            {account.data?.has_password?<button type="button" className="text-link strong" onClick={()=>setChangingEmail(true)}>{t(email?'Change':'Add')}</button>
+            :account.data&&<small>{t('To change it, contact the administrator.')}</small>}
+          </p>
           <small>{t('Created')} {formatDate(user.created_at,language)} · {t('Last active prefix')} {formatDate(user.last_active_at,language)}</small>
         </div>
       </div>
@@ -34,6 +45,8 @@ export function AccountPage({user}:{user:User}){
       </Panel>
     </div>
     <AccessTokensPanel admin={user.role==='admin'}/>
+    {changingEmail&&account.data&&<ChangeEmailModal current={email} domains={account.data.email_domains} onClose={()=>setChangingEmail(false)}
+      onChanged={changed=>{setChangingEmail(false);account.setData(v=>v&&{...v,user:changed})}}/>}
   </>
 }
 
