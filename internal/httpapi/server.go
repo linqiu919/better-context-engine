@@ -63,6 +63,12 @@ type Server struct {
 	analyticsAt    time.Time
 	analyticsCache *analyticsResponse
 
+	// Site-wide latency profile of the overview page (siteLatency).
+	siteLatencyMu    sync.Mutex
+	siteLatencyAt    time.Time
+	siteLatencyCache domain.LatencyProfile
+	siteLatencyGroup singleflight.Group
+
 	// searchGroup collapses concurrent identical searches (same cache key:
 	// checkpoint + query + output cap + model fingerprint) into one pipeline
 	// run whose result all callers share.
