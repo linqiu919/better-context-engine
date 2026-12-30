@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,4 +142,71 @@ func TestRRFWeightsPatch(t *testing.T) {
 	if s.indexer.RetrievalConfigFingerprint(ctx) != before {
 		t.Fatalf("reset fingerprint = %q, want %q", s.indexer.RetrievalConfigFingerprint(ctx), before)
 	}
+}
+
+// A cached answer must look and count like a fresh one.
+func TestEnhanceCacheHitAccounting(t *testing.T) {
+	ctx := t.Context()
+	var calls, fail atomic.Int32
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		if fail.Load() == 1 {
+			http.Error(w, "busy", 503)
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"Fix the login handler"},"finish_reason":"stop"}]}`))
+	}))
+	defer model.Close()
+	st := store.NewMemory()
+	if err := st.CreateUser(ctx, domain.User{ID: "u", Username: "u", Role: "user", BCETokenHash: hashToken("ace-token"), CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	broker := events.New()
+	idx := indexer.New(st, broker, indexer.ModelDefaults{EnhancerURL: model.URL, EnhancerModel: "chat"})
+	defer idx.Close(context.Background())
+	handler := New(config.Config{SessionTTL: time.Hour}, st, auth.New(st, time.Hour), idx, broker, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	enhance := func(prompt string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"nodes": []any{map[string]any{"text_node": map[string]string{"content": prompt}}}})
+		req := httptest.NewRequest(http.MethodPost, "/prompt-enhancer", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer ace-token")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	counted := func(want int64) {
+		t.Helper()
+		quota, err := st.QuotaUsageToday(ctx, "u")
+		if err != nil || quota["enhance"] != want {
+			t.Fatalf("quota = %v, %v, want %d", quota, err, want)
+		}
+		usage, err := st.ListBCEUsage(ctx, 1)
+		units := want * int64(len("Fix the login handler")/4)
+		if err != nil || len(usage) != 1 || usage[0].Endpoint != "enhance" || usage[0].Calls != want || usage[0].Units != units {
+			t.Fatalf("usage = %+v, %v, want %d calls and %d units", usage, err, want, units)
+		}
+	}
+	fresh := enhance("fix login")
+	if fresh.Code != 200 {
+		t.Fatalf("enhance: %d %s", fresh.Code, fresh.Body)
+	}
+	counted(1)
+	cached := enhance("fix login")
+	if calls.Load() != 1 {
+		t.Fatalf("got %d model calls, want 1", calls.Load())
+	}
+	if cached.Code != 200 || cached.Body.String() != fresh.Body.String() {
+		t.Fatalf("cached: %d %s, fresh: %s", cached.Code, cached.Body, fresh.Body)
+	}
+	counted(2)
+	// A failure is refunded and not remembered.
+	fail.Store(1)
+	if rec := enhance("fix logout"); rec.Code != 502 {
+		t.Fatalf("failing model: %d %s", rec.Code, rec.Body)
+	}
+	counted(2)
+	fail.Store(0)
+	if rec := enhance("fix logout"); rec.Code != 200 {
+		t.Fatalf("after failure: %d %s", rec.Code, rec.Body)
+	}
+	counted(3)
 }
