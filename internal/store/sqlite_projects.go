@@ -60,14 +60,21 @@ func (s *SQLite) EnsureBCEProject(ctx context.Context, userID string, ref domain
 	return n > 0, err
 }
 func (s *SQLite) BCEProjectRefs(ctx context.Context, userID string) ([]domain.BCEProjectRef, error) {
-	return sqliteList(ctx, s.r, `SELECT project_name, branch, worktree, snapshot_id FROM user_ace_projects WHERE user_id=?1 ORDER BY project_name, branch`, []any{userID}, func(row scanner) (domain.BCEProjectRef, error) {
+	return sqliteList(ctx, s.r, `SELECT project_name, branch, worktree, protected, snapshot_id FROM user_ace_projects WHERE user_id=?1 ORDER BY project_name, branch`, []any{userID}, func(row scanner) (domain.BCEProjectRef, error) {
 		var ref domain.BCEProjectRef
-		err := row.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.SnapshotID)
+		err := row.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.Protected, &ref.SnapshotID)
 		return ref, err
 	})
 }
 func (s *SQLite) DeleteBCEProject(ctx context.Context, userID, name, branch string) error {
 	_, err := sqliteExec(ctx, s.w, `DELETE FROM user_ace_projects WHERE user_id=?1 AND project_name=?2 AND branch=?3`, userID, name, branch)
+	return err
+}
+func (s *SQLite) SetBCEProjectProtected(ctx context.Context, userID, name, branch string, protected bool) error {
+	n, err := sqliteExec(ctx, s.w, `UPDATE user_ace_projects SET protected=?4 WHERE user_id=?1 AND project_name=?2 AND branch=?3`, userID, name, branch, protected)
+	if err == nil && n == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 func (s *SQLite) RenameBCEJobs(ctx context.Context, userID, from, to string) error {
@@ -125,10 +132,10 @@ func (s *SQLite) ListAllBCEProjects(ctx context.Context, modelID string) ([]doma
 	return s.listBCEProjects(ctx, ``, nil, modelID)
 }
 func (s *SQLite) listBCEProjects(ctx context.Context, filter string, args []any, modelID string) ([]domain.BCEProject, error) {
-	out, err := sqliteList(ctx, s.r, `SELECT p.user_id, u.username, p.project_name, p.branch, p.worktree, p.snapshot_id, p.updated_at
+	out, err := sqliteList(ctx, s.r, `SELECT p.user_id, u.username, p.project_name, p.branch, p.worktree, p.protected, p.snapshot_id, p.updated_at
 		FROM user_ace_projects p JOIN users u ON u.id=p.user_id `+filter+` ORDER BY p.updated_at DESC`, args, func(row scanner) (domain.BCEProject, error) {
 		var pr domain.BCEProject
-		err := row.Scan(&pr.OwnerID, &pr.OwnerUsername, &pr.Name, &pr.Branch, &pr.Worktree, &pr.SnapshotID, &pr.UpdatedAt)
+		err := row.Scan(&pr.OwnerID, &pr.OwnerUsername, &pr.Name, &pr.Branch, &pr.Worktree, &pr.Protected, &pr.SnapshotID, &pr.UpdatedAt)
 		return pr, err
 	})
 	if err != nil {

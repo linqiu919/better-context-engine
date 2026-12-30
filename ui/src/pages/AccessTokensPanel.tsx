@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Button, Input, Select } from '@geist-ui/core'
-import { Check, Copy, Plus } from '@geist-ui/icons'
+import { Check, Copy, Eye, Plus, RefreshCw, Slash } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { ApiScope, ApiToken, ManagedProject } from '../types'
 import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'
+import { RowActions } from '../components/RowMenu'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { DetailModal } from '../components/DetailModal'
 import { LoadError } from '../components/LoadError'
@@ -62,10 +63,10 @@ export function AccessTokensPanel({admin,personal,tokens,projects}:{admin:boolea
           <td className="wide-only">{tok.project_ids.length?<div className="cell-line"><span title={projectName(tok.project_ids[0])}>{projectName(tok.project_ids[0])}</span>{tok.project_ids.length>1&&<small>{t('{n} in total',{n:tok.project_ids.length})}</small>}</div>:t('All cloud projects')}</td>
           <td className="c-side">{!tok.expires_at?t('Never'):expired(tok)?<span className="status-pill warn"><i className="status-dot warn"/><em>{t('Expired')}</em></span>:formatDate(tok.expires_at,language)}</td>
           <td className="wide-only">{tok.last_used_at?formatDate(tok.last_used_at,language):'—'}</td>
-          <td className="c-act"><div className="text-actions">
-            <button type="button" className="text-link" onClick={()=>setViewing(tok)}>{t('View')}</button>
-            <button type="button" className="text-link danger" onClick={()=>{setError('');setPendingRevoke(tok)}}>{t('Revoke')}</button>
-          </div></td>
+          <td className="c-act"><RowActions items={[
+            {label:t('View'),icon:<Eye/>,onAction:()=>setViewing(tok)},
+            {label:t('Revoke'),icon:<Slash/>,danger:true,onAction:()=>{setError('');setPendingRevoke(tok)}},
+          ]}/></td>
         </tr>)}</tbody>
       </table>
     </div>
@@ -129,7 +130,7 @@ function PersonalTokenRow({token}:{token:Resource<string>}){
     <td className="c-side">{t('Never')}</td>
     <td className="wide-only">—</td>
     <td className="c-act">
-      {token.data!==null&&<button type="button" className="text-link" disabled={busy} onClick={()=>plain?setConfirming(true):void generate()}>{t(plain?'Regenerate':'Generate')}</button>}
+      {token.data!==null&&<RowActions items={[{label:t(plain?'Regenerate':'Generate'),icon:<RefreshCw/>,loading:busy&&!confirming,disabled:busy,onAction:()=>plain?setConfirming(true):void generate()}]}/>}
       {confirming&&<ConfirmModal
         title={t('Regenerate personal token')}
         text={t('The current token stops working immediately; every MCP / BCE client using it must be updated with the new one.')}
@@ -175,6 +176,7 @@ function CreateTokenModal({admin,projects,projectsError,onRetryProjects,onClose,
   }
   return <div className="modal-backdrop" onClick={cancel}><form className="modal-card" role="dialog" aria-modal="true" aria-label={t('New access token')} onClick={e=>e.stopPropagation()} onSubmit={submit}>
     <h3>{t('New access token')}</h3>
+    <p className="modal-text">{t('This creates a restricted token. Each account has one personal token, for MCP clients: copy or regenerate it in the first row of the list.')}</p>
     <div className="modal-form">
       <div className="modal-field">
         <span>{t('Purpose')}</span>

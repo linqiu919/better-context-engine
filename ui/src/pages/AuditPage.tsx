@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react'
 import { Loading } from '@geist-ui/core'
+import { Eye } from '@geist-ui/icons'
 import { api } from '../api'
 import type { AuditEvent } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
+import { RowActions } from '../components/RowMenu'
 import { Status } from '../components/Status'
 import { Empty } from '../components/Empty'
 import { Pagination } from '../components/Pagination'
@@ -56,7 +58,7 @@ export function AuditPage(){
           <td className="c-main"><code className="inline-code" title={event.action}>{event.action}</code></td>
           <td title={target(event)}>{target(event)}</td>
           <td className="c-side"><Status value={event.result}/></td>
-          <td className="c-act"><button type="button" className="text-link" onClick={()=>setViewing(event)}>{t('View')}</button></td>
+          <td className="c-act"><RowActions items={[{label:t('View'),icon:<Eye/>,onAction:()=>setViewing(event)}]}/></td>
         </tr>)}</tbody>
       </table>
       {events.length===0&&<Empty title={t('No audit events')} text={t('Privileged actions will be recorded here.')}/>}

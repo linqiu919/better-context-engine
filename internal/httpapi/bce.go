@@ -59,6 +59,9 @@ func (s *Server) myBCEProjects(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
+	for i := range projects {
+		projects[i].BranchProtected = protectedBranch(projects[i].Branch)
+	}
 	writeJSON(w, 200, map[string]any{"projects": projects})
 }
 
@@ -107,34 +110,58 @@ func (s *Server) serveSnapshotFiles(w http.ResponseWriter, r *http.Request, snap
 }
 
 // deleteMyBCEProject purges one project row; ?branch= selects the row of a
-// git-aware client (empty for rows archived without branch tracking). Only
-// the row removal runs in the request; the snapshot/blob cascade, which
-// takes seconds on large workspaces, finishes in the background.
+// git-aware client (empty for rows archived without branch tracking).
 func (s *Server) deleteMyBCEProject(w http.ResponseWriter, r *http.Request) {
-	user := currentUser(r)
-	name, branch := r.PathValue("name"), r.URL.Query().Get("branch")
-	// Serialize detach + storage delta measurement so two concurrent deletes
-	// cannot both observe the same pre-delete total and double-refund bytes.
-	s.deleteMu.Lock()
-	before, beforeErr := s.store.UserStorageBytes(r.Context(), user.ID)
-	snapID, err := s.indexer.DetachBCEProject(r.Context(), user.ID, name, branch)
+	err := s.removeBCEProject(r.Context(), currentUser(r), r.PathValue("name"), r.URL.Query().Get("branch"), nil, nil)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, 404, "project not found")
+		return
+	}
 	if err != nil {
-		s.deleteMu.Unlock()
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, 404, "project not found")
-			return
-		}
 		writeError(w, 500, err.Error())
 		return
 	}
-	s.dropStorageCache(r.Context(), user.ID)
-	s.clearQuotaBlock(r.Context(), user.ID)
-	if after, err := s.store.UserStorageBytes(r.Context(), user.ID); beforeErr == nil && err == nil && before > after {
-		_ = s.store.AddQuotaUsage(r.Context(), user.ID, "upload_bytes", after-before)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// setBCEProjectProtection switches a project row's protection against deletion
+// by agents; ?branch= selects the row as in deleteMyBCEProject.
+func (s *Server) setBCEProjectProtection(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Protected bool `json:"protected"`
 	}
+	if !decode(w, r, &req) {
+		return
+	}
+	user, name, branch := currentUser(r), r.PathValue("name"), r.URL.Query().Get("branch")
+	// The lock keeps the switch out of a deletion that already checked it.
+	s.deleteMu.Lock()
+	err := s.store.SetBCEProjectProtected(r.Context(), user.ID, name, branch, req.Protected)
 	s.deleteMu.Unlock()
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, 404, "project not found")
+		return
+	}
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	s.audit(r.Context(), user, "ace_project.protection", "ace_project", domain.BCEProjectLabel(name, branch), "success", map[string]any{"protected": req.Protected})
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+// removeBCEProject deletes one of the user's project rows and refunds its
+// share of today's upload volume. Only the row removal happens before it
+// returns; the snapshot/blob cascade, which takes seconds on large workspaces,
+// finishes in the background. allow, when given, may refuse the deletion; it
+// runs under the lock, so what it checked still holds when the row goes.
+func (s *Server) removeBCEProject(ctx context.Context, user domain.User, name, branch string, allow func() error, meta map[string]any) error {
+	snapID, err := s.detachBCEProject(ctx, user.ID, name, branch, allow)
+	if err != nil {
+		return err
+	}
 	label := domain.BCEProjectLabel(name, branch)
-	s.audit(r.Context(), user, "ace_project.delete", "ace_project", label, "success", nil)
+	s.audit(ctx, user, "ace_project.delete", "ace_project", label, "success", meta)
 	if s.stopCtx.Err() == nil {
 		s.bgWG.Add(1)
 		go func() {
@@ -147,7 +174,30 @@ func (s *Server) deleteMyBCEProject(w http.ResponseWriter, r *http.Request) {
 			s.logger.Info("ace project purge", "user", user.Username, "project", label, "duration_ms", time.Since(start).Milliseconds())
 		}()
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	return nil
+}
+
+func (s *Server) detachBCEProject(ctx context.Context, userID, name, branch string, allow func() error) (string, error) {
+	// Serialize detach + storage delta measurement so two concurrent deletes
+	// cannot both observe the same pre-delete total and double-refund bytes.
+	s.deleteMu.Lock()
+	defer s.deleteMu.Unlock()
+	if allow != nil {
+		if err := allow(); err != nil {
+			return "", err
+		}
+	}
+	before, beforeErr := s.store.UserStorageBytes(ctx, userID)
+	snapID, err := s.indexer.DetachBCEProject(ctx, userID, name, branch)
+	if err != nil {
+		return "", err
+	}
+	s.dropStorageCache(ctx, userID)
+	s.clearQuotaBlock(ctx, userID)
+	if after, err := s.store.UserStorageBytes(ctx, userID); beforeErr == nil && err == nil && before > after {
+		_ = s.store.AddQuotaUsage(ctx, userID, "upload_bytes", after-before)
+	}
+	return snapID, nil
 }
 
 func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {

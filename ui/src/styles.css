@@ -966,17 +966,17 @@ code::after {
 .users-table th:nth-child(5) { width: 146px; }
 .users-table th:nth-child(6) { width: 222px; }
 .users-table th:nth-child(7) { width: 122px; }
-.users-table th:nth-child(8) { width: 216px; }
+.users-table th:nth-child(8) { width: var(--row-act-2); }
 .user-cell > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .users-table .user-cell > div { min-width: 0; }
 .users-table .user-cell small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
-.projects-table { min-width: 760px; }
+.projects-table { min-width: 880px; }
 .projects-table th:nth-child(2) { width: 84px; }
 .projects-table th:nth-child(3) { width: 110px; }
 .projects-table th:nth-child(4) { width: 140px; }
 .projects-table th:nth-child(5) { width: 104px; }
 .projects-table th:nth-child(6) { width: 130px; }
-.projects-table th:nth-child(7) { width: 180px; }
+.projects-table th:nth-child(7) { width: var(--row-act-3); }
 .projects-table.all th:nth-child(2) { width: 170px; }
 .projects-table.all th:nth-child(3) { width: 90px; }
 .projects-table.all th:nth-child(4) { width: 110px; }
@@ -987,7 +987,7 @@ code::after {
 .audit-table th:nth-child(1) { width: 130px; }
 .audit-table th:nth-child(2) { width: 200px; }
 .audit-table th:nth-child(5) { width: 110px; }
-.audit-table th:nth-child(6) { width: 76px; }
+.audit-table th:nth-child(6) { width: var(--row-act-1); }
 .audit-table .inline-code { max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
 
 /* Pagination: shared footer under every list table (10 rows per page). */
@@ -1073,6 +1073,7 @@ code::after {
 @media (max-width: 1220px) {
   .repo-meta:has(.idle-tag) .worktree-badge { display: none; }
 }
+.protected-tag { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; margin-left: 2px; color: var(--muted); }
 /* Reminder above the project list about branches nobody searches any more. */
 .idle-bar {
   display: flex;
@@ -3767,6 +3768,13 @@ html[lang="en"] .slogan em { font-size: .8em; }
 .usage-mini .dot-upload { background: var(--c2); }
 .usage-mini .dot-enhance { background: var(--c3); }
 .row-actions { display: flex; gap: 6px; justify-content: flex-end; }
+/* Every row action is equally wide on every table; the last column holds one,
+   two or three of them. English labels are longer. */
+:root { --row-btn: 80px; --row-act-1: calc(var(--row-btn) + 28px); --row-act-2: calc(var(--row-btn) * 2 + 34px); --row-act-3: calc(var(--row-btn) * 3 + 40px); }
+:root[lang="en"] { --row-btn: 96px; }
+#root .data-table .row-actions .btn { display: inline-flex; flex: 0 0 var(--row-btn); align-items: center; justify-content: center; gap: 5px; width: var(--row-btn); min-width: 0; padding: 0; }
+#root .data-table .row-actions .btn .icon { position: static; transform: none; }
+#root .data-table .row-actions .btn .text { width: auto; padding: 0; }
 
 @media (max-width: 860px) {
   .account-columns { grid-template-columns: 1fr; }
@@ -3862,9 +3870,9 @@ html[lang="en"] .slogan em { font-size: .8em; }
 .token-table th:nth-child(4) { width: 210px; }
 .token-table th:nth-child(5) { width: 128px; }
 .token-table th:nth-child(6) { width: 128px; }
-.token-table th:nth-child(7) { width: 124px; }
+.token-table th:nth-child(7) { width: var(--row-act-2); }
 .passkey-table th:nth-child(2), .passkey-table th:nth-child(3) { width: 180px; }
-.passkey-table th:nth-child(4) { width: 90px; }
+.passkey-table th:nth-child(4) { width: var(--row-act-1); }
 .token-created { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
 .scope-pill {
   padding: 0 6px;
@@ -3894,7 +3902,7 @@ html[lang="en"] .slogan em { font-size: .8em; }
 .config-table th:nth-child(1) { width: 72px; }
 .config-table th:nth-child(2) { width: 150px; }
 .config-table th:nth-child(3) { width: 190px; }
-.config-table th:nth-child(5) { width: 120px; }
+.config-table th:nth-child(5) { width: var(--row-act-2); }
 #root .config-table td:first-child code { color: var(--muted); }
 .config-table td:last-child { text-align: right; }
 .config-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -4004,16 +4012,13 @@ button.config-summary:hover > span { text-decoration: underline; text-underline-
 .text-link.strong:hover { text-decoration-color: currentColor; }
 .text-link.danger:hover { color: var(--bad); }
 .text-link:disabled { opacity: .5; cursor: default; }
-.text-actions { display: inline-flex; gap: 16px; }
-.text-actions .text-link:not(:hover) { color: var(--text); }
-.row-menu-trigger { display: inline-flex; align-items: center; gap: 3px; }
-.row-menu-trigger svg { color: var(--muted); }
 .row-menu { position: fixed; z-index: 80; min-width: 128px; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-md); }
 .row-menu li { margin: 0; }
 .row-menu li::before { content: none; }
-.row-menu button { width: 100%; padding: 7px 10px; border: 0; border-radius: 4px; background: none; color: var(--text); font: inherit; font-size: 12px; line-height: 1.5; text-align: left; white-space: nowrap; cursor: pointer; }
+.row-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border: 0; border-radius: 4px; background: none; color: var(--text); font: inherit; font-size: 12px; line-height: 1.5; text-align: left; white-space: nowrap; cursor: pointer; }
 .row-menu button:hover, .row-menu button:focus-visible { background: var(--surface-2); outline: 0; }
-.row-menu button.danger { color: var(--bad); }
+.row-menu button svg { width: 13px; height: 13px; color: var(--muted); }
+.row-menu button.danger, .row-menu button.danger svg { color: var(--bad); }
 .row-menu button:disabled { opacity: .5; cursor: default; }
 
 /* Details of one table row, a name and its value per line. */
@@ -4153,7 +4158,7 @@ button.kpi[aria-pressed="true"]::after { content: ""; position: absolute; inset:
 /* ========== System settings ========== */
 .notify-table th:nth-child(2) { width: 30%; }
 .notify-table th:nth-child(3) { width: 90px; }
-.notify-table th:nth-child(4) { width: 180px; }
+.notify-table th:nth-child(4) { width: var(--row-act-3); }
 .notify-table strong { font-weight: 500; }
 .notify-table .toggle { display: block; }
 .notify-table code { font: 12px var(--font-mono); color: var(--muted); }
@@ -4283,7 +4288,7 @@ textarea.setting-input { height: auto; min-height: 56px; padding: 9px 10px; line
 .announcement-table td { height: 48px; }
 .announcement-table th:nth-child(2) { width: 180px; }
 .announcement-table th:nth-child(3) { width: 190px; }
-.announcement-table th:nth-child(4) { width: 170px; }
+.announcement-table th:nth-child(4) { width: var(--row-act-3); }
 .announcement-table strong { font-weight: 500; }
 .announcement-table td:nth-child(3) small { margin-left: 8px; }
 .announcement-edit { width: min(680px, 100%); max-height: calc(100dvh - 48px); overflow-y: auto; }
@@ -4297,6 +4302,8 @@ textarea.setting-input { height: auto; min-height: 56px; padding: 9px 10px; line
 @media (max-width: 1400px) {
   .wide-only { display: none; }
   .users-table, .projects-table, .token-table, .audit-table { min-width: 640px; }
+  .projects-table { min-width: 760px; }
+  .token-table { min-width: 740px; }
   .users-table th:nth-child(3) { width: 88px; }
   .users-table th:nth-child(6) { width: 204px; }
   .token-table th:nth-child(2), .token-table th:nth-child(3) { width: 144px; }
@@ -4417,8 +4424,10 @@ textarea.setting-input { height: auto; min-height: 56px; padding: 9px 10px; line
   .config-table td:nth-child(4) { grid-area: 1 / 1 / 2 / -1; }
 }
 @media (max-width: 560px) {
-  /* Four actions leave no room for the usage beside them on a phone. */
-  .users-table tr { height: 122px; }
-  .users-table .c-meta { grid-area: 2 / 1 / 3 / 3; }
-  .users-table .c-act { grid-area: 3 / 1 / 4 / 3; }
+  /* Three buttons leave no room for a fact beside them on a phone. */
+  .users-table tr, .projects-table:not(.all) tr, .notify-table tr { height: 126px; }
+  .users-table .c-meta, .projects-table:not(.all) .c-meta, .notify-table .c-meta { grid-area: 2 / 1 / 3 / 3; }
+  .users-table .c-act, .projects-table:not(.all) .c-act, .notify-table .c-act { grid-area: 3 / 1 / 4 / 3; }
+  .announcement-table tr { height: 108px; }
+  .announcement-table td:nth-child(n+3) { grid-column: 1 / -1; }
 }

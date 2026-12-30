@@ -36,6 +36,7 @@ const (
 	errProjectNotReady      = "project_not_ready"    // managed project has never been published
 	errMissingBlobs         = "missing_blobs"        // upload the listed blobs, then publish again
 	errCIProjectsDisabled   = "ci_projects_disabled" // the admin has not enabled creating CI projects
+	errBranchProtected      = "branch_protected"     // agents may not delete this branch; the console can
 	errGitForbidden         = "git_forbidden"        // caller is not allowed to configure remote Git sync
 	errGitInvalidURL        = "git_invalid_url"      // remote URL violates protocol, host or IP policy
 )

@@ -729,6 +729,11 @@ func TestBCEProjects(t *testing.T) {
 		must(t, s.SaveBCEProject(ctx, "u1", domain.BCEProjectRef{Name: "p", Branch: "dev", Worktree: true, SnapshotID: "s2"}))
 		must(t, s.SaveBCEProject(ctx, "u2", domain.BCEProjectRef{Name: "p", SnapshotID: "s1"}))
 		equal(t, "refs", val(s.BCEProjectRefs(ctx, "u1"))(t), []domain.BCEProjectRef{{Name: "p", Branch: "dev", Worktree: true, SnapshotID: "s2"}, {Name: "p", Branch: "main", SnapshotID: "s1"}})
+		must(t, s.SetBCEProjectProtected(ctx, "u1", "p", "dev", true))
+		must(t, s.SaveBCEProject(ctx, "u1", domain.BCEProjectRef{Name: "p", Branch: "dev", Worktree: true, SnapshotID: "s2"}))
+		equal(t, "protection survives an upload", val(s.BCEProjectRefs(ctx, "u1"))(t), []domain.BCEProjectRef{{Name: "p", Branch: "dev", Worktree: true, Protected: true, SnapshotID: "s2"}, {Name: "p", Branch: "main", SnapshotID: "s1"}})
+		must(t, s.SetBCEProjectProtected(ctx, "u1", "p", "dev", false))
+		wantErr(t, "protect a missing row", s.SetBCEProjectProtected(ctx, "u1", "p", "nope", true), ErrNotFound)
 		must(t, s.SetUserCheckpoint(ctx, "u2", "s2"))
 		must(t, s.SetUserCheckpoint(ctx, "u2", "s1"))
 		equal(t, "checkpoint", val(s.UserCheckpoint(ctx, "u2"))(t), "s1")
@@ -763,6 +768,8 @@ func TestBCEProjects(t *testing.T) {
 		wantErr(t, "project jobs removed", err, ErrNotFound)
 		_, err = s.DetachBCEProject(ctx, "u1", "p", "dev")
 		wantErr(t, "detach twice", err, ErrNotFound)
+		equal(t, "sibling branch kept", val(s.BCEProjectRefs(ctx, "u1"))(t), []domain.BCEProjectRef{{Name: "p", Branch: "main", SnapshotID: "s1"}})
+		equal(t, "other user's project kept", len(val(s.BCEProjectRefs(ctx, "u2"))(t)), 1)
 		must(t, s.DeleteBCEProject(ctx, "u1", "p", "main"))
 		equal(t, "no projects left", len(val(s.BCEProjectRefs(ctx, "u1"))(t)), 0)
 	})
@@ -812,6 +819,23 @@ func TestPurgeKeepsSharedContent(t *testing.T) {
 		// Uploading the purged content again works.
 		addBlob(t, s, "older", 1, now())
 		equal(t, "re-uploaded", len(val(s.ChunksByBlobNames(ctx, []string{"older"}))(t)), 1)
+	})
+}
+
+// Two branches of a project may point at one snapshot, right after branching.
+func TestPurgeKeepsSiblingBranchOnSameSnapshot(t *testing.T) {
+	eachStore(t, func(t *testing.T, s Store) {
+		addUser(t, s, "u1")
+		at := now().Add(-time.Minute)
+		addBlob(t, s, "b1", 2, at)
+		addSnapshot(t, s, "s1", at, "b1")
+		for _, b := range []string{"main", "feat/x"} {
+			must(t, s.SaveBCEProject(ctx, "u1", domain.BCEProjectRef{Name: "p", Branch: b, SnapshotID: "s1"}))
+		}
+		must(t, s.PurgeBCESnapshot(ctx, "u1", val(s.DetachBCEProject(ctx, "u1", "p", "feat/x"))(t)))
+		equal(t, "refs", val(s.BCEProjectRefs(ctx, "u1"))(t), []domain.BCEProjectRef{{Name: "p", Branch: "main", SnapshotID: "s1"}})
+		equal(t, "snapshot kept", val(s.SnapshotExists(ctx, "s1"))(t), true)
+		equal(t, "chunks kept", len(val(s.ChunksByBlobNames(ctx, []string{"b1"}))(t)), 2)
 	})
 }
 

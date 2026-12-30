@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
-import { Bell, List } from '@geist-ui/icons'
+import { Bell, Edit2, Eye, List, Trash2 } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { Announcement } from '../types'
 import { useI18n } from '../i18n'
 import { Markdown } from '../Markdown'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
+import { RowActions } from '../components/RowMenu'
 import { Setting } from '../components/Setting'
 import { Segmented } from '../components/Segmented'
 import { Toggle } from '../components/SettingRow'
@@ -85,11 +86,11 @@ export function AnnouncementsPage(){
               <td><div className="cell-line"><strong title={a.title}>{a.title}</strong>{a.id===latest&&<span className="scope-pill ingest">{t('Latest')}</span>}</div></td>
               <td title={a.author}>{a.author}</td>
               <td>{formatRecent(a.created_at,language)}{a.updated_at&&<small title={t('Edited {time}',{time:formatRecent(a.updated_at,language)})}>{t('Edited')}</small>}</td>
-              <td className="num"><div className="text-actions">
-                <button type="button" className="text-link" onClick={()=>setViewing(a)}>{t('View')}</button>
-                <button type="button" className="text-link" onClick={()=>setEditing(a)}>{t('Edit')}</button>
-                <button type="button" className="text-link danger" disabled={rows.leaving===String(a.id)} onClick={()=>{setPendingDelete(a);setDeleteError('')}}>{t('Delete')}</button>
-              </div></td>
+              <td className="num"><RowActions items={[
+                {label:t('View'),icon:<Eye/>,onAction:()=>setViewing(a)},
+                {label:t('Edit'),icon:<Edit2/>,onAction:()=>setEditing(a)},
+                {label:t('Delete'),icon:<Trash2/>,danger:true,disabled:rows.leaving===String(a.id),onAction:()=>{setPendingDelete(a);setDeleteError('')}},
+              ]}/></td>
             </tr>)}</tbody>
           </table>
         </div>

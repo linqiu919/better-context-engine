@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Button, Input } from '@geist-ui/core'
-import { Plus } from '@geist-ui/icons'
+import { Plus, Trash2 } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { Passkey } from '../types'
 import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'
+import { RowActions } from '../components/RowMenu'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { LoadError } from '../components/LoadError'
 import type { Resource } from '../hooks/useResource'
@@ -40,7 +41,7 @@ export function PasskeysPanel({keys}:{keys:Resource<Passkey[]>}){
           <td className="c-main"><strong className="cut" title={key.name}>{key.name}</strong></td>
           <td className="c-meta" data-label={t('Created at')}>{formatDate(key.created_at,language)}</td>
           <td className="c-side" data-label={t('Last used')}>{key.last_used_at?formatDate(key.last_used_at,language):t('Never used')}</td>
-          <td className="c-act"><button type="button" className="text-link danger" onClick={()=>{setError('');setPendingDelete(key)}}>{t('Delete')}</button></td>
+          <td className="c-act"><RowActions items={[{label:t('Delete'),icon:<Trash2/>,danger:true,onAction:()=>{setError('');setPendingDelete(key)}}]}/></td>
         </tr>)}</tbody>
       </table>
     </div>}

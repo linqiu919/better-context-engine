@@ -201,6 +201,10 @@ type Store interface {
 	EnsureBCEProject(context.Context, string, domain.BCEProjectRef) (bool, error)
 	BCEProjectRefs(context.Context, string) ([]domain.BCEProjectRef, error)
 	DeleteBCEProject(context.Context, string, string, string) error
+	// SetBCEProjectProtected switches a project row's protection against
+	// deletion by agents. The other writes leave it as it is. Returns
+	// ErrNotFound when the row does not exist.
+	SetBCEProjectProtected(ctx context.Context, userID, name, branch string, protected bool) error
 	// DetachBCEProject is the fast first half of deleting a user's archived
 	// project row (name, branch): it removes the pointer row and its BCE
 	// index-activity jobs and returns the snapshot ID the row pointed at

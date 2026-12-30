@@ -62,14 +62,18 @@ function StackSegment({x=0,y=0,width=0,height=0,fill,top}:{x?:number;y?:number;w
 export function UsageTrend({rows,only='all',measure='calls'}:{rows:UsageDay[];only?:UsageFilter;measure?:Measure}){
   const {t,language}=useI18n()
   const label=(v:number)=>new Intl.DateTimeFormat(language==='zh'?'zh-CN':'en',{month:'short',day:'2-digit',timeZone:'UTC'}).format(v)
+  // Up to 14 days are all named; a narrow card gives the month only once.
+  const [width,setWidth]=useState(0)
+  const all=rows.length<=14,brief=all&&width<rows.length*chartPx(36)+chartPx(54)
+  const tick=(v:number,i:number)=>{const d=new Date(v),day=d.getUTCDate();return brief&&i>0&&day>1?`${day}`:`${d.getUTCMonth()+1}/${day}`}
   const shown=USAGE_ENDPOINTS.filter(e=>only==='all'||e===only)
   return <div className="usage-chart">
     <div className="chart-area">
       {usageTotal(rows,only,measure)===0?<div className="chart-empty">{t('No calls in this period.')}</div>:
-      <ResponsiveContainer width="100%" height="100%">
+      <ResponsiveContainer width="100%" height="100%" onResize={setWidth}>
         <BarChart data={rows} margin={{top:10,right:chartPx(14),left:0,bottom:0}} barCategoryGap="28%">
           <CartesianGrid stroke="currentColor" strokeOpacity={.07} vertical={false}/>
-          <XAxis dataKey="day" tickFormatter={label} minTickGap={32} {...chartXAxis()}/>
+          <XAxis dataKey="day" tickFormatter={tick} interval={all?0:undefined} minTickGap={6} {...chartXAxis()}/>
           <YAxis allowDecimals={false} tickFormatter={v=>compact(Number(v))} width={chartPx(40)} {...chartAxis}/>
           <Tooltip formatter={(v,name)=>[Number(v).toLocaleString('en'),name]} labelFormatter={v=>label(Number(v))} cursor={{fill:'var(--surface-2)',opacity:.6}} {...chartTooltip}/>
           {shown.map((e,i)=><Bar key={e} name={t(e)} dataKey={(r:UsageDay)=>r[measure][e]} stackId="usage" fill={usageColor[e]} isAnimationActive={false} maxBarSize={chartPx(24)}

@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@geist-ui/core'
-import { Clock } from '@geist-ui/icons'
+import { Clock, Eye, RotateCcw } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { ConfigRevision, ConfigRevisions, RetrievalSettings } from '../types'
 import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'
+import { RowActions } from '../components/RowMenu'
 import { LoadError } from '../components/LoadError'
 import { Pagination } from '../components/Pagination'
 import { usePaged } from '../hooks/usePaged'
@@ -67,10 +68,10 @@ export function ConfigRevisionsPanel({loaded,label,onApplied}:{loaded:Resource<C
               {r.id===data.stable&&<span className="scope-pill ingest">{t('Stable')}</span>}
               {r.status==='rejected'&&<span className="scope-pill">{t('Rejected')}</span>}
             </div></td>
-            <td><div className="text-actions">
-              {r.restorable&&<button type="button" className="text-link" onClick={()=>setDecision({kind:'restore',revision:r})}>{t('Restore')}</button>}
-              {fieldsOf(r).length>0&&<button type="button" className="text-link" onClick={()=>setViewing(r)}>{t('View')}</button>}
-            </div></td>
+            <td><RowActions items={[
+              ...(r.restorable?[{label:t('Restore'),icon:<RotateCcw/>,onAction:()=>setDecision({kind:'restore',revision:r})}]:[]),
+              ...(fieldsOf(r).length>0?[{label:t('View'),icon:<Eye/>,onAction:()=>setViewing(r)}]:[]),
+            ]}/></td>
           </tr>)}</tbody>
         </table>
       </div>}

@@ -177,6 +177,7 @@ func sqliteAdd(ctx context.Context, tx *sql.Tx) error {
 	for _, add := range []struct{ table, column, ddl string }{
 		{"announcements", "updated_at", `ALTER TABLE announcements ADD COLUMN updated_at INTEGER`},
 		{"users", "oauth_id", `ALTER TABLE users ADD COLUMN oauth_id TEXT NOT NULL DEFAULT ''`},
+		{"user_ace_projects", "protected", `ALTER TABLE user_ace_projects ADD COLUMN protected INTEGER NOT NULL DEFAULT 0`},
 	} {
 		var present int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info(?1) WHERE name=?2`, add.table, add.column).Scan(&present); err != nil {
