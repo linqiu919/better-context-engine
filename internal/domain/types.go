@@ -320,18 +320,27 @@ type AuditEvent struct {
 // user_ace_projects snapshots, health from embedding coverage, latency from
 // recorded search metrics.
 type Overview struct {
-	Repositories   int     `json:"repositories"`
-	Files          int     `json:"files"`
-	Chunks         int     `json:"chunks"`
-	EmbeddedChunks int     `json:"embedded_chunks"`
-	StorageBytes   int64   `json:"storage_bytes"`
-	Healthy        int     `json:"healthy"`
-	Lagging        int     `json:"lagging"`
-	FailedJobs     int     `json:"failed_jobs"`
-	ActiveUsers    int     `json:"active_users"`
-	SearchP50MS    float64 `json:"search_p50_ms"`
-	SearchP95MS    float64 `json:"search_p95_ms"`
-	SearchP99MS    float64 `json:"search_p99_ms"`
+	Repositories   int   `json:"repositories"`
+	Files          int   `json:"files"`
+	Chunks         int   `json:"chunks"`
+	EmbeddedChunks int   `json:"embedded_chunks"`
+	StorageBytes   int64 `json:"storage_bytes"`
+	Healthy        int   `json:"healthy"`
+	Lagging        int   `json:"lagging"`
+	FailedJobs     int   `json:"failed_jobs"`
+	ActiveUsers    int   `json:"active_users"`
+	LatencyProfile
+	// Site and RecentUpdates come with scope=me only, so the console's
+	// overview page needs a single request for them.
+	Site          *LatencyProfile `json:"site,omitempty"`
+	RecentUpdates []IndexJob      `json:"recent_updates,omitempty"`
+}
+
+// LatencyProfile summarizes the search latency of the last 24 hours.
+type LatencyProfile struct {
+	SearchP50MS float64 `json:"search_p50_ms"`
+	SearchP95MS float64 `json:"search_p95_ms"`
+	SearchP99MS float64 `json:"search_p99_ms"`
 	// LatencyPoints are the most recent raw search latency samples (time
 	// order) backing the console's latency chart.
 	LatencyPoints []MetricPoint `json:"latency_points"`

@@ -76,9 +76,9 @@ export function OverviewPage({refresh,onNavigate}:{refresh:number;onNavigate:Nav
     </div>
     <div className="overview-row">
       <RecentProjects projects={projects} onNavigate={onNavigate}/>
-      <RecentUpdates refresh={refresh}/>
+      <RecentUpdates rows={mine.recent_updates||[]}/>
     </div>
-    <LatencyPanel mine={mine} refresh={refresh}/>
+    <LatencyPanel mine={mine}/>
   </div>
 }
 
@@ -134,13 +134,10 @@ function RecentProjects({projects,onNavigate}:{projects:ProjectRow[];onNavigate:
 
 // RecentUpdates lists the last index updates. Files are content-addressed, so
 // an edited file counts once as added and once as removed, as in a diff.
-function RecentUpdates({refresh}:{refresh:number}){
+function RecentUpdates({rows}:{rows:IndexJob[]}){
   const {t,language}=useI18n()
-  const jobs=useResource(()=>api<{jobs:IndexJob[]|null}>('/api/v1/activity').then(v=>v.jobs||[]),[refresh])
-  const rows=(jobs.data||[]).filter(j=>j.status==='failed'||j.files_added+j.files_updated+j.files_deleted>0).slice(0,RECENT)
   return <Panel title={t('Recent index updates')} icon={Clock} flush>
-    {!jobs.data?<div className="panel-note">{jobs.error?<LoadError error={jobs.error} onRetry={jobs.reload}/>:<Loading/>}</div>
-    :!rows.length?<p className="panel-note">{t('No index updates yet.')}</p>
+    {!rows.length?<p className="panel-note">{t('No index updates yet.')}</p>
     :<ul className="update-feed">{rows.map(j=>{
       const [,name=j.repository,branch='']=/^(.*) \(([^()]*)\)$/.exec(j.repository)||[]
       const added=j.files_added+j.files_updated,removed=j.files_deleted,failed=j.status==='failed'
@@ -159,16 +156,14 @@ function RecentUpdates({refresh}:{refresh:number}){
 }
 
 // LatencyPanel shows everyone's searches by default; "Mine" narrows to the
-// caller's own, which the page has already loaded.
-function LatencyPanel({mine,refresh}:{mine:Overview;refresh:number}){
+// caller's own.
+function LatencyPanel({mine}:{mine:Overview}){
   const {t}=useI18n()
   const [scope,setScope]=useState<'all'|'me'>('all')
-  const site=useResource(()=>api<Overview>('/api/v1/overview'),[refresh])
-  const data=scope==='me'?mine:site.data
+  const data=scope==='me'?mine:mine.site||mine
   return <Panel title={t('Search latency')} icon={TrendingUp} info={t('Searches of the last 24 hours, excluding the time spent on first-time indexing.')}
     actions={<Segmented value={scope} onChange={setScope} label={t('Latency scope')} options={[['all',t('Site-wide')],['me',t('Mine')]] as const}/>}>
-    {!data?site.error?<LoadError error={site.error} onRetry={site.reload}/>:<Loading/>
-    :<LatencyChart points={data.latency_points||[]} empty={scope==='me'?t('No searches of yours in the last 24 hours.'):undefined} summary={[['P50',data.search_p50_ms],['P95',data.search_p95_ms],['P99',data.search_p99_ms]]}/>}
+    <LatencyChart points={data.latency_points||[]} empty={scope==='me'?t('No searches of yours in the last 24 hours.'):undefined} summary={[['P50',data.search_p50_ms],['P95',data.search_p95_ms],['P99',data.search_p99_ms]]}/>
   </Panel>
 }
 
