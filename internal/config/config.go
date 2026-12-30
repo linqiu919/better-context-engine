@@ -56,10 +56,6 @@ type Config struct {
 	// Turnstile protects login/registration; empty secret disables the check.
 	TurnstileSiteKey   string
 	TurnstileSecretKey string
-	// LinuxDo Connect credentials, copied once to the OAuth2 login in the
-	// console, which decides from then on.
-	LinuxDoClientID     string
-	LinuxDoClientSecret string
 	// Remote Git sync policy for cloud projects (experimental). Defaults stay
 	// locked down for multi-tenant public deployments: HTTPS only, private IPs
 	// blocked, admin-only unless BCE_GIT_ALLOWED_HOSTS is configured. Internal
@@ -176,8 +172,6 @@ func Load() Config {
 		SMTPFrom:             env("SMTP_FROM", os.Getenv("SMTP_USERNAME")),
 		TurnstileSiteKey:     os.Getenv("TURNSTILE_SITE_KEY"),
 		TurnstileSecretKey:   os.Getenv("TURNSTILE_SECRET_KEY"),
-		LinuxDoClientID:      os.Getenv("LINUXDO_CLIENT_ID"),
-		LinuxDoClientSecret:  os.Getenv("LINUXDO_CLIENT_SECRET"),
 		GitAllowedHosts:      os.Getenv("BCE_GIT_ALLOWED_HOSTS"),
 		GitAllowPrivateHosts: envBool("BCE_GIT_ALLOW_PRIVATE_HOSTS", false),
 		GitAllowHTTP:         envBool("BCE_GIT_ALLOW_HTTP", false),

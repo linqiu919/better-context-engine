@@ -315,9 +315,8 @@ When enabled, a term expansion may finish after the search returns, up to 5 seco
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | empty | Mail account; email sign-up stays hidden until set |
 | `SMTP_FROM` | `SMTP_USERNAME` | Sender address |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | empty | Cloudflare Turnstile check on sign-up |
-| `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | empty | LinuxDo Connect login (also requires `BCE_PUBLIC_URL`). Copied to the OAuth2 login under **System settings › Login** on the first start; change it there afterwards |
 
-To sign in with LinuxDo or your own OAuth2 / OpenID Connect service, set `BCE_PUBLIC_URL`, register `{BCE_PUBLIC_URL}/api/v1/auth/oauth/callback` with the service, and fill in **System settings › Login** in the console.
+To sign in with LinuxDo or your own OAuth2 / OpenID Connect service, set `BCE_PUBLIC_URL`, register `{BCE_PUBLIC_URL}/api/v1/auth/oauth/callback` with the service, and fill in **System settings › Login** in the console. For LinuxDo, use `https://connect.linux.do/oauth2/authorize`, `https://connect.linux.do/oauth2/token` and `https://connect.linux.do/api/user`, leave the scope blank, and set the user ID field to `id` and the username field to `username`.
 
 To hear when a model service refuses requests because its account is out of balance, add a channel in **System settings › Notifications**: Bark, PushPlus, ServerChan, Telegram, WeCom, DingTalk, Feishu or a webhook. Nothing is sent until you add one.
 
