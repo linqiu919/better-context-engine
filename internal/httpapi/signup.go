@@ -132,15 +132,11 @@ func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
 	view := s.siteView(r.Context())
 	view["registration_enabled"] = s.registrationOpen(r.Context())
 	view["turnstile_site_key"] = s.config.TurnstileSiteKey
-	linuxdo, err := s.linuxdoSettings(r.Context())
-	if err != nil {
-		s.logger.Warn("linuxdo settings lookup failed", "error", err)
-	}
-	view["linuxdo_enabled"] = s.linuxdoReady(linuxdo)
 	if sso, err := s.ssoSettings(r.Context()); err != nil {
 		s.logger.Warn("oauth settings lookup failed", "error", err)
 	} else if s.ssoReady(sso) {
 		view["oauth_name"] = sso.Name
+		view["oauth_linuxdo"] = linuxdoService(sso)
 	}
 	view["email_domains"] = s.emailDomains(r.Context())
 	view["version"] = version.Version

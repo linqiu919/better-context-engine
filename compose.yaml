@@ -40,7 +40,7 @@ services:
       # Cloudflare Turnstile 人机验证（留空关闭）
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
-      # LinuxDo 授权登录（首次启动时导入后台「系统设置 › 登录认证」，之后以后台为准）
+      # LinuxDo 授权登录（首次启动时填入后台的 OAuth2 登录，之后以后台为准）
       LINUXDO_CLIENT_ID: ${LINUXDO_CLIENT_ID:-}
       LINUXDO_CLIENT_SECRET: ${LINUXDO_CLIENT_SECRET:-}
       # To run fully local against the optional ollama service instead:
