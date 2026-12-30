@@ -98,6 +98,11 @@ func (m *Memory) UpdateUser(_ context.Context, user domain.User) error {
 	if _, ok := m.users[user.ID]; !ok {
 		return ErrNotFound
 	}
+	for id, existing := range m.users {
+		if id != user.ID && user.Email != "" && existing.Email == user.Email {
+			return ErrConflict
+		}
+	}
 	m.users[user.ID] = user
 	return nil
 }

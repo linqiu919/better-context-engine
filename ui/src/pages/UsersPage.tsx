@@ -81,6 +81,7 @@ export function UsersPage(){
     catch(e){setToggleError(`${user.username}: ${t((e as Error).message)}`)}
     finally{setToggling(null)}
   }
+  const [editingEmail,setEditingEmail]=useState<User|null>(null)
   const [editingQuota,setEditingQuota]=useState<User|null>(null)
   const [pendingReset,setPendingReset]=useState<User|null>(null)
   const [resetting,setResetting]=useState(false)
@@ -137,11 +138,12 @@ export function UsersPage(){
                 <span title={t('Uploads today')}><i className="dot-upload"/>{user.upload_today||0}/{eff.daily_upload}</span>
               </div>}</td>
             <td className="mid-only">{formatDate(user.last_active_at,language)}</td>
-            <td className="c-act">{user.role!=='admin'&&<div className="text-actions">
-              {limits&&<button type="button" className="text-link" onClick={()=>setEditingQuota(user)}>{t('Quota')}</button>}
+            <td className="c-act"><div className="text-actions">
+              <button type="button" className="text-link" onClick={()=>setEditingEmail(user)}>{t('Email')}</button>
+              {user.role!=='admin'&&<>{limits&&<button type="button" className="text-link" onClick={()=>setEditingQuota(user)}>{t('Quota')}</button>}
               <button type="button" className="text-link" onClick={()=>{setPendingReset(user);setResetError('')}}>{t('Reset')}</button>
-              <button type="button" className="text-link" disabled={!!toggling} onClick={()=>void toggle(user)}>{t(user.disabled?'Enable':'Disable')}</button>
-            </div>}</td>
+              <button type="button" className="text-link" disabled={!!toggling} onClick={()=>void toggle(user)}>{t(user.disabled?'Enable':'Disable')}</button></>}
+            </div></td>
           </tr>
         })}</tbody>
       </table>
@@ -149,9 +151,38 @@ export function UsersPage(){
     </div>
     <Pagination total={userPager.total} page={userPager.page} onChange={userPager.setPage} size={userPager.size}/>
     {creating&&<CreateUserModal onClose={()=>setCreating(false)} onCreated={()=>{setCreating(false);setQuery('');load()}}/>}
+    {editingEmail&&<UserEmailModal user={editingEmail} onClose={()=>setEditingEmail(null)} onSaved={()=>{setEditingEmail(null);load()}}/>}
     {editingQuota&&limits&&<UserQuotaModal user={editingQuota} defaults={limits} onClose={()=>setEditingQuota(null)} onSaved={()=>{setEditingQuota(null);load()}}/>}
     {pendingReset&&<ConfirmModal title={t('Reset quota')} target={pendingReset.username} text={t("Reset today's counters for this user?")} confirmLabel={t('Reset')} busy={resetting} error={resetError} onCancel={()=>setPendingReset(null)} onConfirm={confirmReset}/>}
   </>
+}
+
+// UserEmailModal: the administrator vouches for the address, so any provider is
+// accepted; blank removes it.
+function UserEmailModal({user,onClose,onSaved}:{user:User;onClose:()=>void;onSaved:()=>void}){
+  const {t}=useI18n()
+  const [email,setEmail]=useState(user.email||'')
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  const cancel=()=>{if(!busy)onClose()}
+  const submit=async(e:React.FormEvent)=>{
+    e.preventDefault()
+    if(busy)return
+    setBusy(true);setError('')
+    try{await api<User>(`/api/v1/admin/users/${user.id}`,{method:'PATCH',...jsonBody({email:email.trim()})});onSaved()}
+    catch(err){setError(t((err as Error).message));setBusy(false)}
+  }
+  return <div className="modal-backdrop" onClick={cancel}><form className="modal-card" role="dialog" aria-modal="true" aria-label={t('Change email')} onClick={e=>e.stopPropagation()} onSubmit={submit}>
+    <h3>{t('Change email')}</h3>
+    <p className="modal-target">{user.username}</p>
+    <p className="modal-text">{t('Takes effect right away. Make sure the address belongs to this user. Leave blank to remove it.')}</p>
+    <div className="modal-form">
+      <Input crossOrigin="" width="100%" autoFocus autoComplete="off" value={email} onChange={e=>{setEmail(e.target.value);setError('')}}>{t('Email')}</Input>
+    </div>
+    {error&&<p className="form-error">{error}</p>}
+    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy} disabled={email.trim()===(user.email||'')}>{t('Save')}</Button></div>
+  </form></div>
 }
 
 // UserQuotaModal: per-user quota and RPM overrides (PATCH /api/v1/admin/users/{id}).
