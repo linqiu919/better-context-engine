@@ -8,14 +8,11 @@ import type { AuthState } from '../nav'
 import { LoginShell } from './LoginShell'
 import { Turnstile } from './Turnstile'
 
-// Whitelist of fixed OAuth error codes sent by the callbacks of
-// /api/v1/auth/linuxdo and /api/v1/auth/oauth (sso_*).
+// Whitelist of fixed OAuth error codes sent by the login callback.
 // Arbitrary query strings are ignored to prevent URL text spoofing / phishing.
 const OAUTH_ERRORS:Record<string,string>={
-  not_configured:'linuxdo login is not configured',
   state_invalid:'login state validation failed, please retry',
   cancelled:'authorization was cancelled',
-  provider_error:'failed to reach LinuxDo, please retry',
   account_restricted:'this LinuxDo account is not in good standing',
   trust_level:'LinuxDo trust level 1 or higher is required',
   account_disabled:'this account has been disabled',
@@ -59,9 +56,8 @@ export function Login({onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{onLogin:
     {cfg?.turnstile_site_key&&<Turnstile siteKey={cfg.turnstile_site_key} dark={dark} onToken={tok=>{setTsToken(tok);if(tok&&error==='Human verification failed to load, please refresh and retry')setError('')}} onLoadError={()=>setError('Human verification failed to load, please refresh and retry')} resetSignal={tsReset}/>}
     {error&&<p className="form-error" role="alert">{t(error)}</p>}
     <Button htmlType="submit" type="secondary" className="brand-btn" width="100%" loading={busy} disabled={!!cfg?.turnstile_site_key&&!tsToken}>{t('Sign in')}</Button>
-    {(cfg?.oauth_name||cfg?.linuxdo_enabled)&&<div className="login-divider"><span>{t('or')}</span></div>}
-    {cfg?.oauth_name&&<a className="oauth-btn" href="/api/v1/auth/oauth"><Key size={16}/>{t('Sign in with {name}',{name:cfg.oauth_name})}</a>}
-    {cfg?.linuxdo_enabled&&<a className="oauth-btn" href="/api/v1/auth/linuxdo"><img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>{t('Sign in with LinuxDo')}</a>}
+    {cfg?.oauth_name&&<div className="login-divider"><span>{t('or')}</span></div>}
+    {cfg?.oauth_name&&<a className="oauth-btn" href="/api/v1/auth/oauth">{cfg.oauth_linuxdo?<img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>:<Key size={16}/>}{t('Sign in with {name}',{name:cfg.oauth_name})}</a>}
     {cfg?.registration_enabled&&<p className="login-alt">{t('No account yet?')} <button type="button" className="login-link" onClick={onRegister}>{t('Create account')}</button></p>}
   </LoginShell>
 }
