@@ -127,7 +127,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	if idx != nil {
 		idx.OnLowBalance(s.lowBalance)
 	}
-	s.importLinuxdoEnv(stopCtx)
+	s.warnUnreadableSSO(stopCtx)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
