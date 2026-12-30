@@ -2135,6 +2135,8 @@ code::after {
   font-size: 13px; font-weight: 500; text-decoration: none;
   transition: border-color .15s var(--ease-out), background .15s var(--ease-out);
 }
+button.oauth-btn { font-family: inherit; cursor: pointer; }
+button.oauth-btn:disabled { opacity: .5; cursor: default; }
 .oauth-icon { width: 16px; height: 16px; display: block; }
 .oauth-btn:hover { border-color: var(--line-strong); background: var(--surface-2); }
 .oauth-btn:active { transform: translateY(1px); }
@@ -3870,6 +3872,8 @@ html[lang="en"] .slogan em { font-size: .8em; }
 .token-table th:nth-child(5) { width: 128px; }
 .token-table th:nth-child(6) { width: 128px; }
 .token-table th:nth-child(7) { width: 124px; }
+.passkey-table th:nth-child(2), .passkey-table th:nth-child(3) { width: 180px; }
+.passkey-table th:nth-child(4) { width: 90px; }
 .token-created { display: block; margin-top: 2px; font-size: 11px; color: var(--muted); }
 .scope-pill {
   padding: 0 6px;

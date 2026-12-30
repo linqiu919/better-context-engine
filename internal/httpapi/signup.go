@@ -138,6 +138,7 @@ func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
 		view["oauth_name"] = sso.Name
 		view["oauth_linuxdo"] = linuxdoService(sso)
 	}
+	view["passkey_origin"] = s.passkeyOrigin()
 	view["email_domains"] = s.emailDomains(r.Context())
 	view["version"] = version.Version
 	writeJSON(w, http.StatusOK, view)

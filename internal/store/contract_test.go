@@ -313,6 +313,35 @@ func TestAPITokens(t *testing.T) {
 	})
 }
 
+func TestPasskeys(t *testing.T) {
+	eachStore(t, func(t *testing.T, s Store) {
+		addUser(t, s, "u1")
+		addUser(t, s, "u2")
+		must(t, s.CreatePasskey(ctx, domain.Passkey{ID: "k1", UserID: "u1", Name: "laptop", Credential: `{"n":1}`, CreatedAt: now()}))
+		must(t, s.CreatePasskey(ctx, domain.Passkey{ID: "k2", UserID: "u1", Name: "phone", Credential: `{}`, CreatedAt: now().Add(time.Second)}))
+		must(t, s.CreatePasskey(ctx, domain.Passkey{ID: "k3", UserID: "u2", Name: "other", Credential: `{}`, CreatedAt: now()}))
+		if err := s.CreatePasskey(ctx, domain.Passkey{ID: "k1", UserID: "u2", Name: "copy", Credential: `{}`, CreatedAt: now()}); err == nil {
+			t.Fatal("a credential ID was stored twice")
+		}
+		used := now()
+		must(t, s.UsePasskey(ctx, "k1", `{"n":2}`, used))
+		wantErr(t, "use a missing passkey", s.UsePasskey(ctx, "nope", `{}`, used), ErrNotFound)
+		list := val(s.ListPasskeys(ctx, "u1"))(t)
+		if len(list) != 2 || list[0].ID != "k2" || list[0].LastUsedAt != nil {
+			t.Fatalf("list = %+v", list)
+		}
+		if k := list[1]; k.UserID != "u1" || k.Name != "laptop" || k.Credential != `{"n":2}` || k.LastUsedAt == nil || !k.LastUsedAt.Equal(used) {
+			t.Fatalf("used passkey = %+v", k)
+		}
+		wantErr(t, "delete a foreign passkey", s.DeletePasskey(ctx, "u2", "k1"), ErrNotFound)
+		must(t, s.DeletePasskey(ctx, "u1", "k1"))
+		wantErr(t, "delete twice", s.DeletePasskey(ctx, "u1", "k1"), ErrNotFound)
+		must(t, s.DeleteUserPasskeys(ctx, "u1"))
+		equal(t, "after deleting all", len(val(s.ListPasskeys(ctx, "u1"))(t)), 0)
+		equal(t, "other user's passkeys", len(val(s.ListPasskeys(ctx, "u2"))(t)), 1)
+	})
+}
+
 func TestQuotaAndUsage(t *testing.T) {
 	eachStore(t, func(t *testing.T, s Store) {
 		addUser(t, s, "u1")

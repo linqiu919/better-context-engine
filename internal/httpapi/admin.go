@@ -242,6 +242,14 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if target.Disabled || req.Password != "" {
 		_ = s.store.DeleteUserSessions(r.Context(), target.ID)
 	}
+	// A reset takes the account back from whoever holds it, so the ways in
+	// that do not need the password go too.
+	if req.Password != "" {
+		if err := s.store.DeleteUserPasskeys(r.Context(), target.ID); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
 	meta := map[string]any{"disabled": target.Disabled, "role": target.Role}
 	if target.Email != oldEmail {
 		meta["email"] = map[string]string{"from": oldEmail, "to": target.Email}

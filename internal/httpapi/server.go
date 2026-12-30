@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/linqiu919/better-context-engine/internal/auth"
 	"github.com/linqiu919/better-context-engine/internal/config"
 	"github.com/linqiu919/better-context-engine/internal/domain"
@@ -52,10 +53,15 @@ type Server struct {
 	storageCache   map[string]storageCacheEntry
 	loginFails     map[string]failEntry
 	regCodes       map[string]regCodeEntry
+	passkeyData    map[string]webauthn.SessionData
 	redis          *redis.Client
 	cacheCipher    cipher.AEAD
 	redisDownUntil time.Time
 	trustedProxies []netip.Prefix
+
+	// passkeys verifies passkeys (passkeys.go); nil when BCE_PUBLIC_URL does not
+	// allow them.
+	passkeys *webauthn.WebAuthn
 
 	// Memoized admin analytics payload (analytics.go): rebuilt at most once
 	// per analyticsCacheTTL regardless of how many admin tabs poll it.
@@ -119,6 +125,8 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 		storageCache:   map[string]storageCacheEntry{},
 		loginFails:     map[string]failEntry{},
 		regCodes:       map[string]regCodeEntry{},
+		passkeyData:    map[string]webauthn.SessionData{},
+		passkeys:       newPasskeys(cfg.PublicURL),
 		cacheCipher:    searchCacheCipher(cfg.EncryptionKey),
 		redis:          newRedisClient(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB),
 		trustedProxies: parseTrustedProxies(cfg.TrustedProxies),
@@ -137,6 +145,8 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
+	mux.HandleFunc("POST /api/v1/auth/passkey/options", s.passkeyLoginOptions)
+	mux.HandleFunc("POST /api/v1/auth/passkey", s.passkeyLogin)
 	mux.HandleFunc("GET /api/v1/auth/config", s.authConfig)
 	mux.HandleFunc("POST /api/v1/auth/register/send-code", s.sendRegisterCode)
 	mux.HandleFunc("POST /api/v1/auth/register", s.register)
@@ -161,6 +171,10 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/me", s.me)
 	api.HandleFunc("PATCH /api/v1/me/settings", s.updateMySettings)
 	api.HandleFunc("PUT /api/v1/me/email", s.changeMyEmail)
+	api.HandleFunc("GET /api/v1/me/passkeys", s.myPasskeys)
+	api.HandleFunc("POST /api/v1/me/passkeys/options", s.passkeyOptions)
+	api.HandleFunc("POST /api/v1/me/passkeys", s.createPasskey)
+	api.HandleFunc("DELETE /api/v1/me/passkeys/{id}", s.deletePasskey)
 	api.HandleFunc("POST /api/v1/me/ace-token", s.generateBCEToken)
 	api.HandleFunc("GET /api/v1/me/ace-token", s.currentBCEToken)
 	api.HandleFunc("GET /api/v1/me/ace-projects", s.myBCEProjects)
@@ -418,7 +432,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 // change its email to.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf_token": currentSession(r).CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(r.Context())})
+	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf_token": currentSession(r).CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(r.Context()), "passkey_origin": s.passkeyOrigin()})
 }
 
 // updateMySettings lets a user edit their own preferences: the per-retrieval
