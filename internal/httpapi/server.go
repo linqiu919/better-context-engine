@@ -80,6 +80,12 @@ type Server struct {
 	// configuration tools (configtune.go).
 	configJobs configJobs
 
+	// notifyQuiet holds the keys reported as out of balance; notifyEdit
+	// serializes changes to the stored channels (notify.go).
+	notifyMu    sync.Mutex
+	notifyQuiet map[string]*notifyState
+	notifyEdit  sync.Mutex
+
 	// gitWake signals the single-concurrency remote Git sync worker.
 	gitWake chan struct{}
 
@@ -110,12 +116,16 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 		cacheCipher:    searchCacheCipher(cfg.EncryptionKey),
 		redis:          newRedisClient(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB),
 		trustedProxies: parseTrustedProxies(cfg.TrustedProxies),
+		notifyQuiet:    map[string]*notifyState{},
 		gitWake:        make(chan struct{}, 1),
 		stopCtx:        stopCtx,
 		stopCancel:     stopCancel,
 	}
 	if s.redis != nil && s.cacheCipher == nil {
 		logger.Warn("Redis search result caching disabled because BCE_ENCRYPTION_KEY is unset")
+	}
+	if idx != nil {
+		idx.OnLowBalance(s.lowBalance)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
@@ -125,6 +135,8 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.HandleFunc("POST /api/v1/auth/register", s.register)
 	mux.HandleFunc("GET /api/v1/auth/linuxdo", s.linuxdoStart)
 	mux.HandleFunc("GET /api/v1/auth/linuxdo/callback", s.linuxdoCallback)
+	mux.HandleFunc("GET /api/v1/auth/oauth", s.ssoStart)
+	mux.HandleFunc("GET /api/v1/auth/oauth/callback", s.ssoCallback)
 	// Token-authenticated BCE endpoints. Every route declares the scope a
 	// restricted API token needs; personal BCE tokens hold search and ingest.
 	mux.Handle("POST /batch-upload", s.bceRoute(domain.ScopeIngest, s.batchUpload))
@@ -204,6 +216,14 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/restore", s.adminOnly(s.restoreConfigRevision))
 	api.HandleFunc("GET /api/v1/admin/settings/system", s.adminOnly(s.getSystemSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/system", s.adminOnly(s.updateSystemSettings))
+	api.HandleFunc("GET /api/v1/admin/settings/oauth", s.adminOnly(s.getSSOSettings))
+	api.HandleFunc("PATCH /api/v1/admin/settings/oauth", s.adminOnly(s.updateSSOSettings))
+	api.HandleFunc("GET /api/v1/admin/settings/notifications", s.adminOnly(s.getNotifySettings))
+	api.HandleFunc("PATCH /api/v1/admin/settings/notifications", s.adminOnly(s.updateNotifySettings))
+	api.HandleFunc("POST /api/v1/admin/settings/notifications/test", s.adminOnly(s.testNotifyChannel))
+	api.HandleFunc("POST /api/v1/admin/settings/notifications/channels", s.adminOnly(s.createNotifyChannel))
+	api.HandleFunc("PATCH /api/v1/admin/settings/notifications/channels/{id}", s.adminOnly(s.updateNotifyChannel))
+	api.HandleFunc("DELETE /api/v1/admin/settings/notifications/channels/{id}", s.adminOnly(s.deleteNotifyChannel))
 	api.HandleFunc("GET /api/v1/admin/announcements", s.adminOnly(s.adminListAnnouncements))
 	api.HandleFunc("POST /api/v1/admin/announcements", s.adminOnly(s.adminCreateAnnouncement))
 	api.HandleFunc("PATCH /api/v1/admin/announcements/{id}", s.adminOnly(s.adminUpdateAnnouncement))
@@ -261,7 +281,7 @@ func securityHeaders(cookieSecure bool, next http.Handler) http.Handler {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
 		// challenges.cloudflare.com hosts the Turnstile widget script and its
-		// iframe; avatars (LinuxDo) may come from any https host.
+		// iframe; avatars (third-party logins) may come from any https host.
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'")
 		next.ServeHTTP(w, r)
 	})

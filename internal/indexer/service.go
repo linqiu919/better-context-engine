@@ -182,6 +182,8 @@ type Service struct {
 	settingsCache map[string]string
 	settingsExp   time.Time
 
+	lowBalance atomic.Pointer[balanceHook] // see OnLowBalance
+
 	orphanOnce sync.Once
 	stopCtx    context.Context
 	stopCancel context.CancelFunc
@@ -265,7 +267,7 @@ func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 		fp += fmt.Sprintf("|rrf:%g:%g:%g", w.Lexical, w.Structural, w.Semantic)
 	}
 	// Coarse scoring can change results, so cached answers never cross the
-	// switch; off and shadow keep the exact path and the old fingerprint.
+	// switch; off keeps the exact path and the old fingerprint.
 	if mode, n := s.vectorCoarse(ctx); mode == "on" {
 		fp += fmt.Sprintf("|coarse%d", n)
 	}
@@ -278,6 +280,12 @@ func (s *Service) RetrievalConfigFingerprint(ctx context.Context) string {
 	// They change what expansion and decomposition return, hence the results.
 	if raw := s.cachedSettings(ctx)["query_overrides"]; raw != "" {
 		fp += fmt.Sprintf("|query-overrides:%q", raw)
+	}
+	if !s.queryHelperOn(ctx, "query_expansion") {
+		fp += "|no-expansion"
+	}
+	if !s.queryHelperOn(ctx, "query_decompose") {
+		fp += "|no-decompose"
 	}
 	return fp
 }

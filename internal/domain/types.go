@@ -30,7 +30,10 @@ type User struct {
 	// PasswordHash, which makes password login impossible by construction.
 	LinuxDoID       int64  `json:"linuxdo_id,omitempty"`
 	LinuxDoUsername string `json:"linuxdo_username,omitempty"`
-	TrustLevel      int    `json:"trust_level,omitempty"`
+	// OAuthID links the account to the company's own OAuth2 service: the host of
+	// its user info address and the user's ID there, separated by "|".
+	OAuthID    string `json:"-"`
+	TrustLevel int    `json:"trust_level,omitempty"`
 	// MaxOutputTokens caps the token budget of a single retrieval response for
 	// this user; 0 means the server default applies. User-editable from the
 	// account settings page.
@@ -79,8 +82,8 @@ func (u User) EffectiveQuota(base QuotaSettings) QuotaSettings {
 	return base
 }
 
-// DefaultAutoPurgeDays is the idle-project cleanup window every new account
-// starts with.
+// DefaultAutoPurgeDays is the idle-project cleanup window a new account starts
+// with until an administrator sets another default.
 const DefaultAutoPurgeDays = 60
 
 type Session struct {
@@ -486,10 +489,15 @@ type RetrievalSettings struct {
 	// "output_dimension" (e.g. Voyage AI).
 	EmbeddingDimensionsField string `json:"embedding_dimensions_field"`
 	// VectorCoarseMode controls 1-bit sketch pre-selection before exact vector
-	// scoring: "on" (default), "shadow" (exact results + background recall log),
-	// or "off". VectorCoarseN is how many sketch-nearest chunks get exact scores.
+	// scoring: "on" (default) or "off". VectorCoarseN is how many
+	// sketch-nearest chunks get exact scores.
 	VectorCoarseMode string `json:"vector_coarse_mode"`
 	VectorCoarseN    int    `json:"vector_coarse_n"`
+	// The search-time language model calls, both on by default: QueryExpansion
+	// adds English search terms and a restatement to queries in scripts such as
+	// Chinese, QueryDecompose splits broad questions into sub-queries.
+	QueryExpansion bool `json:"query_expansion"`
+	QueryDecompose bool `json:"query_decompose"`
 	// The reranker shares the embedding provider/URL/key; it only carries its
 	// own model name and top-K.
 	RerankerEnabled bool   `json:"reranker_enabled"`

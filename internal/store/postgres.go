@@ -329,14 +329,14 @@ func mapSQLError(err error) error {
 
 // userColumns is the single source of truth for the users column list; keep
 // it in sync with scanUser, CreateUser and UpdateUser.
-const userColumns = "id,username,role,disabled,password_hash,ace_token_hash,ace_token_cipher,email,avatar_url,linuxdo_id,linuxdo_username,trust_level,created_at,last_active_at,max_output_tokens,auto_purge_days,quota_storage_mb,quota_daily_retrieval,quota_daily_enhance,quota_daily_upload,rpm_retrieval,rpm_upload,rpm_enhance"
+const userColumns = "id,username,role,disabled,password_hash,ace_token_hash,ace_token_cipher,email,avatar_url,linuxdo_id,linuxdo_username,trust_level,created_at,last_active_at,max_output_tokens,auto_purge_days,quota_storage_mb,quota_daily_retrieval,quota_daily_enhance,quota_daily_upload,rpm_retrieval,rpm_upload,rpm_enhance,oauth_id"
 
 func (p *Postgres) CreateUser(ctx context.Context, u domain.User) error {
 	cipherToken, err := p.sealToken(u.ID, u.BCEToken)
 	if err != nil {
 		return err
 	}
-	_, err = p.db.ExecContext(ctx, `INSERT INTO users(`+userColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays, u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance)
+	_, err = p.db.ExecContext(ctx, `INSERT INTO users(`+userColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays, u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID)
 	return mapSQLError(err)
 }
 func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
@@ -344,7 +344,7 @@ func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	r, err := p.db.ExecContext(ctx, `UPDATE users SET username=$2,role=$3,disabled=$4,password_hash=$5,ace_token_hash=$6,ace_token_cipher=$7,email=$8,avatar_url=$9,linuxdo_id=$10,linuxdo_username=$11,trust_level=$12,last_active_at=$13,max_output_tokens=$14,auto_purge_days=$15,quota_storage_mb=$16,quota_daily_retrieval=$17,quota_daily_enhance=$18,quota_daily_upload=$19,rpm_retrieval=$20,rpm_upload=$21,rpm_enhance=$22 WHERE id=$1`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays, u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance)
+	r, err := p.db.ExecContext(ctx, `UPDATE users SET username=$2,role=$3,disabled=$4,password_hash=$5,ace_token_hash=$6,ace_token_cipher=$7,email=$8,avatar_url=$9,linuxdo_id=$10,linuxdo_username=$11,trust_level=$12,last_active_at=$13,max_output_tokens=$14,auto_purge_days=$15,quota_storage_mb=$16,quota_daily_retrieval=$17,quota_daily_enhance=$18,quota_daily_upload=$19,rpm_retrieval=$20,rpm_upload=$21,rpm_enhance=$22,oauth_id=$23 WHERE id=$1`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays, u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID)
 	if err != nil {
 		return mapSQLError(err)
 	}
@@ -357,7 +357,7 @@ func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
 func (c textCipher) scanUser(row interface{ Scan(...any) error }) (domain.User, error) {
 	var u domain.User
 	var cipherToken string
-	if err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.PasswordHash, &u.BCETokenHash, &cipherToken, &u.Email, &u.AvatarURL, &u.LinuxDoID, &u.LinuxDoUsername, &u.TrustLevel, &u.CreatedAt, &u.LastActiveAt, &u.MaxOutputTokens, &u.AutoPurgeDays, &u.QuotaStorageMB, &u.QuotaDailyRetrieval, &u.QuotaDailyEnhance, &u.QuotaDailyUpload, &u.RPMRetrieval, &u.RPMUpload, &u.RPMEnhance); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.PasswordHash, &u.BCETokenHash, &cipherToken, &u.Email, &u.AvatarURL, &u.LinuxDoID, &u.LinuxDoUsername, &u.TrustLevel, &u.CreatedAt, &u.LastActiveAt, &u.MaxOutputTokens, &u.AutoPurgeDays, &u.QuotaStorageMB, &u.QuotaDailyRetrieval, &u.QuotaDailyEnhance, &u.QuotaDailyUpload, &u.RPMRetrieval, &u.RPMUpload, &u.RPMEnhance, &u.OAuthID); err != nil {
 		return u, mapSQLError(err)
 	}
 	if cipherToken != "" {
@@ -391,6 +391,12 @@ func (p *Postgres) UserByLinuxDoID(ctx context.Context, id int64) (domain.User, 
 		return domain.User{}, ErrNotFound
 	}
 	return p.scanUser(p.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE linuxdo_id=$1`, id))
+}
+func (p *Postgres) UserByOAuthID(ctx context.Context, id string) (domain.User, error) {
+	if id == "" {
+		return domain.User{}, ErrNotFound
+	}
+	return p.scanUser(p.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE oauth_id=$1`, id))
 }
 func (p *Postgres) ListUsers(ctx context.Context) ([]domain.User, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT `+userColumns+` FROM users ORDER BY created_at`)
@@ -2503,8 +2509,8 @@ func (p *Postgres) CreateAudit(ctx context.Context, a domain.AuditEvent) error {
 	_, err := p.db.ExecContext(ctx, `INSERT INTO audit_events(id,actor_id,actor,action,target_type,target_id,result,metadata,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, a.ID, a.ActorID, a.Actor, a.Action, a.TargetType, a.TargetID, a.Result, raw, a.CreatedAt)
 	return err
 }
-func (p *Postgres) ListAudit(ctx context.Context, limit int) ([]domain.AuditEvent, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,actor_id,actor,action,target_type,target_id,result,metadata,created_at FROM audit_events ORDER BY created_at DESC LIMIT $1`, limit)
+func (p *Postgres) ListAudit(ctx context.Context, limit, offset int) ([]domain.AuditEvent, error) {
+	rows, err := p.db.QueryContext(ctx, `SELECT id,actor_id,actor,action,target_type,target_id,result,metadata,created_at FROM audit_events ORDER BY created_at DESC,id DESC LIMIT $1 OFFSET $2`, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -2676,8 +2682,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS quota_daily_upload integer NOT NULL D
 ALTER TABLE users ADD COLUMN IF NOT EXISTS rpm_retrieval integer NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS rpm_upload integer NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS rpm_enhance integer NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_id text NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS users_linuxdo_id_unique ON users(linuxdo_id) WHERE linuxdo_id <> 0;
+CREATE UNIQUE INDEX IF NOT EXISTS users_oauth_id_unique ON users(oauth_id) WHERE oauth_id <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS users_ace_token_idx ON users(ace_token_hash) WHERE ace_token_hash <> '';
 CREATE TABLE IF NOT EXISTS user_checkpoints (user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, snapshot_id text NOT NULL, updated_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS user_ace_projects (user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, project_name text NOT NULL, branch text NOT NULL DEFAULT '', worktree boolean NOT NULL DEFAULT false, snapshot_id text NOT NULL, updated_at timestamptz NOT NULL, PRIMARY KEY(user_id,project_name,branch));

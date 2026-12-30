@@ -167,17 +167,29 @@ func (s *SQLite) migrate(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// sqliteAdd applies sqliteAdditions and the nullable columns added since
-// version 1. Older releases name their columns, so they ignore the new ones.
+// sqliteAdd applies sqliteAdditions and the nullable or defaulted columns added
+// since version 1. Older releases name their columns, so they ignore the new
+// ones.
 func sqliteAdd(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, sqliteAdditions); err != nil {
 		return err
 	}
-	var edited int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('announcements') WHERE name='updated_at'`).Scan(&edited); err != nil || edited > 0 {
-		return err
+	for _, add := range []struct{ table, column, ddl string }{
+		{"announcements", "updated_at", `ALTER TABLE announcements ADD COLUMN updated_at INTEGER`},
+		{"users", "oauth_id", `ALTER TABLE users ADD COLUMN oauth_id TEXT NOT NULL DEFAULT ''`},
+	} {
+		var present int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info(?1) WHERE name=?2`, add.table, add.column).Scan(&present); err != nil {
+			return err
+		}
+		if present > 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, add.ddl); err != nil {
+			return err
+		}
 	}
-	_, err := tx.ExecContext(ctx, `ALTER TABLE announcements ADD COLUMN updated_at INTEGER`)
+	_, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS users_oauth_id_unique ON users(oauth_id) WHERE oauth_id <> ''`)
 	return err
 }
 

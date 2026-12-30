@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -225,15 +226,23 @@ func (s *Server) meQuota(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// quotaPage is what the quota page edits: the deployment-wide limits and the
+// idle-project window new accounts start with.
+type quotaPage struct {
+	domain.QuotaSettings
+	AutoPurgeDays *int `json:"default_auto_purge_days"`
+}
+
 func (s *Server) getQuotaSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.quotaSettings(r.Context()))
+	days := s.defaultAutoPurgeDays(r.Context())
+	writeJSON(w, 200, quotaPage{s.quotaSettings(r.Context()), &days})
 }
 
 func (s *Server) updateQuotaSettings(w http.ResponseWriter, r *http.Request) {
 	current := s.quotaSettings(r.Context())
 	// Every limit is strictly positive, so zero doubles as "omitted" and the
-	// pointer-shadow pattern other settings need does not apply here.
-	var req domain.QuotaSettings
+	// pointer-shadow pattern other settings need does not apply to them.
+	var req quotaPage
 	if !decode(w, r, &req) {
 		return
 	}
@@ -257,7 +266,15 @@ func (s *Server) updateQuotaSettings(w http.ResponseWriter, r *http.Request) {
 		!merge(&current.RPMEnhance, req.RPMEnhance, 1, 100000, "enhance RPM") {
 		return
 	}
+	days := s.defaultAutoPurgeDays(r.Context())
+	if req.AutoPurgeDays != nil {
+		if days = *req.AutoPurgeDays; !slices.Contains(autoPurgeChoices, days) {
+			writeError(w, 400, "auto_purge_days must be one of 0, 14, 30, 60, 90")
+			return
+		}
+	}
 	values := map[string]string{
+		defaultAutoPurgeKey:     strconv.Itoa(days),
 		"quota_storage_mb":      strconv.Itoa(current.StorageLimitMB),
 		"quota_daily_retrieval": strconv.Itoa(current.DailyRetrieval),
 		"quota_daily_enhance":   strconv.Itoa(current.DailyEnhance),
@@ -270,6 +287,6 @@ func (s *Server) updateQuotaSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	s.audit(r.Context(), currentUser(r), "quota_settings.update", "system", "quota", "success", map[string]any{"storage_mb": current.StorageLimitMB, "daily_retrieval": current.DailyRetrieval})
-	writeJSON(w, 200, current)
+	s.audit(r.Context(), currentUser(r), "quota_settings.update", "system", "quota", "success", map[string]any{"storage_mb": current.StorageLimitMB, "daily_retrieval": current.DailyRetrieval, defaultAutoPurgeKey: days})
+	writeJSON(w, 200, quotaPage{current, &days})
 }
