@@ -18,9 +18,9 @@ func (s *SQLite) CreateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	_, err = sqliteExec(ctx, s.w, `INSERT INTO users(`+userColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)`,
+	_, err = sqliteExec(ctx, s.w, `INSERT INTO users(`+userColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)`,
 		u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, token, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays,
-		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance)
+		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID)
 	return err
 }
 
@@ -29,9 +29,9 @@ func (s *SQLite) UpdateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	return mustAffect(sqliteExec(ctx, s.w, `UPDATE users SET username=?2,role=?3,disabled=?4,password_hash=?5,ace_token_hash=?6,ace_token_cipher=?7,email=?8,avatar_url=?9,linuxdo_id=?10,linuxdo_username=?11,trust_level=?12,last_active_at=?13,max_output_tokens=?14,auto_purge_days=?15,quota_storage_mb=?16,quota_daily_retrieval=?17,quota_daily_enhance=?18,quota_daily_upload=?19,rpm_retrieval=?20,rpm_upload=?21,rpm_enhance=?22 WHERE id=?1`,
+	return mustAffect(sqliteExec(ctx, s.w, `UPDATE users SET username=?2,role=?3,disabled=?4,password_hash=?5,ace_token_hash=?6,ace_token_cipher=?7,email=?8,avatar_url=?9,linuxdo_id=?10,linuxdo_username=?11,trust_level=?12,last_active_at=?13,max_output_tokens=?14,auto_purge_days=?15,quota_storage_mb=?16,quota_daily_retrieval=?17,quota_daily_enhance=?18,quota_daily_upload=?19,rpm_retrieval=?20,rpm_upload=?21,rpm_enhance=?22,oauth_id=?23 WHERE id=?1`,
 		u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, token, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays,
-		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance))
+		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID))
 }
 
 func (s *SQLite) userBy(ctx context.Context, column string, value any) (domain.User, error) {
@@ -61,6 +61,12 @@ func (s *SQLite) UserByLinuxDoID(ctx context.Context, id int64) (domain.User, er
 		return domain.User{}, ErrNotFound
 	}
 	return s.userBy(ctx, "linuxdo_id", id)
+}
+func (s *SQLite) UserByOAuthID(ctx context.Context, id string) (domain.User, error) {
+	if id == "" {
+		return domain.User{}, ErrNotFound
+	}
+	return s.userBy(ctx, "oauth_id", id)
 }
 func (s *SQLite) ListUsers(ctx context.Context) ([]domain.User, error) {
 	return sqliteList(ctx, s.r, `SELECT `+userColumns+` FROM users ORDER BY created_at`, nil, func(row scanner) (domain.User, error) { return s.scanUser(row) })
@@ -331,8 +337,8 @@ func (s *SQLite) CreateAudit(ctx context.Context, a domain.AuditEvent) error {
 	_, err := sqliteExec(ctx, s.w, `INSERT INTO audit_events(id,actor_id,actor,action,target_type,target_id,result,metadata,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)`, a.ID, a.ActorID, a.Actor, a.Action, a.TargetType, a.TargetID, a.Result, string(raw), a.CreatedAt)
 	return err
 }
-func (s *SQLite) ListAudit(ctx context.Context, limit int) ([]domain.AuditEvent, error) {
-	return sqliteList(ctx, s.r, `SELECT id,actor_id,actor,action,target_type,target_id,result,metadata,created_at FROM audit_events ORDER BY created_at DESC LIMIT ?1`, []any{sqliteLimit(limit)}, func(row scanner) (domain.AuditEvent, error) {
+func (s *SQLite) ListAudit(ctx context.Context, limit, offset int) ([]domain.AuditEvent, error) {
+	return sqliteList(ctx, s.r, `SELECT id,actor_id,actor,action,target_type,target_id,result,metadata,created_at FROM audit_events ORDER BY created_at DESC,id DESC LIMIT ?1 OFFSET ?2`, []any{sqliteLimit(limit), offset}, func(row scanner) (domain.AuditEvent, error) {
 		var a domain.AuditEvent
 		var raw []byte
 		err := row.Scan(&a.ID, &a.ActorID, &a.Actor, &a.Action, &a.TargetType, &a.TargetID, &a.Result, &raw, &a.CreatedAt)

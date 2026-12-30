@@ -1,20 +1,21 @@
 import { useRef, useState } from 'react'
 import { Button } from '@geist-ui/core'
-import { Briefcase, Image as ImageIcon, ToggleRight } from '@geist-ui/icons'
+import { Briefcase, Image as ImageIcon, Link as LinkIcon, ToggleRight } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
-import type { SystemSettings } from '../types'
+import type { SiteView, SystemSettings } from '../types'
 import { useI18n } from '../i18n'
 import { BrandLogo } from '../BrandLogo'
-import { CompanyLockup } from '../components/Company'
+import { CompanyLockup } from '../components/Site'
 import { Panel } from '../components/Panel'
 import { SettingRow, Toggle } from '../components/SettingRow'
 import { companyIcon, ICON_TYPES } from '../lib/icon'
 
-export type CompanyDraft=Pick<SystemSettings,'company_name'|'company_icon'>
+export type SiteDraft=Omit<SiteView,'nav_mcp'|'nav_skill'>&Pick<SystemSettings,'signup_email_domains'>
+export type SitePanel=(props:{value:SiteDraft;changed:(field:keyof SiteDraft)=>boolean;onChange:(patch:Partial<SiteDraft>)=>void})=>JSX.Element
 
 // CompanyPanel edits the operator's name and icon; they are saved with the
 // rest of the page.
-export function CompanyPanel({value,changed,onChange}:{value:CompanyDraft;changed:(field:keyof CompanyDraft)=>boolean;onChange:(patch:Partial<CompanyDraft>)=>void}){
+export const CompanyPanel:SitePanel=({value,changed,onChange})=>{
   const {t}=useI18n()
   const file=useRef<HTMLInputElement>(null)
   const [error,setError]=useState('')
@@ -48,10 +49,24 @@ export function CompanyPanel({value,changed,onChange}:{value:CompanyDraft;change
   </Panel>
 }
 
+// LinksPanel edits where the top bar and the footer link to; saved with the
+// rest of the page.
+export const LinksPanel:SitePanel=({value,changed,onChange})=>{
+  const {t}=useI18n()
+  const row=(key:'docs_url'|'ecosystem_url'|'github_url',label:string,hint:string)=><SettingRow label={t(label)} hint={t(hint)} changed={changed(key)}>
+    <input className="setting-input" type="url" aria-label={t(label)} spellCheck={false} maxLength={2048} placeholder="https://" value={value[key]} onChange={e=>onChange({[key]:e.target.value})}/>
+  </SettingRow>
+  return <Panel title={t('Links')} icon={LinkIcon} sub={t('A link left blank is not shown.')} flush>
+    {row('docs_url','Documentation URL','Documentation icon in the top bar.')}
+    {row('ecosystem_url','Ecosystem plugins URL','Ecosystem plugins icon in the top bar.')}
+    {row('github_url','GitHub URL','GitHub icon in the homepage footer.')}
+  </Panel>
+}
+
 // SwitchesPanel holds the system-level switches, each persisted the moment it
 // is toggled: registration (gates email signup and first-time LinuxDo account
-// creation) and cloud projects (gates creating them).
-type SwitchKey='registration_enabled'|'ci_projects_enabled'
+// creation), cloud projects (gates creating them) and the top bar's pages.
+type SwitchKey='registration_enabled'|'ci_projects_enabled'|'nav_mcp'|'nav_skill'
 export function SwitchesPanel({settings,onChange}:{settings:SystemSettings;onChange:(settings:SystemSettings)=>void}){
   const {t}=useI18n()
   const [busy,setBusy]=useState(false)
@@ -69,9 +84,11 @@ export function SwitchesPanel({settings,onChange}:{settings:SystemSettings;onCha
     {warning&&<em className="warn">{warning}</em>}{error?.key===key&&<em className="bad" role="alert">{error.text}</em>}</>}>
     <Toggle label={label} checked={settings[key]} disabled={busy} onChange={next=>void toggle(key,next)}/>
   </SettingRow>
-  return <Panel title={t('Feature switches')} icon={ToggleRight} sub={t('Changes take effect immediately, without saving.')} flush>
+  return <Panel title={t('Feature switches')} icon={ToggleRight} sub={t('Changes take effect immediately, without saving.')} flush><div className="switch-grid">
     {row('registration_enabled',t('Allow self-service signup'),t('Controls email signup and first-time LinuxDo account creation. Existing accounts are not affected.'),undefined,
       settings.registration_enabled&&!settings.smtp_configured?t('SMTP is not configured — the email signup entry stays hidden until it is.'):undefined)}
     {row('ci_projects_enabled',t('Allow creating cloud projects'),t('Turning it off only blocks creating new projects; existing ones keep syncing and serving retrieval.'),t('Experimental'))}
-  </Panel>
+    {row('nav_mcp',t('Show the MCP server page in the top bar'),t('Turning it off only hides the icon; the page stays reachable.'))}
+    {row('nav_skill',t('Show the Agent Skill page in the top bar'),t('Turning it off only hides the icon; the page stays reachable.'))}
+  </div></Panel>
 }

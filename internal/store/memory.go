@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -83,6 +84,7 @@ func (m *Memory) CreateUser(_ context.Context, user domain.User) error {
 		if existing.Username == user.Username ||
 			(user.Email != "" && existing.Email == user.Email) ||
 			(user.LinuxDoID != 0 && existing.LinuxDoID == user.LinuxDoID) ||
+			(user.OAuthID != "" && existing.OAuthID == user.OAuthID) ||
 			(user.BCETokenHash != "" && existing.BCETokenHash == user.BCETokenHash) {
 			return ErrConflict
 		}
@@ -143,6 +145,19 @@ func (m *Memory) UserByLinuxDoID(_ context.Context, id int64) (domain.User, erro
 	defer m.mu.RUnlock()
 	for _, user := range m.users {
 		if user.LinuxDoID == id {
+			return user, nil
+		}
+	}
+	return domain.User{}, ErrNotFound
+}
+func (m *Memory) UserByOAuthID(_ context.Context, id string) (domain.User, error) {
+	if id == "" {
+		return domain.User{}, ErrNotFound
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, user := range m.users {
+		if user.OAuthID == id {
 			return user, nil
 		}
 	}
@@ -1242,11 +1257,14 @@ func (m *Memory) CreateAudit(_ context.Context, e domain.AuditEvent) error {
 	m.audit = append(m.audit, e)
 	return nil
 }
-func (m *Memory) ListAudit(_ context.Context, limit int) ([]domain.AuditEvent, error) {
+func (m *Memory) ListAudit(_ context.Context, limit, offset int) ([]domain.AuditEvent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := append([]domain.AuditEvent(nil), m.audit...)
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	slices.SortFunc(out, func(a, b domain.AuditEvent) int {
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(b.ID, a.ID))
+	})
+	out = out[min(offset, len(out)):]
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}

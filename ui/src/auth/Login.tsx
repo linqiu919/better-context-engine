@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Input } from '@geist-ui/core'
+import { Key } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { AuthConfig } from '../types'
 import { useI18n } from '../i18n'
@@ -7,7 +8,8 @@ import type { AuthState } from '../nav'
 import { LoginShell } from './LoginShell'
 import { Turnstile } from './Turnstile'
 
-// Whitelist of fixed OAuth error codes sent by /api/v1/auth/linuxdo/callback.
+// Whitelist of fixed OAuth error codes sent by the callbacks of
+// /api/v1/auth/linuxdo and /api/v1/auth/oauth (sso_*).
 // Arbitrary query strings are ignored to prevent URL text spoofing / phishing.
 const OAUTH_ERRORS:Record<string,string>={
   not_configured:'linuxdo login is not configured',
@@ -20,6 +22,10 @@ const OAUTH_ERRORS:Record<string,string>={
   registration_disabled:'registration is disabled',
   account_create_failed:'failed to create the account, please retry',
   account_lookup_failed:'failed to look up the account, please retry',
+  sso_not_configured:'this login method is not available',
+  sso_provider_error:'failed to reach the authorization service, please retry',
+  sso_profile_invalid:'the authorization service returned no user ID',
+  sso_no_account:'no account matches this identity, please contact the administrator',
   session_failed:'failed to start the session, please retry',
 }
 
@@ -53,10 +59,9 @@ export function Login({onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{onLogin:
     {cfg?.turnstile_site_key&&<Turnstile siteKey={cfg.turnstile_site_key} dark={dark} onToken={tok=>{setTsToken(tok);if(tok&&error==='Human verification failed to load, please refresh and retry')setError('')}} onLoadError={()=>setError('Human verification failed to load, please refresh and retry')} resetSignal={tsReset}/>}
     {error&&<p className="form-error" role="alert">{t(error)}</p>}
     <Button htmlType="submit" type="secondary" className="brand-btn" width="100%" loading={busy} disabled={!!cfg?.turnstile_site_key&&!tsToken}>{t('Sign in')}</Button>
-    {cfg?.linuxdo_enabled&&<>
-      <div className="login-divider"><span>{t('or')}</span></div>
-      <a className="oauth-btn" href="/api/v1/auth/linuxdo"><img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>{t('Sign in with LinuxDo')}</a>
-    </>}
+    {(cfg?.oauth_name||cfg?.linuxdo_enabled)&&<div className="login-divider"><span>{t('or')}</span></div>}
+    {cfg?.oauth_name&&<a className="oauth-btn" href="/api/v1/auth/oauth"><Key size={16}/>{t('Sign in with {name}',{name:cfg.oauth_name})}</a>}
+    {cfg?.linuxdo_enabled&&<a className="oauth-btn" href="/api/v1/auth/linuxdo"><img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>{t('Sign in with LinuxDo')}</a>}
     {cfg?.registration_enabled&&<p className="login-alt">{t('No account yet?')} <button type="button" className="login-link" onClick={onRegister}>{t('Create account')}</button></p>}
   </LoginShell>
 }

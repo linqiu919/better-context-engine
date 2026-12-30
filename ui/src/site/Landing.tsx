@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@geist-ui/core'
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Clock, Copy, GitBranch, Layers, Share2, Shield, Terminal, Trash2, UploadCloud } from '@geist-ui/icons'
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Clock, Copy, GitBranch, Layers, Share2, Shield, Trash2, UploadCloud } from '@geist-ui/icons'
 import { BrandLogo } from '../BrandLogo'
 import { useI18n } from '../i18n'
-import { DOCS_URL } from '../nav'
 import { prefersReducedMotion } from '../lib/motion'
 import { Slogan } from '../components/Slogan'
 import { LangThemeSwitch } from '../components/LangThemeSwitch'
-import { ClaudeMark, CodexMark, CursorMark, DeepSeekLink, McpMark, VSCodeMark, ZedMark } from '../components/ToolMarks'
+import { ClaudeMark, CodexMark, CursorMark, McpMark, VSCodeMark, ZedMark } from '../components/ToolMarks'
+import { EcosystemLink, PageLinks } from '../components/Site'
 import { NumberRoll } from '../components/NumberRoll'
 import { ToolGroup } from '../components/ToolGroup'
 import { TextSwap } from '../components/TextSwap'
@@ -115,10 +115,8 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
   return <div className="landing-page" ref={pageRef} onScroll={e=>{const top=e.currentTarget.scrollTop;setScrolled(top>24);setShowTop(top>560)}}>
     <PublicNav scrolled={scrolled} onBrand={scrollToTop} brandLabel={t('Back to top')}>
       <ToolGroup>
-        <button className="icon-button" onClick={()=>window.open(DOCS_URL,'_blank','noopener')} aria-label={t('Open documentation')}><BookOpen size={17}/></button>
-        <button className="icon-button" onClick={()=>{location.hash='mcp'}} aria-label={t('MCP server page')}><McpMark/></button>
-        <button className="icon-button" onClick={()=>{location.hash='skill'}} aria-label={t('Agent Skill page')}><Terminal size={17}/></button>
-        <DeepSeekLink label={t('DeepSeek project')}/>
+        <PageLinks/>
+        <EcosystemLink/>
         <LangThemeSwitch dark={dark} toggleTheme={toggleTheme}/>
       </ToolGroup>
       <Button auto scale={0.75} type="secondary" onClick={onSignIn}>{t('Get started')}</Button>
@@ -321,7 +319,7 @@ export function Landing({onSignIn,dark,toggleTheme}:{onSignIn:()=>void;dark:bool
             <div className="change-row"><span className="change-icon"><UploadCloud size={18}/></span><div><h3>{t('Diff-only upload')}</h3><p>{t('Before uploading, the client asks which blobs are missing; only content your account does not already hold counts toward usage.')}</p></div></div>
             <div className="change-row"><span className="change-icon"><GitBranch size={18}/></span><div><h3>{t('Shared across branches')}</h3><p>{t('Branches and worktrees share identical content, so storage counts each file version once.')}</p></div></div>
             <div className="change-row"><span className="change-icon"><Shield size={18}/></span><div><h3>{t('Quotas you can see')}</h3><p>{t('Daily calls and storage are shown on your account page, so the remaining allowance is always clear.')}</p></div></div>
-            <div className="change-row"><span className="change-icon"><Trash2 size={18}/></span><div><h3>{t('Idle projects clean themselves up')}</h3><p>{t('Projects untouched for 60 days are purged automatically; change the window or turn it off any time.')}</p></div></div>
+            <div className="change-row"><span className="change-icon"><Trash2 size={18}/></span><div><h3>{t('Idle projects clean themselves up')}</h3><p>{t('Projects that have not been searched for a while are purged automatically; change the window or turn it off any time.')}</p></div></div>
             <div className="change-row"><span className="change-icon"><Clock size={18}/></span><div><h3>{t('Repeat questions are instant')}</h3><p>{t('With the Redis cache enabled, identical queries on the same checkpoint are served from cache.')}</p></div></div>
           </div>
         </div>

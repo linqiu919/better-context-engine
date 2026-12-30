@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -14,11 +15,15 @@ import (
 // model_api_key is the older shared key, still read as a fallback.
 var secretSettings = []string{"embedding_api_key", "reranker_api_key", "enhancer_api_key", "model_api_key"}
 
+// sealedSettings are always written encrypted: no release ever read them as
+// plaintext.
+var sealedSettings = []string{"oauth_client_secret", "notify_channels"}
+
 func settingAAD(key string) string { return "system_setting:" + key }
 
 // openSettings decrypts the secret settings in place.
 func (c textCipher) openSettings(values map[string]string) error {
-	for _, k := range secretSettings {
+	for _, k := range slices.Concat(secretSettings, sealedSettings) {
 		plain, err := c.decryptWithAAD(values[k], settingAAD(k), true)
 		if err != nil {
 			return fmt.Errorf("read setting %s (was BCE_ENCRYPTION_KEY changed?): %w", k, err)
@@ -32,13 +37,8 @@ func (c textCipher) openSettings(values map[string]string) error {
 
 // sealSetting returns the stored form of one setting.
 func (c textCipher) sealSetting(key, value string, encrypt bool) (string, error) {
-	if !encrypt || value == "" {
-		return value, nil
-	}
-	for _, k := range secretSettings {
-		if k == key {
-			return c.encryptWithAAD(value, settingAAD(key))
-		}
+	if value != "" && (slices.Contains(sealedSettings, key) || encrypt && slices.Contains(secretSettings, key)) {
+		return c.encryptWithAAD(value, settingAAD(key))
 	}
 	return value, nil
 }

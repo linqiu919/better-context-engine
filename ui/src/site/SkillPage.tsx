@@ -6,18 +6,20 @@ import { prefersReducedMotion } from '../lib/motion'
 import { useCopy } from '../hooks/useCopy'
 import { LangThemeSwitch } from '../components/LangThemeSwitch'
 import { ToolGroup } from '../components/ToolGroup'
-import { DeepSeekLink } from '../components/ToolMarks'
+import { EcosystemLink } from '../components/Site'
 import { TextSwap } from '../components/TextSwap'
 import { useGlide } from '../hooks/useGlide'
 import { PublicNav, SiteFooter } from './PublicChrome'
 import { siteBaseUrl } from './mcpConfig'
-import skillMd from '../../../skills/bce/SKILL.md?raw'
+import skillSource from '../../../skills/bce/SKILL.md?raw'
 
 // Public Skill page ('#skill'): the Agent Skills (SKILL.md) way of using BCE
 // without an MCP server — the agent reads the skill and shells out to
 // `bce-tool --search`. Sibling of McpPage: same glass nav, paper tokens and
 // section rhythm. The SKILL.md shown here is the repo's skills/bce/SKILL.md
-// imported verbatim, so the page can never drift from the file users install.
+// imported verbatim, so the page can never drift from the file users install;
+// only its example service address becomes this site's own.
+const skillMd=skillSource.replace(/(export BCE_BASE_URL=")[^"]*/,`$1${siteBaseUrl()}`)
 const envSnippet=()=>`export BCE_BASE_URL="${siteBaseUrl()}"
 export BCE_TOKEN="bce_..."`
 const searchSnippet=`npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TOKEN" --search "where is login rate limiting handled"`
@@ -79,7 +81,7 @@ export function SkillPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}
   ]
   return <div className="mcp-page" onScroll={e=>setScrolled(e.currentTarget.scrollTop>24)}>
     <PublicNav scrolled={scrolled} onBrand={goHome} brandLabel={t('Back to home')}>
-      <ToolGroup><DeepSeekLink label={t('DeepSeek project')}/><LangThemeSwitch dark={dark} toggleTheme={toggleTheme}/></ToolGroup>
+      <ToolGroup><EcosystemLink/><LangThemeSwitch dark={dark} toggleTheme={toggleTheme}/></ToolGroup>
       <Button auto scale={0.75} type="secondary" onClick={goLogin}>{t('Get started')}</Button>
     </PublicNav>
     <main className="mcp-main">

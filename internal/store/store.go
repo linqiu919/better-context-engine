@@ -104,6 +104,9 @@ type Store interface {
 	// UserByLinuxDoID resolves a LinuxDo Connect account link; zero never
 	// matches.
 	UserByLinuxDoID(context.Context, int64) (domain.User, error)
+	// UserByOAuthID resolves a link to the company's OAuth2 service; an empty
+	// ID never matches.
+	UserByOAuthID(context.Context, string) (domain.User, error)
 	ListUsers(context.Context) ([]domain.User, error)
 	CreateSession(context.Context, domain.Session) error
 	SessionByTokenHash(context.Context, string) (domain.Session, error)
@@ -322,7 +325,8 @@ type Store interface {
 	// ResetQuotaUsage zeroes the user's counters for the current day.
 	ResetQuotaUsage(context.Context, string) error
 	CreateAudit(context.Context, domain.AuditEvent) error
-	ListAudit(context.Context, int) ([]domain.AuditEvent, error)
+	// ListAudit returns up to limit events, newest first, after skipping offset.
+	ListAudit(ctx context.Context, limit, offset int) ([]domain.AuditEvent, error)
 	// Announcements are admin-published console notices, newest first.
 	// LatestAnnouncement returns ErrNotFound when none exist. A dismissal
 	// records the announcement a user closed, so the login popup stays away

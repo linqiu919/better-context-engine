@@ -95,7 +95,7 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 ### Core capabilities
 
 - **Retrieval & caching** – RRF hybrid recall, cross-encoder reranking, stateless `path_prefix`/`exclude_paths` filters, `<more_candidates>` truncated-hit clues, request single-flight coalescing, and optional Redis snapshot-level result caching.
-- **Indexing & lifecycle** – tree-sitter AST chunking (8 language grammars, method-level, regex/window fallback), model-isolated vector storage with automatic backfill on model switch, and configurable idle project cleanup (60 days default).
+- **Indexing & lifecycle** – tree-sitter AST chunking (8 language grammars, method-level, regex/window fallback), model-isolated vector storage with automatic backfill on model switch, and idle project cleanup (60 days by default; admins set the default for new accounts under "Quota & rate limits", and users can adjust or turn it off).
 - **Access & security** – ace-tool-rs-compatible endpoints (`/blobs/missing`, `/batch-upload`, `/checkpoint-blobs`, `/agents/codebase-retrieval`, `/prompt-enhancer`), personal (`bce_`) and scoped access (`bcek_`) tokens stored as SHA-256, per-user RPM/daily/storage quotas, optional email-code sign-up (Turnstile, domain allowlist) & LinuxDo OAuth, Argon2id passwords, CSRF protection, RBAC, and audit log.
 - **Stack at a glance** – Go 1.26 (CGO, tree-sitter) + embedded React 17 console · PostgreSQL 16 + pgvector, or SQLite (experimental), with optional Redis · multi-arch Docker image (`amd64` / `arm64`, port `18181`) · ecosystem: [bce-tool](https://github.com/linqiu919/bce-tool-rs) (MCP / CLI) and [dsh-bce](https://github.com/linqiu919/dsh-bce) (DeepSeek Harness prompt enhancer).
 
@@ -316,6 +316,10 @@ When enabled, a term expansion may finish after the search returns, up to 5 seco
 | `SMTP_FROM` | `SMTP_USERNAME` | Sender address |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | empty | Cloudflare Turnstile check on sign-up |
 | `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | empty | LinuxDo Connect OAuth login (also requires `BCE_PUBLIC_URL`) |
+
+To sign in with your own OAuth2 / OpenID Connect service, set `BCE_PUBLIC_URL`, register `{BCE_PUBLIC_URL}/api/v1/auth/oauth/callback` with the service, and fill in **System settings › Login** in the console.
+
+To hear when a model service refuses requests because its account is out of balance, add a channel in **System settings › Notifications**: Bark, PushPlus, ServerChan, Telegram, WeCom, DingTalk, Feishu or a webhook. Nothing is sent until you add one.
 
 **Remote Git (Cloud projects)**
 

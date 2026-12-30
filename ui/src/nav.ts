@@ -5,12 +5,6 @@ export type Page = 'overview'|'repositories'|'search'|'mcp-usage'|'account'|'use
 export type AuthState = { user:User; csrf_token:string }
 export type NavEntry = { page:Page; label:string; icon:typeof Archive }
 
-// External documentation site, opened in a new tab from the landing and
-// console top bars.
-export const DOCS_URL='https://bce-doc.wxnext.top'
-export const DEEPSEEK_URL='https://github.com/linqiu919/dsh-bce'
-export const GITHUB_URL='https://github.com/linqiu919/better-context-engine'
-
 export const userNav:NavEntry[] = [
   {page:'overview',label:'Overview',icon:BarChart2},
   {page:'repositories',label:'My projects',icon:Archive},
