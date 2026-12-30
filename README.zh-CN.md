@@ -359,6 +359,14 @@ npm run build --prefix ui
   </a>
 </p>
 
+### 赞赏支持
+
+如果 BCE 对你有帮助，欢迎通过微信赞赏支持项目持续维护：
+
+<p align="center">
+  <img src=".github/assets/wechat-sponsor.jpg" width="240" alt="微信赞赏码" />
+</p>
+
 ### 许可证
 
 [PolyForm Noncommercial 1.0.0](LICENSE)——个人与非商业用途免费（研究、学习、个人项目、公益组织、教育机构等）。

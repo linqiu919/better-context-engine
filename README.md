@@ -359,6 +359,14 @@ The production image builds the React frontend first, embeds it into `bce-server
   </a>
 </p>
 
+### Support
+
+If you find BCE helpful, feel free to buy the author a coffee via WeChat:
+
+<p align="center">
+  <img src=".github/assets/wechat-sponsor.jpg" width="240" alt="WeChat Sponsor QR Code" />
+</p>
+
 ### License
 
 [PolyForm Noncommercial 1.0.0](LICENSE) — free for personal and noncommercial use (research, study, hobby projects, nonprofits, education).
