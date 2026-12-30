@@ -315,7 +315,7 @@ When enabled, a term expansion may finish after the search returns, up to 5 seco
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | empty | Mail account; email sign-up stays hidden until set |
 | `SMTP_FROM` | `SMTP_USERNAME` | Sender address |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | empty | Cloudflare Turnstile check on sign-up |
-| `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | empty | LinuxDo Connect OAuth login (also requires `BCE_PUBLIC_URL`) |
+| `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | empty | LinuxDo Connect login (also requires `BCE_PUBLIC_URL`). Copied to **System settings › Login** on the first start; change it there afterwards |
 
 To sign in with your own OAuth2 / OpenID Connect service, set `BCE_PUBLIC_URL`, register `{BCE_PUBLIC_URL}/api/v1/auth/oauth/callback` with the service, and fill in **System settings › Login** in the console.
 
