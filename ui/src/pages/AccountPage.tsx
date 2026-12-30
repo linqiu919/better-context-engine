@@ -12,8 +12,10 @@ import { LoadError } from '../components/LoadError'
 import { bytes, formatDate, projectLabel } from '../lib/format'
 import { AccessTokensPanel } from './AccessTokensPanel'
 import { ChangeEmailModal } from './ChangeEmailModal'
+import { PasskeysPanel } from './PasskeysPanel'
+import { passkeysUsable } from '../lib/passkey'
 
-type AccountView={user:User;has_password:boolean;email_domains:string[]}
+type AccountView={user:User;has_password:boolean;email_domains:string[];passkey_origin:string}
 
 export function AccountPage({user}:{user:User}){
   const {t,language}=useI18n()
@@ -45,6 +47,7 @@ export function AccountPage({user}:{user:User}){
       </Panel>
     </div>
     <AccessTokensPanel admin={user.role==='admin'}/>
+    {account.data?.has_password&&passkeysUsable(account.data.passkey_origin)&&<PasskeysPanel/>}
     {changingEmail&&account.data&&<ChangeEmailModal current={email} domains={account.data.email_domains} onClose={()=>setChangingEmail(false)}
       onChanged={changed=>{setChangingEmail(false);account.setData(v=>v&&{...v,user:changed})}}/>}
   </>

@@ -43,7 +43,7 @@ type Config struct {
 	// "none" to ignore forwarded headers completely.
 	TrustedProxies string
 	// PublicURL is the externally reachable base URL (scheme+host), used to
-	// build the OAuth redirect URI.
+	// build the OAuth redirect URI and to bind passkeys.
 	PublicURL string
 	// The self-service signup switch lives in the admin console's system
 	// settings (default: open); SMTP below must be configured for the

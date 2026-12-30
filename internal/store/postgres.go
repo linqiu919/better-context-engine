@@ -2708,6 +2708,8 @@ CREATE INDEX IF NOT EXISTS announcements_created_idx ON announcements(created_at
 CREATE TABLE IF NOT EXISTS announcement_dismissals (user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, announcement_id text NOT NULL, dismissed_at timestamptz NOT NULL);
 CREATE TABLE IF NOT EXISTS api_tokens (id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, token_prefix text NOT NULL, token_hash text NOT NULL UNIQUE, scopes text[] NOT NULL, project_ids text[] NOT NULL DEFAULT '{}', expires_at timestamptz, last_used_at timestamptz, revoked_at timestamptz, created_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS api_tokens_owner_idx ON api_tokens(owner_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS user_passkeys (id text PRIMARY KEY, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, credential text NOT NULL, created_at timestamptz NOT NULL, last_used_at timestamptz);
+CREATE INDEX IF NOT EXISTS user_passkeys_user_idx ON user_passkeys(user_id);
 CREATE TABLE IF NOT EXISTS managed_projects (id text PRIMARY KEY, owner_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, name text NOT NULL, branch text NOT NULL DEFAULT 'main', snapshot_id text NOT NULL DEFAULT '', commit_sha text NOT NULL DEFAULT '', published_at timestamptz, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, UNIQUE(owner_id, name, branch));
 CREATE INDEX IF NOT EXISTS managed_projects_owner_idx ON managed_projects(owner_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS managed_projects_snapshot_idx ON managed_projects(snapshot_id);
