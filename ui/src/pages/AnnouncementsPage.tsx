@@ -78,11 +78,11 @@ export function AnnouncementsPage(){
       {list.error&&<div className="panel-note"><LoadError error={list.error} onRetry={list.reload}/></div>}
       {!items?!list.error&&<div className="panel-note"><Loading/></div>:items.length===0?<Empty title={t('No announcements yet.')} text={t('Published announcements will be listed here.')}/>:<>
         <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Published announcements')}>
-          <table className="data-table announcement-table">
+          <table className="data-table fixed-table announcement-table">
             <thead><tr><th>{t('Title')}</th><th>{t('Publisher')}</th><th>{t('Published at')}</th><th className="num">{t('Action')}</th></tr></thead>
             <tbody ref={rows.ref}>{pager.paged.map(a=><tr key={a.id} data-key={a.id} className={rows.leaving===String(a.id)?'row-leaving':undefined}>
-              <td><strong>{a.title}</strong>{a.id===latest&&<span className="scope-pill ingest">{t('Latest')}</span>}</td>
-              <td>{a.author}</td>
+              <td><div className="cell-line"><strong title={a.title}>{a.title}</strong>{a.id===latest&&<span className="scope-pill ingest">{t('Latest')}</span>}</div></td>
+              <td title={a.author}>{a.author}</td>
               <td>{formatRecent(a.created_at,language)}{a.updated_at&&<small title={t('Edited {time}',{time:formatRecent(a.updated_at,language)})}>{t('Edited')}</small>}</td>
               <td className="num"><div className="text-actions">
                 <button type="button" className="text-link" onClick={()=>setViewing(a)}>{t('View')}</button>

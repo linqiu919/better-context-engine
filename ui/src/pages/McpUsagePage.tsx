@@ -34,11 +34,11 @@ export function McpUsagePage(){
       <UsageSummary daily={daily} days={shown} note={t('{n} active days',{n:rows.filter(r=>usageTotal([r],'all')>0).length})}/>
       <Panel title={t('Daily details')} icon={List} flush>
         <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Daily details')}>
-          <table className="data-table">
+          <table className="data-table card-table usage-table">
             <thead><tr><th>{t('Date')}</th><th className="num">{t('Total calls')}</th>{USAGE_ENDPOINTS.map(e=><th key={e} className="num">{t(e)}</th>)}</tr></thead>
             <tbody>{listed.map(r=><tr key={r.day}>
-              <td>{formatDay(new Date(r.day).toISOString(),language)}</td>
-              <td className="num">{usageTotal([r],'all').toLocaleString('en')}</td>
+              <td className="c-main">{formatDay(new Date(r.day).toISOString(),language)}</td>
+              <td className="num c-side" data-label={t('Total calls')}>{usageTotal([r],'all').toLocaleString('en')}</td>
               {USAGE_ENDPOINTS.map(e=><UsageCell key={e} endpoint={e} calls={r.calls[e]} units={r.units[e]}/>)}
             </tr>)}</tbody>
           </table>
