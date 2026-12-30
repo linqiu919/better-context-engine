@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { Filter, GitMerge } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
-import type { ConfigRevision, OAuthSettings, RetrievalSettings, SystemSettings } from '../types'
+import type { ConfigRevision, LinuxDoSettings, OAuthSettings, RetrievalSettings, SystemSettings } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
@@ -15,14 +15,14 @@ import { keyEditsPayload, type KeyEdits } from '../components/ApiKeysField'
 import { LoadError } from '../components/LoadError'
 import { useResource } from '../hooks/useResource'
 import { CompanyPanel, LinksPanel, SwitchesPanel, type SiteDraft } from './settingsGeneral'
-import { OAuthPanels, SignupPanel, type OAuthDraft } from './settingsAuth'
+import { LinuxDoPanel, OAuthPanels, SignupPanel, type LinuxDoDraft, type OAuthDraft } from './settingsAuth'
 import { NotifyPanels } from './settingsNotify'
 import { invalidOverrides, ModelPanels } from './settingsModels'
 import { ConfigRevisionsPanel } from './ConfigRevisionsPanel'
 import { DEFAULT_RRF_DRAFT, isDefaultRRFWeights, rrfWeightsToDraft, validateRRFWeights, type RRFWeightDraft, type RRFWeightKey } from '../lib/rrfWeights'
 
 type Tab='general'|'auth'|'models'|'tuning'|'notify'|'history'
-type FieldKey=keyof SiteDraft|`oauth_${Exclude<keyof OAuthDraft,'client_secret_set'|'redirect_uri'>}`|Exclude<keyof RetrievalSettings,'version'|'updated_at'|'rrf_weights'|'embedding_api_keys'|'reranker_api_keys'|'enhancer_api_keys'>|`rrf_${RRFWeightKey}`
+type FieldKey=keyof SiteDraft|`linuxdo_${Exclude<keyof LinuxDoDraft,'client_secret_set'|'redirect_uri'>}`|`oauth_${Exclude<keyof OAuthDraft,'client_secret_set'|'redirect_uri'>}`|Exclude<keyof RetrievalSettings,'version'|'updated_at'|'rrf_weights'|'embedding_api_keys'|'reranker_api_keys'|'enhancer_api_keys'>|`rrf_${RRFWeightKey}`
 // Every field the save bar covers: where it lives and what the bar calls it.
 const FIELDS:Record<FieldKey,[Tab,string]>={
   company_name:['general','Company name'],
@@ -31,6 +31,9 @@ const FIELDS:Record<FieldKey,[Tab,string]>={
   ecosystem_url:['general','Ecosystem plugins URL'],
   github_url:['general','GitHub URL'],
   signup_email_domains:['auth','Allowed email domains'],
+  linuxdo_enabled:['auth','Enable LinuxDo login'],
+  linuxdo_client_id:['auth','LinuxDo Client ID'],
+  linuxdo_client_secret:['auth','LinuxDo Client Secret'],
   oauth_enabled:['auth','Enable OAuth2 login'],
   oauth_name:['auth','Login name'],
   oauth_client_id:['auth','Client ID'],
@@ -95,12 +98,14 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
   const system=useResource(()=>api<SystemSettings>('/api/v1/admin/settings/system'),[])
   const applySystem=(next:SystemSettings)=>{system.setData(next);setSite(next)}
   const oauth=useResource(()=>api<OAuthSettings>('/api/v1/admin/settings/oauth'),[])
+  const linuxdo=useResource(()=>api<LinuxDoSettings>('/api/v1/admin/settings/linuxdo'),[])
   // The configuration as last saved, which every edit is compared with.
   const [stored,setStored]=useState<RetrievalSettings|null>(null)
   const loaded=useResource(()=>api<RetrievalSettings>('/api/v1/admin/settings/retrieval').then(v=>{setStored(v);return v}),[])
   const settings=loaded.data,setSettings=loaded.setData
   const [siteDraft,setSiteDraft]=useState<Partial<SiteDraft>>({})
   const [oauthDraft,setOAuthDraft]=useState<Partial<OAuthDraft>>({})
+  const [linuxdoDraft,setLinuxDoDraft]=useState<Partial<LinuxDoDraft>>({})
   // Pending API key changes: the page only holds masked keys, so it sends which
   // ones to remove and what to add, and the server edits the stored list.
   const [keyEdits,setKeyEdits]=useState<KeyEdits>({})
@@ -118,6 +123,8 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
   const isDirty=(key:FieldKey)=>{
     if(isSiteField(key))return !!system.data&&key in siteDraft&&siteDraft[key]!==system.data[key]
     if(key==='oauth_client_secret')return !!oauthDraft.client_secret
+    if(key==='linuxdo_client_secret')return !!linuxdoDraft.client_secret
+    if(key==='linuxdo_enabled'||key==='linuxdo_client_id'){const field=key.slice(8) as 'enabled'|'client_id';return !!linuxdo.data&&field in linuxdoDraft&&linuxdoDraft[field]!==linuxdo.data[field]}
     if(FIELDS[key][0]==='auth'){const field=key.slice(6) as keyof OAuthSettings;return !!oauth.data&&field in oauthDraft&&oauthDraft[field]!==oauth.data[field]}
     if(key==='rrf_lexical'||key==='rrf_structural'||key==='rrf_semantic'){const path=key.slice(4) as RRFWeightKey;return rrf.invalidKeys[path]||Number(weights[path])!==Number(storedWeights[path])}
     if(key==='embedding_api_key'||key==='reranker_api_key'||key==='enhancer_api_key')return key in changedKeys
@@ -140,7 +147,7 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
   // An edit makes the last save outcome stale: drop the "saved" / error line.
   const edited=()=>{setSaved(false);setError('')}
   const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);edited()}
-  const discard=()=>{setSettings(stored);setSiteDraft({});setOAuthDraft({});setKeyEdits({});setRrfDraft(null);edited()}
+  const discard=()=>{setSettings(stored);setSiteDraft({});setLinuxDoDraft({});setOAuthDraft({});setKeyEdits({});setRrfDraft(null);edited()}
   // Applying a revision replaces the stored configuration; edits still unsaved
   // on the other tabs stay on top of it.
   const adopt=(next:RetrievalSettings)=>{
@@ -173,6 +180,10 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
       if(dirtyKeys.some(isSiteField)){
         applySystem(await api<SystemSettings>('/api/v1/admin/settings/system',{method:'PATCH',...jsonBody(siteDraft)}))
         setSiteDraft({})
+      }
+      if(dirtyKeys.some(key=>key.startsWith('linuxdo_'))){
+        linuxdo.setData(await api<LinuxDoSettings>('/api/v1/admin/settings/linuxdo',{method:'PATCH',...jsonBody(linuxdoDraft)}))
+        setLinuxDoDraft({})
       }
       if(dirtyKeys.some(key=>key.startsWith('oauth_'))){
         oauth.setData(await api<OAuthSettings>('/api/v1/admin/settings/oauth',{method:'PATCH',...jsonBody(oauthDraft)}))
@@ -215,6 +226,8 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
         <SwitchesPanel settings={system.data} onChange={applySystem}/>
       </>)}
       {tab==='auth'&&system.data&&<SignupPanel {...site}/>}
+      {tab==='auth'&&(!linuxdo.data?linuxdo.error?<LoadError error={linuxdo.error} onRetry={linuxdo.reload}/>:<Loading/>
+        :<LinuxDoPanel value={{...linuxdo.data,client_secret:'',...linuxdoDraft}} changed={key=>dirty.has(`linuxdo_${key}`)} onChange={patch=>{setLinuxDoDraft(current=>({...current,...patch}));edited()}}/>)}
       {tab==='auth'&&(!oauth.data?oauth.error?<LoadError error={oauth.error} onRetry={oauth.reload}/>:<Loading/>
         :<OAuthPanels value={{...oauth.data,client_secret:'',...oauthDraft}} stored={oauth.data} changed={key=>dirty.has(`oauth_${key}`)} onChange={patch=>{setOAuthDraft(current=>({...current,...patch}));edited()}}/>)}
       {tab==='models'&&<ModelPanels settings={settings} stored={stored} keyEdits={keyEdits} dirty={dirty} update={update} onKeyEdit={(name,edit)=>{setKeyEdits(current=>({...current,[name]:edit}));edited()}}/>}
