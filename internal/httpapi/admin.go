@@ -144,6 +144,7 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		Disabled            *bool       `json:"disabled"`
 		Role                domain.Role `json:"role"`
 		Password            string      `json:"password"`
+		Email               *string     `json:"email"` // empty removes it
 		QuotaStorageMB      *int        `json:"quota_storage_mb"`
 		QuotaDailyRetrieval *int        `json:"quota_daily_retrieval"`
 		QuotaDailyEnhance   *int        `json:"quota_daily_enhance"`
@@ -218,8 +219,21 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		target.PasswordHash = hash
 	}
-	if err := s.store.UpdateUser(r.Context(), target); err != nil {
-		writeError(w, 500, err.Error())
+	oldEmail := target.Email
+	if req.Email != nil {
+		// As in adminCreateUser: no code to enter and no domain allowlist.
+		email, ok := normalizeEmail(*req.Email)
+		if !ok && strings.TrimSpace(*req.Email) != "" {
+			writeError(w, http.StatusBadRequest, "invalid email address")
+			return
+		}
+		if s.emailTaken(r.Context(), email, target.ID) {
+			writeError(w, http.StatusConflict, "email already registered")
+			return
+		}
+		target.Email = email
+	}
+	if !s.saveUser(w, r, target) {
 		return
 	}
 	if quotaChanged {
@@ -229,6 +243,9 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.DeleteUserSessions(r.Context(), target.ID)
 	}
 	meta := map[string]any{"disabled": target.Disabled, "role": target.Role}
+	if target.Email != oldEmail {
+		meta["email"] = map[string]string{"from": oldEmail, "to": target.Email}
+	}
 	if quotaChanged {
 		meta["quota_overrides"] = map[string]int{
 			"storage_limit_mb": target.QuotaStorageMB,
