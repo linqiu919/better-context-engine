@@ -625,7 +625,7 @@ const zh:Record<string,string> = {
   'Hide reason':'收起原因',
   'No email':'未设置邮箱',
   'Change':'修改','Not set':'未设置','Change email':'修改邮箱','Add email':'绑定邮箱','New email':'新邮箱','Current password':'当前密码',
-  'Passkeys':'通行密钥','Add passkey':'添加通行密钥','Delete passkey':'删除通行密钥','Created at':'创建时间','Never used':'从未使用','Continue':'继续','Sign in with a passkey':'使用通行密钥登录',
+  'Passkeys':'通行密钥','Add passkey':'添加通行密钥','Delete passkey':'删除通行密钥','Created at':'创建时间','Never used':'从未使用','No passkeys yet.':'还没有通行密钥。','Continue':'继续','Sign in with a passkey':'使用通行密钥登录',
   'Sign in with your fingerprint, face or device PIN instead of a username and password. Up to {n} per account.':'用指纹、面容或设备 PIN 登录，无需输入用户名和密码。每个账号最多 {n} 个。',
   'After you continue, follow the prompt of your browser or device.':'点击继续后，请按浏览器或设备的提示操作。',
   'It can no longer sign in to this account. You can also remove it from the password manager of your device.':'删除后无法再用它登录此账号。设备密码管理器中保存的那一份可自行移除。',

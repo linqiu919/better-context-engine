@@ -9,7 +9,7 @@ import { Empty } from '../components/Empty'
 import { Score } from '../components/Score'
 import { compact, ms, projectLabel } from '../lib/format'
 import { useGlide } from '../hooks/useGlide'
-import { useResource } from '../hooks/useResource'
+import { useResource, waiting } from '../hooks/useResource'
 import { indexState } from '../lib/indexState'
 import { LoadError } from '../components/LoadError'
 
@@ -33,13 +33,8 @@ export function SearchPage(){
     api<{projects:ManagedProject[]}>('/api/v1/me/managed-projects'),
   ]).then(([mcp,managed])=>[...mcp.projects,...managed.projects as ProjectRow[]].filter(p=>p.snapshot_id)),[])
   const projects=list.data||[]
-  useEffect(()=>{
-    if(!projects.length)return
-    if(selectedKey&&projects.some(p=>projectKey(p)===selectedKey))return
-    const first=projects.find(isReady)
-    if(first)setSelectedKey(projectKey(first))
-  },[projects,selectedKey])
-  const selectedProject=projects.find(p=>projectKey(p)===selectedKey)
+  // Until one is picked, the first searchable project is selected.
+  const selectedProject=projects.find(p=>projectKey(p)===selectedKey)||projects.find(isReady)
   const snapshotID=selectedProject?.snapshot_id||''
   const run=async()=>{
     if(busy||!snapshotID||!query.trim())return
@@ -56,12 +51,13 @@ export function SearchPage(){
       if(id===runSeq.current)setBusy(false)
     }
   }
+  if(waiting(list))return <Loading/>
   return <>
     <PageHeader title={t('Search inspect')} description={t('See exactly why a context fragment was selected.')}/>
     <div className="search-workbench">
       <section className="query-panel">
         <label>{t('Project')}</label>
-        <Select width="100%" value={selectedKey} disabled={!projects.length} placeholder={list.data?t(projects.length?'Projects are being indexed; try again shortly.':'No BCE projects yet.'):''} onChange={v=>setSelectedKey(String(v))}>
+        <Select width="100%" value={selectedProject?projectKey(selectedProject):''} disabled={!projects.length} placeholder={list.data?t(projects.length?'Projects are being indexed; try again shortly.':'No BCE projects yet.'):''} onChange={v=>setSelectedKey(String(v))}>
           {projects.map(p=><Select.Option key={projectKey(p)} value={projectKey(p)} disabled={!isReady(p)}>{optionLabel(p)}</Select.Option>)}
         </Select>
         {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}

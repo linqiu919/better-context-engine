@@ -3,6 +3,11 @@ import type { Dispatch, SetStateAction } from 'react'
 
 export type Resource<T>={data:T|null;error:string;loading:boolean;reload:()=>void;setData:Dispatch<SetStateAction<T|null>>}
 
+// waiting: some of these have neither an answer nor an error yet. A page loads
+// everything it needs side by side and waits for all of it, so that it shows up
+// in one piece instead of panel by panel.
+export const waiting=(...resources:Pick<Resource<unknown>,'data'|'error'|'loading'>[])=>resources.some(r=>r.loading&&r.data===null&&!r.error)
+
 // useResource owns one fetch lifecycle: loading → ok | error. The last good
 // data stays on screen while a reload is in flight or after it fails (so a
 // refresh never blanks the page and a transient error never reads as "empty"),

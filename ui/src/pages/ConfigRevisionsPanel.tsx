@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
+import { Button } from '@geist-ui/core'
 import { Clock } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { ConfigRevision, ConfigRevisions, RetrievalSettings } from '../types'
@@ -8,29 +8,27 @@ import { Panel } from '../components/Panel'
 import { LoadError } from '../components/LoadError'
 import { Pagination } from '../components/Pagination'
 import { usePaged } from '../hooks/usePaged'
-import { useResource } from '../hooks/useResource'
+import type { Resource } from '../hooks/useResource'
 import { formatDate } from '../lib/format'
 
 const BASE='/api/v1/admin/settings/retrieval'
+export const REVISIONS_PATH=`${BASE}/revisions`
 type Label=(name:string)=>string
 type Decision={kind:'approve'|'reject'|'restore';revision:ConfigRevision}
 
 // ConfigRevisionsPanel lists the retrieval configuration's history and lets an
 // administrator confirm or reject what agents proposed, restore an earlier
-// configuration and mark the one a full reset returns to. `version` changes
-// whenever the form saves, which reloads the list; onPending reports the
-// proposals still waiting. `label` names a configuration field in prose. Rows
-// keep one height: a change is summarized on one line and opens in full.
-export function ConfigRevisionsPanel({version,label,onApplied,onPending}:{version:string;label:Label;onApplied:(settings:RetrievalSettings)=>void;onPending:(pending:ConfigRevision[])=>void}){
+// configuration and mark the one a full reset returns to. `label` names a
+// configuration field in prose. Rows keep one height: a change is summarized on
+// one line and opens in full.
+export function ConfigRevisionsPanel({loaded,label,onApplied}:{loaded:Resource<ConfigRevisions>;label:Label;onApplied:(settings:RetrievalSettings)=>void}){
   const {t,language}=useI18n()
-  const loaded=useResource(()=>api<ConfigRevisions>(`${BASE}/revisions`),[version])
   const [decision,setDecision]=useState<Decision|null>(null)
   const [viewing,setViewing]=useState<ConfigRevision|null>(null)
   const [marking,setMarking]=useState(false)
   const [error,setError]=useState('')
   const data=loaded.data
   const {paged,...paging}=usePaged(data?.history||[])
-  useEffect(()=>onPending(data?.pending||[]),[data,onPending])
   const markStable=async()=>{
     setMarking(true);setError('')
     try{await api(`${BASE}/stable`,{method:'POST',...jsonBody({})});loaded.reload()}
@@ -43,7 +41,7 @@ export function ConfigRevisionsPanel({version,label,onApplied,onPending}:{versio
   return <Panel title={t('Configuration history')} icon={Clock} sub={t('Records every change to the retrieval configuration. A full reset by an agent returns to the stable version.')} flush actions={<Button auto scale={.7} loading={marking} disabled={!data||stableNow} onClick={()=>void markStable()}>{t(stableNow?'Current configuration is stable':'Mark current as stable')}</Button>}>
     {error&&<p className="form-error panel-note">{error}</p>}
     {loaded.error&&<div className="panel-note"><LoadError error={loaded.error} onRetry={loaded.reload}/></div>}
-    {!data?!loaded.error&&<div className="panel-note"><Loading/></div>:<>
+    {data&&<>
       {data.pending.map(r=><div key={r.id} className="config-pending">
         <div className="config-pending-head">
           <span className="status-pill warn"><i className="status-dot warn"/><em>{t('Waiting for confirmation')}</em></span>

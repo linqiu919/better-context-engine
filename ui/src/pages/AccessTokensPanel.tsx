@@ -9,7 +9,7 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { DetailModal } from '../components/DetailModal'
 import { LoadError } from '../components/LoadError'
 import { useCopy } from '../hooks/useCopy'
-import { useResource } from '../hooks/useResource'
+import type { Resource } from '../hooks/useResource'
 import { TextSwap } from '../components/TextSwap'
 import { formatDate, formatFull, maskToken, projectLabel } from '../lib/format'
 import { siteBaseUrl } from '../site/mcpConfig'
@@ -29,10 +29,8 @@ const PURPOSES:Purpose[]=[
 // personal "bce_" token of MCP clients, which can be copied again at any time.
 // The others are restricted "bcek_" tokens: shown once, limited to the chosen
 // scopes, optionally to some cloud projects, and revocable one by one.
-export function AccessTokensPanel({admin}:{admin:boolean}){
+export function AccessTokensPanel({admin,personal,tokens,projects}:{admin:boolean;personal:Resource<string>;tokens:Resource<ApiToken[]>;projects:Resource<ManagedProject[]>}){
   const {t,language}=useI18n()
-  const tokens=useResource(()=>api<{tokens:ApiToken[]}>('/api/v1/me/api-tokens').then(v=>v.tokens),[])
-  const projects=useResource(()=>api<{projects:ManagedProject[]}>('/api/v1/me/managed-projects').then(v=>v.projects),[])
   const [creating,setCreating]=useState(false)
   const [created,setCreated]=useState<{token:string;scopes:ApiScope[]}|null>(null)
   const [viewing,setViewing]=useState<ApiToken|null>(null)
@@ -57,7 +55,7 @@ export function AccessTokensPanel({admin}:{admin:boolean}){
     <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Access tokens')}>
       <table className="data-table fixed-table card-table token-table">
         <thead><tr><th>{t('Name')}</th><th>{t('Token')}</th><th>{t('Scopes')}</th><th className="wide-only">{t('Projects')}</th><th>{t('Expires')}</th><th className="wide-only">{t('Last used')}</th><th/></tr></thead>
-        <tbody><PersonalTokenRow/>{(list||[]).map(tok=><tr key={tok.id}>
+        <tbody><PersonalTokenRow token={personal}/>{(list||[]).map(tok=><tr key={tok.id}>
           <td className="c-main"><strong className="cut" title={tok.name}>{tok.name}</strong><small className="token-created">{t('Created')} {formatDate(tok.created_at,language)}</small></td>
           <td><code className="inline-code">{tok.token_prefix}…</code></td>
           <td className="c-meta"><Scopes scopes={tok.scopes}/></td>
@@ -98,12 +96,11 @@ function Scopes({scopes}:{scopes:ApiScope[]}){
 }
 
 // PersonalTokenRow is the one token whose plaintext stays readable. Token
-// states: loading → present ('' = none yet) | unknown (fetch failed). An
+// states: present ('' = none yet) | unknown (fetch failed). An
 // unknown token must not offer "Generate": generating revokes whatever token
 // the user's clients are already using.
-function PersonalTokenRow(){
+function PersonalTokenRow({token}:{token:Resource<string>}){
   const {t}=useI18n()
-  const token=useResource(()=>api<{token:string}>('/api/v1/me/ace-token').then(v=>v.token),[])
   const plain=token.data??''
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -119,7 +116,7 @@ function PersonalTokenRow(){
   return <tr>
     <td className="c-main"><strong>{t('Personal token')}</strong><small className="token-created">{t('For MCP clients')}</small></td>
     <td className="c-meta">
-      {token.data===null?token.error?<LoadError error={token.error} onRetry={token.reload}/>:<div className="token-row" aria-busy="true"><code className="inline-code skeleton" aria-hidden="true">bce_0000…0000</code><span className="icon-button skeleton"/></div>
+      {token.data===null?<LoadError error={token.error} onRetry={token.reload}/>
       :plain?<div className="token-row">
         <code className="inline-code" title={maskToken(plain)}>{plain.slice(0,8)}…{plain.slice(-4)}</code>
         <button type="button" className="icon-button" onClick={()=>copy(plain)} aria-label={t('Copy token')} title={t(copied?'Copied':'Copy token')}>{copied?<Check size={14}/>:<Copy size={14}/>}</button>
@@ -132,7 +129,7 @@ function PersonalTokenRow(){
     <td className="c-side">{t('Never')}</td>
     <td className="wide-only">—</td>
     <td className="c-act">
-      {!(token.data===null&&token.error)&&<button type="button" className="text-link" disabled={token.data===null||busy} onClick={()=>plain?setConfirming(true):void generate()}>{t(plain||token.data===null?'Regenerate':'Generate')}</button>}
+      {token.data!==null&&<button type="button" className="text-link" disabled={busy} onClick={()=>plain?setConfirming(true):void generate()}>{t(plain?'Regenerate':'Generate')}</button>}
       {confirming&&<ConfirmModal
         title={t('Regenerate personal token')}
         text={t('The current token stops working immediately; every MCP / BCE client using it must be updated with the new one.')}

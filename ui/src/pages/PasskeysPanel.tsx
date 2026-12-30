@@ -7,16 +7,15 @@ import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { LoadError } from '../components/LoadError'
-import { useResource } from '../hooks/useResource'
+import type { Resource } from '../hooks/useResource'
 import { formatDate } from '../lib/format'
 import { createPasskey, type CreationOptions } from '../lib/passkey'
 
 const MAX_PASSKEYS=10
 
 // PasskeysPanel lists the passkeys that can sign in to the account.
-export function PasskeysPanel(){
+export function PasskeysPanel({keys}:{keys:Resource<Passkey[]>}){
   const {t,language}=useI18n()
-  const keys=useResource(()=>api<{passkeys:Passkey[]}>('/api/v1/me/passkeys').then(v=>v.passkeys),[])
   const [adding,setAdding]=useState(false)
   const [pendingDelete,setPendingDelete]=useState<Passkey|null>(null)
   const [busy,setBusy]=useState(false)
@@ -29,13 +28,15 @@ export function PasskeysPanel(){
     finally{setBusy(false)}
   }
   const list=keys.data||[]
-  return <Panel title={t('Passkeys')} actions={<Button auto scale={.6} icon={<Plus/>} disabled={!keys.data||list.length>=MAX_PASSKEYS} onClick={()=>setAdding(true)}>{t('Add passkey')}</Button>}>
+  return <Panel title={t('Passkeys')} actions={<Button auto scale={.6} icon={<Plus/>} disabled={list.length>=MAX_PASSKEYS} onClick={()=>setAdding(true)}>{t('Add passkey')}</Button>}>
     <p className="settings-intro">{t('Sign in with your fingerprint, face or device PIN instead of a username and password. Up to {n} per account.',{n:MAX_PASSKEYS})}</p>
     {keys.error&&<LoadError error={keys.error} onRetry={keys.reload}/>}
-    {list.length>0&&<div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Passkeys')}>
+    {keys.data&&<div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Passkeys')}>
       <table className="data-table fixed-table card-table passkey-table">
         <thead><tr><th>{t('Name')}</th><th>{t('Created at')}</th><th>{t('Last used')}</th><th/></tr></thead>
-        <tbody>{list.map(key=><tr key={key.id}>
+        <tbody>{list.length===0&&<tr>
+          <td className="c-main">{t('No passkeys yet.')}</td><td/><td/><td/>
+        </tr>}{list.map(key=><tr key={key.id}>
           <td className="c-main"><strong className="cut" title={key.name}>{key.name}</strong></td>
           <td className="c-meta" data-label={t('Created at')}>{formatDate(key.created_at,language)}</td>
           <td className="c-side" data-label={t('Last used')}>{key.last_used_at?formatDate(key.last_used_at,language):t('Never used')}</td>

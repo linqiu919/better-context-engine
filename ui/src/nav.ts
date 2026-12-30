@@ -2,7 +2,7 @@ import { Activity, Archive, BarChart2, Bell, Command, Database, Search, Server, 
 import type { User } from './types'
 
 export type Page = 'overview'|'repositories'|'search'|'mcp-usage'|'account'|'users'|'analytics'|'all-repositories'|'mcp-admin'|'infrastructure'|'quota'|'announcements'|'audit'
-export type AuthState = { user:User; csrf_token:string }
+export type AuthState = { user:User; csrf_token:string; has_password:boolean; email_domains:string[]; passkey_origin:string }
 export type NavEntry = { page:Page; label:string; icon:typeof Archive }
 
 export const userNav:NavEntry[] = [
