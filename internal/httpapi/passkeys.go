@@ -206,7 +206,7 @@ func (s *Server) passkeyLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
 	s.audit(ctx, user, "auth.login", "user", user.ID, "success", map[string]any{"method": "passkey"})
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf_token": session.CSRFToken})
+	writeJSON(w, http.StatusOK, s.accountView(ctx, user, session))
 }
 
 // verifyPasskey checks the browser's answer and records the use. The user is

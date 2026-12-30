@@ -12,7 +12,7 @@ import { NoticeMenu, type Notice } from '../components/NoticeMenu'
 import { QuotaBar } from '../components/QuotaBar'
 import { Segmented } from '../components/Segmented'
 import { chartPx, chartXAxis, chartAxis, chartTooltip } from '../components/chartTheme'
-import { useResource } from '../hooks/useResource'
+import { useResource, waiting } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 import { projectStatus } from '../lib/indexState'
 import { bytes, clock, compact, formatRecent, ms, projectLabel } from '../lib/format'
@@ -40,7 +40,8 @@ export function OverviewPage({refresh,onNavigate}:{refresh:number;onNavigate:Nav
   })),[refresh])
   const quota=useResource(()=>api<QuotaStatus>('/api/v1/me/quota'),[refresh])
   const data=core.data
-  if(!data)return core.error?<LoadError error={core.error} onRetry={core.reload}/>:<Loading/>
+  if(waiting(core,quota))return <Loading/>
+  if(!data)return <LoadError error={core.error} onRetry={core.reload}/>
   const {mine,days,projects}=data
   const week=days.slice(7),before=days.slice(0,7)
   if(!projects.length&&usageTotal(days,'all')===0)return <div className="page-stack">
@@ -71,7 +72,7 @@ export function OverviewPage({refresh,onNavigate}:{refresh:number;onNavigate:Nav
     <div className="overview-row">
       <Panel title={t('Calls, last 14 days')} icon={Activity} actions={<button type="button" className="text-link" onClick={()=>onNavigate('mcp-usage')}>{t('View usage')}</button>}><UsageTrend rows={days}/></Panel>
       <Panel title={t('Today’s quota')} icon={PieChart} info={t('Daily counters reset at midnight Beijing time.')}>
-        {!quota.data?quota.error?<LoadError error={quota.error} onRetry={quota.reload}/>:<Loading/>:<QuotaList quota={quota.data}/>}
+        {quota.data?<QuotaList quota={quota.data}/>:<LoadError error={quota.error} onRetry={quota.reload}/>}
       </Panel>
     </div>
     <div className="overview-row">

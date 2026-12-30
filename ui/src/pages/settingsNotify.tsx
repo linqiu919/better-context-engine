@@ -9,9 +9,10 @@ import { SettingRow, Toggle } from '../components/SettingRow'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { Empty } from '../components/Empty'
 import { LoadError } from '../components/LoadError'
-import { useResource } from '../hooks/useResource'
+import type { Resource } from '../hooks/useResource'
 
-const PATH='/api/v1/admin/settings/notifications'
+export const NOTIFY_PATH='/api/v1/admin/settings/notifications'
+const PATH=NOTIFY_PATH
 // In hours, as the server knows them (notify.go).
 const INTERVALS=[1,6,12,24,72,168,720]
 
@@ -43,9 +44,8 @@ const TYPE_KEYS=Object.keys(TYPES) as NotifyType[]
 
 // NotifyPanels manages where alerts about exhausted model accounts go. Every
 // change here is saved on its own, outside the page's save bar.
-export function NotifyPanels(){
+export function NotifyPanels({list}:{list:Resource<NotifySettings>}){
   const {t}=useI18n()
-  const list=useResource(()=>api<NotifySettings>(PATH),[])
   const [busy,setBusy]=useState('')
   const [notice,setNotice]=useState('')
   const [error,setError]=useState('')
@@ -71,7 +71,7 @@ export function NotifyPanels(){
     setDeleting(null)
   })
 
-  if(!list.data)return list.error?<LoadError error={list.error} onRetry={list.reload}/>:<Loading/>
+  if(!list.data)return <LoadError error={list.error} onRetry={list.reload}/>
   const {channels,interval_hours:interval}=list.data
   return <>
     <Panel title={t('Low balance alerts')} icon={Bell} sub={t('When a model service refuses a request because its account is out of balance, all enabled channels are notified.')} flush>

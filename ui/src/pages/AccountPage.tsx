@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
-import { Button } from '@geist-ui/core'
+import { Button, Loading } from '@geist-ui/core'
 import { api, jsonBody } from '../api'
-import type { BceProject, QuotaStatus, User } from '../types'
+import type { AuthState } from '../nav'
+import type { ApiToken, BceProject, ManagedProject, Passkey, QuotaStatus, User } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { QuotaBar } from '../components/QuotaBar'
-import { useResource } from '../hooks/useResource'
+import { useResource, waiting, type Resource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 import { bytes, formatDate, projectLabel } from '../lib/format'
 import { AccessTokensPanel } from './AccessTokensPanel'
@@ -15,14 +16,21 @@ import { ChangeEmailModal } from './ChangeEmailModal'
 import { PasskeysPanel } from './PasskeysPanel'
 import { passkeysUsable } from '../lib/passkey'
 
-type AccountView={user:User;has_password:boolean;email_domains:string[];passkey_origin:string}
-
-export function AccountPage({user}:{user:User}){
+export function AccountPage({auth,onAccount}:{auth:AuthState;onAccount:(change:Partial<AuthState>)=>void}){
   const {t,language}=useI18n()
-  // The user prop dates from sign-in, so the email comes from the server.
-  const account=useResource(()=>api<AccountView>('/api/v1/me'),[])
-  const email=account.data?.user.email
+  const {user,has_password}=auth
+  const email=user.email
+  const admin=user.role==='admin',canUsePasskeys=has_password&&passkeysUsable(auth.passkey_origin)
   const [changingEmail,setChangingEmail]=useState(false)
+  // The account in `auth` dates from sign-in and may have changed elsewhere.
+  const account=useResource(()=>api<AuthState>('/api/v1/me').then(v=>{onAccount(v);return v}),[onAccount])
+  const quota=useResource(()=>admin?Promise.resolve(null):api<QuotaStatus>('/api/v1/me/quota'),[admin])
+  const personal=useResource(()=>api<{token:string}>('/api/v1/me/ace-token').then(v=>v.token),[])
+  const tokens=useResource(()=>api<{tokens:ApiToken[]}>('/api/v1/me/api-tokens').then(v=>v.tokens),[])
+  const projects=useResource(()=>api<{projects:ManagedProject[]}>('/api/v1/me/managed-projects').then(v=>v.projects),[])
+  const passkeys=useResource(()=>canUsePasskeys?api<{passkeys:Passkey[]}>('/api/v1/me/passkeys').then(v=>v.passkeys):Promise.resolve([]),[canUsePasskeys])
+  if(waiting(account,quota,personal,tokens,projects,passkeys))return <Loading/>
+  const onUser=(next:User)=>onAccount({user:next})
   return <>
     <PageHeader title={t('Account settings')} description={t('Local identity and session details.')}/>
     <Panel title={t('Profile')}>
@@ -30,41 +38,38 @@ export function AccountPage({user}:{user:User}){
         <span className="avatar large">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
         <div>
           <h2>{user.linuxdo_username||user.username}{user.linuxdo_id!=null&&user.trust_level!=null&&<span className="trust-badge">Lv{user.trust_level}</span>}</h2>
-          <p className="account-facts" aria-busy={!account.data}>{t('Role')}: <code className="inline-code">{t(user.role)}</code>
-            <i aria-hidden="true">·</i>{t('Email')}: <span>{account.data?email||t('Not set'):'—'}</span>
-            {account.data?.has_password?<button type="button" className="text-link strong" onClick={()=>setChangingEmail(true)}>{t(email?'Change':'Add')}</button>
-            :account.data&&<small>{t('To change it, contact the administrator.')}</small>}
+          <p className="account-facts">{t('Role')}: <code className="inline-code">{t(user.role)}</code>
+            <i aria-hidden="true">·</i>{t('Email')}: <span>{email||t('Not set')}</span>
+            {has_password?<button type="button" className="text-link strong" onClick={()=>setChangingEmail(true)}>{t(email?'Change':'Add')}</button>
+            :<small>{t('To change it, contact the administrator.')}</small>}
           </p>
           <small>{t('Created')} {formatDate(user.created_at,language)} · {t('Last active prefix')} {formatDate(user.last_active_at,language)}</small>
         </div>
       </div>
     </Panel>
     <div className="account-columns">
-      <RetrievalPrefPanel user={user}/>
+      <RetrievalPrefPanel user={user} onUser={onUser}/>
       <Panel title={t('Usage & limits')}>
-        {user.role==='admin'?<p className="settings-intro">{t('Administrator accounts are not subject to quotas.')}</p>:<QuotaUsage/>}
-        <AutoPurgeSection user={user}/>
+        {admin?<p className="settings-intro">{t('Administrator accounts are not subject to quotas.')}</p>:<QuotaUsage quota={quota}/>}
+        <AutoPurgeSection user={user} onUser={onUser}/>
       </Panel>
     </div>
-    <AccessTokensPanel admin={user.role==='admin'}/>
-    {account.data?.has_password&&passkeysUsable(account.data.passkey_origin)&&<PasskeysPanel/>}
-    {changingEmail&&account.data&&<ChangeEmailModal current={email} domains={account.data.email_domains} onClose={()=>setChangingEmail(false)}
-      onChanged={changed=>{setChangingEmail(false);account.setData(v=>v&&{...v,user:changed})}}/>}
+    <AccessTokensPanel admin={admin} personal={personal} tokens={tokens} projects={projects}/>
+    {canUsePasskeys&&<PasskeysPanel keys={passkeys}/>}
+    {changingEmail&&<ChangeEmailModal current={email} domains={auth.email_domains} onClose={()=>setChangingEmail(false)}
+      onChanged={changed=>{setChangingEmail(false);onUser(changed)}}/>}
   </>
 }
 
-// QuotaUsage draws the same bars while the usage loads, so the page does not
-// move when the numbers arrive.
-function QuotaUsage(){
+function QuotaUsage({quota:{data:quota,error,reload}}:{quota:Resource<QuotaStatus|null>}){
   const {t}=useI18n()
-  const {data:quota,error,reload}=useResource(()=>api<QuotaStatus>('/api/v1/me/quota'),[])
-  if(!quota&&error)return <LoadError error={error} onRetry={reload}/>
+  if(!quota)return <LoadError error={error} onRetry={reload}/>
   return <>
-    <div className="quota-list" aria-busy={!quota}>
-      <QuotaBar label={t('Retrieval today')} used={quota?.usage.retrieval} limit={quota?.limits.daily_retrieval}/>
-      <QuotaBar label={t('Enhance today')} used={quota?.usage.enhance} limit={quota?.limits.daily_enhance}/>
-      <QuotaBar label={t('Uploads today')} used={quota?.usage.upload} limit={quota?.limits.daily_upload}/>
-      <QuotaBar label={t('Storage')} used={quota?.usage.storage_bytes} limit={quota&&quota.limits.storage_limit_mb*1048576} format={bytes}/>
+    <div className="quota-list">
+      <QuotaBar label={t('Retrieval today')} used={quota.usage.retrieval} limit={quota.limits.daily_retrieval}/>
+      <QuotaBar label={t('Enhance today')} used={quota.usage.enhance} limit={quota.limits.daily_enhance}/>
+      <QuotaBar label={t('Uploads today')} used={quota.usage.upload} limit={quota.limits.daily_upload}/>
+      <QuotaBar label={t('Storage')} used={quota.usage.storage_bytes} limit={quota.limits.storage_limit_mb*1048576} format={bytes}/>
     </div>
     <p className="quota-note">{t('Daily counters reset at midnight Beijing time. Storage is a standing limit.')}</p>
   </>
@@ -72,26 +77,16 @@ function QuotaUsage(){
 
 // RetrievalPrefPanel: per-user cap on how many tokens one MCP retrieval may
 // return (PATCH /api/v1/me/settings); the server clamps every retrieval to it.
-function RetrievalPrefPanel({user}:{user:User}){
+function RetrievalPrefPanel({user,onUser}:{user:User;onUser:(user:User)=>void}){
   const {t}=useI18n()
   const [value,setValue]=useState(user.max_output_tokens||6400)
   const [busy,setBusy]=useState(false)
   const [saved,setSaved]=useState(false)
   const [error,setError]=useState('')
-  // The user prop comes from the auth state App loaded once at sign-in; a
-  // save here never updates that copy, so a remount (every menu switch)
-  // would re-initialize from the stale value — save 8000, switch away and
-  // back, see the old number again. Refetch the authoritative value on
-  // mount; the prop only seeds the input until this lands.
-  useEffect(()=>{
-    let alive=true
-    api<{user:User}>('/api/v1/me').then(v=>{if(alive&&v.user.max_output_tokens)setValue(v.user.max_output_tokens)}).catch(()=>{})
-    return()=>{alive=false}
-  },[])
   const save=async()=>{
     setBusy(true);setSaved(false);setError('')
     try{
-      await api('/api/v1/me/settings',{method:'PATCH',...jsonBody({max_output_tokens:value})})
+      onUser((await api<{user:User}>('/api/v1/me/settings',{method:'PATCH',...jsonBody({max_output_tokens:value})})).user)
       setSaved(true)
     }catch(e){setError((e as Error).message)}
     finally{setBusy(false)}
@@ -123,23 +118,17 @@ type PurgePreview={projects:BceProject[];storage_bytes:number}
 // sweeps hourly). It sits under the quota bars, so it stays one row tall and
 // saves on change: switching on or picking a window that already catches
 // projects first previews them and asks for confirmation.
-function AutoPurgeSection({user}:{user:User}){
+function AutoPurgeSection({user,onUser}:{user:User;onUser:(user:User)=>void}){
   const {t}=useI18n()
-  const [days,setDays]=useState(user.auto_purge_days||0)
+  const days=user.auto_purge_days||0
   const [pending,setPending]=useState<{days:number;preview:PurgePreview}|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  // Same stale-prop problem as RetrievalPrefPanel: refetch the saved value.
-  useEffect(()=>{
-    let alive=true
-    api<{user:User}>('/api/v1/me').then(v=>{if(alive)setDays(v.user.auto_purge_days||0)}).catch(()=>{})
-    return()=>{alive=false}
-  },[])
   const persist=async(next:number)=>{
     setBusy(true);setError('')
     try{
-      await api('/api/v1/me/settings',{method:'PATCH',...jsonBody({auto_purge_days:next})})
-      setDays(next);setPending(null)
+      onUser((await api<{user:User}>('/api/v1/me/settings',{method:'PATCH',...jsonBody({auto_purge_days:next})})).user)
+      setPending(null)
     }catch(e){setError((e as Error).message)}
     finally{setBusy(false)}
   }

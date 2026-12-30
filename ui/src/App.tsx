@@ -54,7 +54,17 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
   // Latest undismissed announcement, shown once as a popup after sign-in;
   // dismissing it is recorded server-side until a newer one is published.
   const [announcement,setAnnouncement]=useState<Announcement|null>(null)
-  useEffect(()=>{api<AuthState>('/api/v1/me').then(v=>{setCSRF(v.csrf_token);setAuth(v)}).catch(()=>setAuth(null)).finally(()=>setLoading(false))},[])
+  // The first screen waits for both, so names, links and sign-in buttons do not
+  // drop in one after another.
+  useEffect(()=>{
+    void Promise.all([
+      api<AuthState>('/api/v1/me').then(v=>{setCSRF(v.csrf_token);setAuth(v)}).catch(()=>setAuth(null)),
+      api<AuthConfig>('/api/v1/auth/config').then(v=>{setAuthCfg(v);site.setSite(v)}).catch(()=>{}),
+    ]).then(()=>setLoading(false))
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[])
+  const signedIn=!!auth
+  const updateAccount=useCallback((change:Partial<AuthState>)=>setAuth(v=>v&&{...v,...change}),[])
   // Any authenticated request returning 401 drops local session state and sends
   // the user back to #login so expired sessions never leave broken console screens.
   useEffect(()=>{
@@ -70,12 +80,11 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
     })
     return()=>setUnauthorizedHandler(null)
   },[])
-  useEffect(()=>{if(!auth){setAnnouncement(null);return};let alive=true;api<{announcement:Announcement|null}>('/api/v1/me/announcement').then(v=>{if(alive)setAnnouncement(v.announcement)}).catch(()=>{});return()=>{alive=false}},[auth])
+  useEffect(()=>{if(!signedIn){setAnnouncement(null);return};let alive=true;api<{announcement:Announcement|null}>('/api/v1/me/announcement').then(v=>{if(alive)setAnnouncement(v.announcement)}).catch(()=>{});return()=>{alive=false}},[signedIn])
   const dismissAnnouncement=()=>{if(!announcement)return;const id=announcement.id;setAnnouncement(null);api('/api/v1/me/announcement/dismiss',{method:'POST',...jsonBody({id})}).catch(()=>{})}
   // Topbar bell: reopen the latest announcement on demand — ?latest=1 skips
   // the dismissal filter, since dismissing only silences the sign-in popup.
   const showLatestAnnouncement=()=>{api<{announcement:Announcement|null}>('/api/v1/me/announcement?latest=1').then(v=>{if(v.announcement)setAnnouncement(v.announcement)}).catch(()=>{})}
-  useEffect(()=>{api<AuthConfig>('/api/v1/auth/config').then(v=>{setAuthCfg(v);site.setSite(v)}).catch(()=>{})},[])
   // Leaving a page with unsaved edits asks first. Back/Forward has already
   // moved the hash by then, so the current page is put back until confirmed.
   const unsaved=useRef(false)
@@ -93,7 +102,7 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
   // Indexing and project events stay immediate. Events sent while the stream
   // was down are not replayed, so every reconnect triggers one refresh.
   useEffect(()=>{
-    if(!auth)return
+    if(!signedIn)return
     setLive('connecting')
     const update=()=>setRefresh(v=>v+1);let last=0;let timer:number|undefined
     const throttled=()=>{if(timer!==undefined)return;const wait=Math.max(0,last+15000-Date.now());timer=window.setTimeout(()=>{timer=undefined;last=Date.now();update()},wait)}
@@ -134,7 +143,7 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
     }
     connect()
     return()=>{disposed=true;stream?.close();window.clearTimeout(retry);if(timer!==undefined)window.clearTimeout(timer)}
-  },[auth])
+  },[signedIn])
   // One active rail + hover fill slides across both nav sections. Called
   // before the early returns; the deps re-measure once the shell mounts.
   const navGlide=useGlide<HTMLDivElement>('.nav-item',[page,auth?.user.role,entry,loading,language])
@@ -206,7 +215,7 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
           </ToolGroup>
         </div>
       </header>
-      <div className={`page-container page-${shown}`}><ErrorBoundary resetKey={shown}><PageContent page={shown} auth={auth} refresh={refresh} onNavigate={navigate} onDirty={onDirty}/></ErrorBoundary></div>
+      <div className={`page-container page-${shown}`}><ErrorBoundary resetKey={shown}><PageContent page={shown} auth={auth} refresh={refresh} onAccount={updateAccount} onNavigate={navigate} onDirty={onDirty}/></ErrorBoundary></div>
     </main>
     {announcement&&<div className="modal-backdrop"><div className="modal-card announcement-card" role="dialog" aria-modal="true" aria-label={t('Announcement')}>
       <span className="announcement-kicker"><Bell size={13}/>{t('Announcement')}</span>

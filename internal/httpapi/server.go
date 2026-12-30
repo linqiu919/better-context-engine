@@ -416,7 +416,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.clearLoginFailures(r.Context(), req.Username)
 	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
 	s.audit(r.Context(), user, "auth.login", "user", user.ID, "success", nil)
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf_token": session.CSRFToken})
+	writeJSON(w, http.StatusOK, s.accountView(r.Context(), user, session))
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -428,11 +428,15 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// me describes the signed-in account; email_domains lists the providers it may
-// change its email to.
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	user := currentUser(r)
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf_token": currentSession(r).CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(r.Context()), "passkey_origin": s.passkeyOrigin()})
+	writeJSON(w, http.StatusOK, s.accountView(r.Context(), currentUser(r), currentSession(r)))
+}
+
+// accountView describes the signed-in account. Every way to sign in answers
+// with it, so the console knows what the account page offers before it opens.
+// email_domains lists the providers the account may change its email to.
+func (s *Server) accountView(ctx context.Context, user domain.User, session domain.Session) map[string]any {
+	return map[string]any{"user": user, "csrf_token": session.CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(ctx), "passkey_origin": s.passkeyOrigin()}
 }
 
 // updateMySettings lets a user edit their own preferences: the per-retrieval

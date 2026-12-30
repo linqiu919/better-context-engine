@@ -121,14 +121,6 @@ body {
   }
 }
 
-/* Placeholder of a value still loading: it keeps the value's own size. */
-.skeleton, .skeleton * { color: transparent !important; user-select: none; }
-.skeleton { border-color: transparent; border-radius: 4px; background: var(--surface-2); pointer-events: none; }
-@media (prefers-reduced-motion: no-preference) {
-  .skeleton { animation: skeleton 1.4s ease-in-out infinite; }
-}
-@keyframes skeleton { 50% { opacity: .45; } }
-
 /* Motion primitives ("跳跃" / functional motion, after wxad.design/abc).
    Glide: one shared highlight per group (hooks/useGlide). Pills sit at
    z-index -1 inside an isolated container, so they paint above the
@@ -2124,7 +2116,6 @@ code::after {
 .code-row > div:first-child { flex: 1; min-width: 0; }
 .code-row .code-btn { flex-shrink: 0; min-width: 96px !important; }
 .turnstile-box { min-height: 65px; display: flex; justify-content: center; }
-.turnstile-box:empty { min-height: 0; }
 /* 第三方登录分隔线与 LinuxDo 入口按钮（中性纸面样式，与 brand-btn 同语言） */
 .login-divider { display: flex; align-items: center; gap: 10px; color: var(--faint); font-size: 11px; }
 .login-divider::before, .login-divider::after { content: ''; flex: 1; border-top: 1px solid var(--line); }

@@ -16,7 +16,7 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { usePaged } from '../hooks/usePaged'
 import { useLeaving } from '../hooks/useLeaving'
 import { formatRecent } from '../lib/format'
-import { useResource } from '../hooks/useResource'
+import { useResource, waiting } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 
 type Draft={title:string;content:string}
@@ -64,6 +64,7 @@ export function AnnouncementsPage(){
     }catch(e){setDeleteError(t((e as Error).message))}
     finally{setDeleting(false)}
   }
+  if(waiting(list))return <Loading/>
   const latest=items?.[0]?.id
   return <>
     <PageHeader title={t('Announcements')}/>
@@ -76,7 +77,7 @@ export function AnnouncementsPage(){
     </Panel>
     <Panel title={t('Published announcements')} icon={List} flush actions={notice&&<span className="test-passed" role="status">{notice}</span>}>
       {list.error&&<div className="panel-note"><LoadError error={list.error} onRetry={list.reload}/></div>}
-      {!items?!list.error&&<div className="panel-note"><Loading/></div>:items.length===0?<Empty title={t('No announcements yet.')} text={t('Published announcements will be listed here.')}/>:<>
+      {items&&(items.length===0?<Empty title={t('No announcements yet.')} text={t('Published announcements will be listed here.')}/>:<>
         <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Published announcements')}>
           <table className="data-table fixed-table announcement-table">
             <thead><tr><th>{t('Title')}</th><th>{t('Publisher')}</th><th>{t('Published at')}</th><th className="num">{t('Action')}</th></tr></thead>
@@ -93,7 +94,7 @@ export function AnnouncementsPage(){
           </table>
         </div>
         <Pagination total={pager.total} page={pager.page} onChange={pager.setPage}/>
-      </>}
+      </>)}
     </Panel>
     {viewing&&<div className="modal-backdrop" onClick={()=>setViewing(null)}><div className="modal-card announcement-card" role="dialog" aria-modal="true" aria-label={t('Announcement')} onClick={e=>e.stopPropagation()}>
       <span className="announcement-kicker"><Bell size={13}/>{t('Announcement')}</span>

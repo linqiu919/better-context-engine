@@ -588,5 +588,5 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
 	s.audit(r.Context(), user, "auth.register", "user", user.ID, "success", map[string]any{"ip": ip})
-	writeJSON(w, http.StatusOK, map[string]any{"user": user, "csrf_token": session.CSRFToken})
+	writeJSON(w, http.StatusOK, s.accountView(r.Context(), user, session))
 }

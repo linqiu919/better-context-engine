@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { Filter, GitMerge } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
-import type { ConfigRevision, OAuthSettings, RetrievalSettings, SystemSettings } from '../types'
+import type { ConfigRevisions, NotifySettings, OAuthSettings, RetrievalSettings, SystemSettings } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
@@ -13,12 +13,12 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { useSite } from '../components/Site'
 import { keyEditsPayload, type KeyEdits } from '../components/ApiKeysField'
 import { LoadError } from '../components/LoadError'
-import { useResource } from '../hooks/useResource'
+import { useResource, waiting } from '../hooks/useResource'
 import { CompanyPanel, LinksPanel, SwitchesPanel, type SiteDraft } from './settingsGeneral'
 import { OAuthPanels, SignupPanel, type OAuthDraft } from './settingsAuth'
-import { NotifyPanels } from './settingsNotify'
+import { NOTIFY_PATH, NotifyPanels } from './settingsNotify'
 import { invalidOverrides, ModelPanels } from './settingsModels'
-import { ConfigRevisionsPanel } from './ConfigRevisionsPanel'
+import { ConfigRevisionsPanel, REVISIONS_PATH } from './ConfigRevisionsPanel'
 import { DEFAULT_RRF_DRAFT, isDefaultRRFWeights, rrfWeightsToDraft, validateRRFWeights, type RRFWeightDraft, type RRFWeightKey } from '../lib/rrfWeights'
 
 type Tab='general'|'auth'|'models'|'tuning'|'notify'|'history'
@@ -95,6 +95,9 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
   const system=useResource(()=>api<SystemSettings>('/api/v1/admin/settings/system'),[])
   const applySystem=(next:SystemSettings)=>{system.setData(next);setSite(next)}
   const oauth=useResource(()=>api<OAuthSettings>('/api/v1/admin/settings/oauth'),[])
+  const notify=useResource(()=>api<NotifySettings>(NOTIFY_PATH),[])
+  const revisions=useResource(()=>api<ConfigRevisions>(REVISIONS_PATH),[])
+  const pending=revisions.data?.pending||[]
   // The configuration as last saved, which every edit is compared with.
   const [stored,setStored]=useState<RetrievalSettings|null>(null)
   const loaded=useResource(()=>api<RetrievalSettings>('/api/v1/admin/settings/retrieval').then(v=>{setStored(v);return v}),[])
@@ -105,7 +108,6 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
   // ones to remove and what to add, and the server edits the stored list.
   const [keyEdits,setKeyEdits]=useState<KeyEdits>({})
   const [rrfDraft,setRrfDraft]=useState<RRFWeightDraft|null>(null)
-  const [pending,setPending]=useState<ConfigRevision[]>([])
   const [busy,setBusy]=useState(false)
   const [saved,setSaved]=useState(false)
   const [error,setError]=useState('')
@@ -185,14 +187,15 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
         for(const name of API_KEYS)delete payload[name]
         payload.key_edits=changedKeys
         const next=await api<RetrievalSettings>('/api/v1/admin/settings/retrieval',{method:'PATCH',...jsonBody(payload)})
-        setSettings(next);setStored(next);setRrfDraft(null);setKeyEdits({})
+        setSettings(next);setStored(next);setRrfDraft(null);setKeyEdits({});revisions.reload()
       }
       setSaved(true)
     }catch(e){setError(t((e as Error).message))}
     finally{setBusy(false)}
   }
 
-  if(!settings||!stored)return loaded.error?<LoadError error={loaded.error} onRetry={loaded.reload}/>:<Loading/>
+  if(waiting(loaded,system,oauth,notify,revisions))return <Loading/>
+  if(!settings||!stored)return <LoadError error={loaded.error} onRetry={loaded.reload}/>
   const comma=language==='zh'?'、':', '
   const label=(name:string)=>name==='rrf_weights'?t('RRF fusion weights'):name in FIELDS?t(FIELDS[name as FieldKey][1]):name
   const names=dirtyKeys.slice(0,NAMES_SHOWN).map(key=>t(FIELDS[key][1])).join(comma)
@@ -210,12 +213,12 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
       })}/>}
       tabs={<Tabs value={tab} label={t('System settings')} onChange={open} items={[item('general','General'),item('auth','Login'),item('models','Model services'),item('tuning','Search tuning'),item('notify','Notifications'),item('history','Change history',pending.length)]}/>}/>
     <div className={`settings-column ${tab}`}>
-      {tab==='general'&&(!system.data?system.error?<LoadError error={system.error} onRetry={system.reload}/>:<Loading/>:<>
+      {tab==='general'&&(!system.data?<LoadError error={system.error} onRetry={system.reload}/>:<>
         <CompanyPanel {...site}/><LinksPanel {...site}/>
         <SwitchesPanel settings={system.data} onChange={applySystem}/>
       </>)}
       {tab==='auth'&&system.data&&<SignupPanel {...site}/>}
-      {tab==='auth'&&(!oauth.data?oauth.error?<LoadError error={oauth.error} onRetry={oauth.reload}/>:<Loading/>
+      {tab==='auth'&&(!oauth.data?<LoadError error={oauth.error} onRetry={oauth.reload}/>
         :<OAuthPanels value={{...oauth.data,client_secret:'',...oauthDraft}} stored={oauth.data} changed={key=>dirty.has(`oauth_${key}`)} onChange={patch=>{setOAuthDraft(current=>({...current,...patch}));edited()}}/>)}
       {tab==='models'&&<ModelPanels settings={settings} stored={stored} keyEdits={keyEdits} dirty={dirty} update={update} onKeyEdit={(name,edit)=>{setKeyEdits(current=>({...current,[name]:edit}));edited()}}/>}
       {tab==='tuning'&&<>
@@ -242,9 +245,8 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
             <SettingRow key={key} inline label={t(label)} hint={t(hint)} changed={dirty.has(key)}><Toggle label={t(label)} checked={settings[key]} onChange={on=>update(key,on)}/></SettingRow>)}
         </Panel>
       </>}
-      {tab==='notify'&&<NotifyPanels/>}
-      {/* Mounted on every tab: its pending proposals drive the badge above. */}
-      <div hidden={tab!=='history'}><ConfigRevisionsPanel version={settings.version||''} label={label} onApplied={adopt} onPending={setPending}/></div>
+      {tab==='notify'&&<NotifyPanels list={notify}/>}
+      {tab==='history'&&<ConfigRevisionsPanel loaded={revisions} label={label} onApplied={adopt}/>}
     </div>
     {(unsaved||saved)&&<div className="save-bar" role="region" aria-label={t('Unsaved changes')}><div>
       {unsaved?<p><strong>{t('{n} unsaved',{n:dirtyKeys.length})}</strong><span>{dirtyKeys.length>NAMES_SHOWN?t('{names} and more',{names}):names}</span>{error&&<em role="alert">{error}</em>}</p>
