@@ -686,7 +686,15 @@ const zh:Record<string,string> = {
   'at most 20 notification channels can be added':'最多添加 20 个通知渠道',
   'notification channel not found':'通知渠道不存在，请刷新页面',
   'target address is not allowed':'不允许使用该地址',
-  'target host is not allowed':'不允许使用该地址'
+  'target host is not allowed':'不允许使用该地址',
+  'Branches unused for more than 7 days: {n}.':'{n} 个分支超过 7 天没用过，',
+  'Other branches of the same projects are still in use.':'同项目的其他分支仍在使用。',
+  'Don\'t remind me for 30 days':'30 天内不再提醒',
+  'Review and clean up':'查看并清理',
+  '{n}d unused':'{n} 天未用',
+  'Clean up unused branches':'清理久未使用的分支',
+  'Only the index in BCE is deleted; your local code and Git branches are untouched. A branch is indexed again on its next search.':'只删除 BCE 里的索引，不影响本地代码和 Git 分支。以后再检索时会重新索引。',
+  'Delete {n}':'删除 {n} 个'
 }
 
 const I18nContext=createContext<I18nContextValue|null>(null)
