@@ -19,6 +19,9 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/store"
 )
 
+// recentUpdates is how many index updates the overview page lists.
+const recentUpdates = 5
+
 func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	// scope=me narrows the latency profile to the caller's own searches; it
 	// never takes a user ID, so nobody can read another user's samples.
@@ -30,6 +33,23 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
+	}
+	if latencyUser != "" {
+		site := s.latencyProfile(r.Context(), "")
+		overview.Site = &site
+		jobs, err := s.store.ListJobs(r.Context(), latencyUser, false, 50)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		for _, j := range jobs {
+			if len(overview.RecentUpdates) == recentUpdates {
+				break
+			}
+			if j.Status == domain.JobFailed || j.FilesAdded+j.FilesUpdated+j.FilesDeleted > 0 {
+				overview.RecentUpdates = append(overview.RecentUpdates, j)
+			}
+		}
 	}
 	writeJSON(w, 200, overview)
 }
@@ -836,6 +856,27 @@ func (s *Server) authorizedRepo(w http.ResponseWriter, r *http.Request) (domain.
 	return repo, true
 }
 
+// latencyProfile covers one user's searches, or everyone's when userID is empty.
+func (s *Server) latencyProfile(ctx context.Context, userID string) domain.LatencyProfile {
+	since := time.Now().Add(-24 * time.Hour)
+	var metrics []domain.MetricPoint
+	if userID != "" {
+		metrics, _ = s.store.UserMetrics(ctx, userID, "search_latency_ms", since, 10000)
+	} else {
+		metrics, _ = s.store.Metrics(ctx, "", "search_latency_ms", since, 10000)
+	}
+	values := make([]float64, 0, len(metrics))
+	for _, m := range metrics {
+		values = append(values, m.Value)
+	}
+	p := domain.LatencyProfile{SearchP50MS: percentile(values, .5), SearchP95MS: percentile(values, .95), SearchP99MS: percentile(values, .99)}
+	if len(metrics) > 96 {
+		metrics = metrics[len(metrics)-96:]
+	}
+	p.LatencyPoints = metrics
+	return p
+}
+
 // latencyUser, when set, limits the latency profile to that user's searches;
 // empty keeps the site-wide profile.
 func (s *Server) buildOverview(ctx context.Context, owner string, all bool, latencyUser string) (domain.Overview, error) {
@@ -884,24 +925,7 @@ func (s *Server) buildOverview(ctx context.Context, owner string, all bool, late
 			o.FailedJobs++
 		}
 	}
-	since := time.Now().Add(-24 * time.Hour)
-	var metrics []domain.MetricPoint
-	if latencyUser != "" {
-		metrics, _ = s.store.UserMetrics(ctx, latencyUser, "search_latency_ms", since, 10000)
-	} else {
-		metrics, _ = s.store.Metrics(ctx, "", "search_latency_ms", since, 10000)
-	}
-	values := make([]float64, 0, len(metrics))
-	for _, m := range metrics {
-		values = append(values, m.Value)
-	}
-	o.SearchP50MS = percentile(values, .5)
-	o.SearchP95MS = percentile(values, .95)
-	o.SearchP99MS = percentile(values, .99)
-	if len(metrics) > 96 {
-		metrics = metrics[len(metrics)-96:]
-	}
-	o.LatencyPoints = metrics
+	o.LatencyProfile = s.latencyProfile(ctx, latencyUser)
 	if all {
 		users, _ := s.store.ListUsers(ctx)
 		o.ActiveUsers = len(users)
