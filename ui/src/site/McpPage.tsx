@@ -60,7 +60,7 @@ export function McpPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}){
       </section>
       <section className="mcp-section">
         <span className="section-eyebrow">{t('MCP tools')}</span>
-        <h2>{t('Retrieval and enhancement, each in its place')}</h2>
+        <h2>{t('Retrieval, enhancement and cleanup')}</h2>
         <article className="tool-doc">
           <header><code>search_context</code><p>{t('Search the codebase with natural language — ask where something lives or how it works.')}</p></header>
           <div className="param-table">
@@ -79,6 +79,16 @@ export function McpPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}){
             <div className="param-row"><span><code>project_root_path</code></span><span>string</span><span>{t('No')}</span></div>
           </div>
           <div className="tool-sample">{t('"fix the login failure" → a full prompt with the right files and line numbers')}</div>
+        </article>
+        <article className="tool-doc">
+          <header><code>delete_branch_index</code><p>{t('Delete the index of a finished branch to free storage. Local code and Git branches are untouched; main, dev, test, release and similar branches are protected.')}</p></header>
+          <div className="param-table">
+            <div className="param-row param-head"><span>{t('Parameter')}</span><span>{t('Type')}</span><span>{t('Required')}</span></div>
+            <div className="param-row"><span><code>project_root_path</code></span><span>string</span><span>{t('Yes')}</span></div>
+            <div className="param-row"><span><code>name</code></span><span>string</span><span>{t('Yes')}</span></div>
+            <div className="param-row"><span><code>branch</code></span><span>string</span><span>{t('Yes')}</span></div>
+          </div>
+          <div className="tool-sample">{t('"feat/login is merged, clean up its BCE index"')}</div>
         </article>
       </section>
       <section className="mcp-section">

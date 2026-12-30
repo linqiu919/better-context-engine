@@ -1,4 +1,4 @@
-import { createContext, useContext, useMemo, useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useMemo, useState } from 'react'
 
 export type Language = 'en' | 'zh'
 type I18nContextValue = { language:Language; setLanguage:(language:Language)=>void; toggleLanguage:()=>void; t:(key:string, values?:Record<string,string|number>)=>string }
@@ -101,7 +101,7 @@ const zh:Record<string,string> = {
   'MCP server page':'MCP 服务页','MCP server · Written in Rust':'MCP 服务 · Rust 实现',
   'Open documentation':'打开文档','Ecosystem plugins':'生态插件',
   'The purpose-built MCP client for the BCE engine.':'bce-tool 是为 BCE 引擎量身定制的 MCP 工具。',
-  'View configuration':'查看配置','MCP tools':'MCP 工具','Retrieval and enhancement, each in its place':'检索与增强，各司其职',
+  'View configuration':'查看配置','MCP tools':'MCP 工具','Retrieval, enhancement and cleanup':'检索、增强与清理','Delete the index of a finished branch to free storage. Local code and Git branches are untouched; main, dev, test, release and similar branches are protected.':'删除已完成分支的索引，释放存储空间。不影响本地代码和 Git 分支；main、dev、test、release 等分支受保护。','"feat/login is merged, clean up its BCE index"':'「feat/login 已经合并，清理它的 BCE 索引」',
   'Search the codebase with natural language — ask where something lives or how it works.':'用自然语言检索代码库——直接问它在哪里、如何工作。',
   'Rewrite a rough prompt with retrieved codebase context and recent conversation history, so the model starts with the right files in view.':'结合检索到的代码库上下文与近期会话历史重写粗略提问，让模型在回答前已看到正确的文件。',
   'Parameter':'参数','Type':'类型','Required':'必填','Yes':'是','No':'否','"Where is user authentication handled?"':'「用户认证在哪里处理？」',
@@ -204,7 +204,7 @@ const zh:Record<string,string> = {
   'For MCP clients':'用于 MCP 客户端',
   'Generate':'生成',
   'Regenerate personal token':'重新生成个人令牌',
-  'New access token':'新建访问令牌',
+  'New access token':'新建访问令牌','This creates a restricted token. Each account has one personal token, for MCP clients: copy or regenerate it in the first row of the list.':'这里新建的是受限令牌。个人令牌供 MCP 客户端使用，每个账号只有一个，请在列表第一行复制或重新生成。',
   'Revoke access token':'吊销访问令牌',
   'Copy your access token':'复制访问令牌',
   'Purpose':'用途',
@@ -619,7 +619,9 @@ const zh:Record<string,string> = {
   'New accounts':'新账号',
   'The window a new account starts with. Existing accounts keep theirs, and every user can change it in account settings.':'新账号默认的闲置天数。已有账号不受影响，用户可在账户设置中自行调整。',
   'Projects are being indexed; try again shortly.':'项目正在建立索引，请稍后再试',
-  'More':'更多',
+  'More':'更多','Protect':'保护','Unprotect':'取消保护','Protected':'受保护',
+  'Stop agents from deleting this project':'禁止 Agent 删除此项目','Allow agents to delete this project':'允许 Agent 删除此项目',
+  'You protected this project; agents cannot delete it.':'你已将此项目设为受保护，Agent 不能删除。','This branch is protected by default; agents cannot delete it.':'此分支默认受保护，Agent 不能删除。',
   'Failed':'失败',
   'View reason':'查看原因',
   'Hide reason':'收起原因',
@@ -709,5 +711,5 @@ const zh:Record<string,string> = {
 }
 
 const I18nContext=createContext<I18nContextValue|null>(null)
-export function LocaleProvider({children}:{children:React.ReactNode}){const [language,setLanguageState]=useState<Language>(()=>(localStorage.getItem('bce-language') as Language)||'zh');const setLanguage=(next:Language)=>{localStorage.setItem('bce-language',next);document.documentElement.lang=next==='zh'?'zh-CN':'en';setLanguageState(next)};const value=useMemo<I18nContextValue>(()=>({language,setLanguage,toggleLanguage:()=>setLanguage(language==='zh'?'en':'zh'),t:(key,values)=>{let result=language==='zh'?(zh[key]||key):key;for(const [name,value] of Object.entries(values||{})){result=result.replace(`{${name}}`,String(value))};return result}}),[language]);return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>}
+export function LocaleProvider({children}:{children:React.ReactNode}){const [language,setLanguageState]=useState<Language>(()=>(localStorage.getItem('bce-language') as Language)||'zh');const setLanguage=(next:Language)=>{localStorage.setItem('bce-language',next);setLanguageState(next)};useLayoutEffect(()=>{document.documentElement.lang=language==='zh'?'zh-CN':'en'},[language]);const value=useMemo<I18nContextValue>(()=>({language,setLanguage,toggleLanguage:()=>setLanguage(language==='zh'?'en':'zh'),t:(key,values)=>{let result=language==='zh'?(zh[key]||key):key;for(const [name,value] of Object.entries(values||{})){result=result.replace(`{${name}}`,String(value))};return result}}),[language]);return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>}
 export function useI18n(){const value=useContext(I18nContext);if(!value)throw new Error('LocaleProvider missing');return value}

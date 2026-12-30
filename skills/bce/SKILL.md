@@ -1,6 +1,6 @@
 ---
 name: bce
-description: Codebase retrieval with Better Context Engine (BCE). Searches the current project with hybrid lexical + structural + semantic retrieval and returns the relevant files, line ranges and snippets. Use when you need to locate where something lives, trace a call chain, or understand unfamiliar code before editing — prefer it over grep for natural-language, cross-file or cross-language questions. Also rewrites a rough prompt into a precise one grounded in the codebase.
+description: Codebase retrieval with Better Context Engine (BCE). Searches the current project with hybrid lexical + structural + semantic retrieval and returns the relevant files, line ranges and snippets. Use when you need to locate where something lives, trace a call chain, or understand unfamiliar code before editing — prefer it over grep for natural-language, cross-file or cross-language questions. Also rewrites a rough prompt into a precise one grounded in the codebase, and deletes the index of a finished branch on request.
 compatibility: Requires Node.js (npx) and network access to a BCE service. Environment variables BCE_BASE_URL and BCE_TOKEN must be set. Local searches require a Git repository (not needed when passing --project-id).
 metadata:
   author: better-context-engine
@@ -119,6 +119,26 @@ cd <project-root> && npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TO
 ```
 
 Use the printed text as the task statement before you start working.
+
+## Delete a finished branch's index
+
+Every branch you search from keeps its own index in BCE. When the user asks to
+clean up a merged or abandoned branch, run this from a checkout that stays
+(usually the main one):
+
+```bash
+cd <project-root> && npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TOKEN" --delete-branch "<branch>" --project-name "<repository folder name>"
+```
+
+- Only the index on the BCE server is deleted; local files, Git branches and
+  worktrees stay as they are.
+- Only do this when the user asks. A branch still in use is uploaded again in
+  full on its next search.
+- `main`, `master`, `develop`, `dev`, `test`, `staging`, `prod`, `release` and
+  similar branches, the default branch, the checked-out branch, a project's only
+  branch and any project the user protected in the console are refused. Do not
+  work around it: tell the user what the refusal says.
+- Needs the personal `bce_` token and bce-tool newer than 0.0.12.
 
 ## Notes
 

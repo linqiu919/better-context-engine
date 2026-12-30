@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { UserPlus } from '@geist-ui/icons'
+import { Key, Mail, Pause, Play, Sliders, UserPlus } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { QuotaSettings, Role, User } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
+import { RowActions } from '../components/RowMenu'
 import { Status } from '../components/Status'
 import { Empty } from '../components/Empty'
 import { Pagination } from '../components/Pagination'
@@ -138,12 +139,14 @@ export function UsersPage(){
                 <span title={t('Uploads today')}><i className="dot-upload"/>{user.upload_today||0}/{eff.daily_upload}</span>
               </div>}</td>
             <td className="mid-only">{formatDate(user.last_active_at,language)}</td>
-            <td className="c-act"><div className="text-actions">
-              <button type="button" className="text-link" onClick={()=>setEditingEmail(user)}>{t('Email')}</button>
-              {user.role!=='admin'&&<>{limits&&<button type="button" className="text-link" onClick={()=>setEditingQuota(user)}>{t('Quota')}</button>}
-              <button type="button" className="text-link" onClick={()=>{setPendingReset(user);setResetError('')}}>{t('Reset')}</button>
-              <button type="button" className="text-link" disabled={!!toggling} onClick={()=>void toggle(user)}>{t(user.disabled?'Enable':'Disable')}</button></>}
-            </div></td>
+            <td className="c-act"><RowActions max={2} items={[
+              {label:t('Email'),icon:<Mail/>,onAction:()=>setEditingEmail(user)},
+              ...(user.role==='admin'?[]:[
+                ...(limits?[{label:t('Quota'),icon:<Sliders/>,onAction:()=>setEditingQuota(user)}]:[]),
+                {label:t('Reset'),icon:<Key/>,onAction:()=>{setPendingReset(user);setResetError('')}},
+                {label:t(user.disabled?'Enable':'Disable'),icon:user.disabled?<Play/>:<Pause/>,disabled:!!toggling,onAction:()=>void toggle(user)},
+              ]),
+            ]}/></td>
           </tr>
         })}</tbody>
       </table>

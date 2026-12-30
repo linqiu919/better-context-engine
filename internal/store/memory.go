@@ -769,7 +769,7 @@ func (m *Memory) BCEProjectRefs(_ context.Context, userID string) ([]domain.BCEP
 	defer m.mu.RUnlock()
 	refs := []domain.BCEProjectRef{}
 	for _, pr := range m.bceProjs[userID] {
-		refs = append(refs, domain.BCEProjectRef{Name: pr.Name, Branch: pr.Branch, Worktree: pr.Worktree, SnapshotID: pr.SnapshotID})
+		refs = append(refs, domain.BCEProjectRef{Name: pr.Name, Branch: pr.Branch, Worktree: pr.Worktree, Protected: pr.Protected, SnapshotID: pr.SnapshotID})
 	}
 	sort.Slice(refs, func(i, j int) bool {
 		if refs[i].Name != refs[j].Name {
@@ -783,6 +783,17 @@ func (m *Memory) DeleteBCEProject(_ context.Context, userID, name, branch string
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.bceProjs[userID], bceKey(name, branch))
+	return nil
+}
+func (m *Memory) SetBCEProjectProtected(_ context.Context, userID, name, branch string, protected bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pr, ok := m.bceProjs[userID][bceKey(name, branch)]
+	if !ok {
+		return ErrNotFound
+	}
+	pr.Protected = protected
+	m.bceProjs[userID][bceKey(name, branch)] = pr
 	return nil
 }
 func (m *Memory) UserHeldBlobNames(_ context.Context, userID string, names []string) (map[string]bool, error) {
@@ -934,7 +945,8 @@ func (m *Memory) SaveBCEProject(_ context.Context, userID string, ref domain.BCE
 	if m.bceProjs[userID] == nil {
 		m.bceProjs[userID] = map[string]domain.BCEProject{}
 	}
-	m.bceProjs[userID][bceKey(ref.Name, ref.Branch)] = domain.BCEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, SnapshotID: ref.SnapshotID, UpdatedAt: time.Now()}
+	key := bceKey(ref.Name, ref.Branch)
+	m.bceProjs[userID][key] = domain.BCEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, Protected: m.bceProjs[userID][key].Protected, SnapshotID: ref.SnapshotID, UpdatedAt: time.Now()}
 	return nil
 }
 func (m *Memory) EnsureBCEProject(_ context.Context, userID string, ref domain.BCEProjectRef) (bool, error) {

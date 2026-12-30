@@ -1,13 +1,24 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { Button } from '@geist-ui/core'
 import { ChevronDown } from '@geist-ui/icons'
 import { useI18n } from '../i18n'
 
-export type RowAction={label:string;danger?:boolean;disabled?:boolean;onAction:()=>void}
+export type RowAction={label:string;icon:React.ReactNode;title?:string;danger?:boolean;disabled?:boolean;loading?:boolean;onAction:()=>void}
+
+// RowActions are the buttons at the end of a table row. The most used ones stay
+// in the row; more than `max` keep the rest in a menu.
+export function RowActions({items,max=3}:{items:RowAction[];max?:number}){
+  const shown=items.length>max?max-1:items.length
+  return <div className="row-actions">
+    {items.slice(0,shown).map(i=><Button key={i.label} auto scale={.62} ghost type={i.danger?'error':'default'} icon={i.icon} title={i.title} loading={i.loading} disabled={i.disabled} onClick={i.onAction}>{i.label}</Button>)}
+    {items.length>shown&&<RowMenu items={items.slice(shown)}/>}
+  </div>
+}
 
 // RowMenu holds the actions a table row has no room for. The list is fixed and
 // rendered on <body>, because table cells and their wrapper clip.
-export function RowMenu({items}:{items:RowAction[]}){
+function RowMenu({items}:{items:RowAction[]}){
   const {t}=useI18n()
   const trigger=useRef<HTMLButtonElement>(null),list=useRef<HTMLUListElement>(null)
   const [open,setOpen]=useState(false)
@@ -32,9 +43,9 @@ export function RowMenu({items}:{items:RowAction[]}){
     }
   },[open])
   return <>
-    <button ref={trigger} type="button" className="text-link row-menu-trigger" aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{t('More')}<ChevronDown size={12}/></button>
+    <Button ref={trigger} auto scale={.62} ghost iconRight={<ChevronDown/>} aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{t('More')}</Button>
     {open&&createPortal(<ul ref={list} className="row-menu">{items.map(i=><li key={i.label}>
-      <button type="button" className={i.danger?'danger':undefined} disabled={i.disabled} onClick={()=>{setOpen(false);i.onAction()}}>{i.label}</button>
+      <button type="button" className={i.danger?'danger':undefined} disabled={i.disabled} title={i.title} onClick={()=>{setOpen(false);i.onAction()}}>{i.icon}{i.label}</button>
     </li>)}</ul>,document.body)}
   </>
 }

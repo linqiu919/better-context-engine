@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { Button, Loading, Select } from '@geist-ui/core'
-import { Bell, Send } from '@geist-ui/icons'
+import { Bell, Edit2, Send, Trash2 } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { NotifyChannel, NotifySettings, NotifyTest, NotifyType } from '../types'
 import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'
+import { RowActions } from '../components/RowMenu'
 import { SettingRow, Toggle } from '../components/SettingRow'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { Empty } from '../components/Empty'
@@ -92,11 +93,11 @@ export function NotifyPanels({list}:{list:Resource<NotifySettings>}){
               <td className="c-main"><div className="cell-line"><strong title={title(c)}>{title(c)}</strong>{c.name&&<small>{t(TYPES[c.type].label)}</small>}</div></td>
               <td className="c-meta" title={c.target}><code>{c.target}</code></td>
               <td className="c-side"><Toggle label={t('Enable {name}',{name:title(c)})} checked={c.enabled} disabled={!!busy} onChange={enabled=>void patch(`toggle-${c.id}`,`${PATH}/channels/${c.id}`,{enabled})}/></td>
-              <td className="c-act num"><div className="text-actions">
-                <button type="button" className="text-link" disabled={!!busy} onClick={()=>void test(c)}>{t(busy===`test-${c.id}`?'Sending…':'Test')}</button>
-                <button type="button" className="text-link" onClick={()=>setEditing(c)}>{t('Edit')}</button>
-                <button type="button" className="text-link danger" onClick={()=>{setError('');setDeleting(c)}}>{t('Delete')}</button>
-              </div></td>
+              <td className="c-act num"><RowActions items={[
+                {label:t('Test'),icon:<Send/>,loading:busy===`test-${c.id}`,disabled:!!busy,onAction:()=>void test(c)},
+                {label:t('Edit'),icon:<Edit2/>,onAction:()=>setEditing(c)},
+                {label:t('Delete'),icon:<Trash2/>,danger:true,onAction:()=>{setError('');setDeleting(c)}},
+              ]}/></td>
             </tr>)}</tbody>
           </table>
         </div>}

@@ -397,16 +397,20 @@ type BCEProject struct {
 	// per (name, branch) so sibling worktrees and branches of a repository
 	// stay apart; Worktree marks a linked `git worktree` checkout. Both are
 	// empty/false for rows archived by older or stock ACE clients.
-	Branch        string    `json:"branch,omitempty"`
-	Worktree      bool      `json:"worktree,omitempty"`
-	OwnerID       string    `json:"owner_id,omitempty"`
-	OwnerUsername string    `json:"owner_username,omitempty"`
-	SnapshotID    string    `json:"snapshot_id"`
-	FileCount     int       `json:"file_count"`
-	ChunkCount    int       `json:"chunk_count"`
-	EmbeddedCount int       `json:"embedded_count"`
-	StorageBytes  int64     `json:"storage_bytes"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Branch   string `json:"branch,omitempty"`
+	Worktree bool   `json:"worktree,omitempty"`
+	// Protected is the owner's switch against deletion by agents;
+	// BranchProtected marks a branch agents never delete, see protectedBranch.
+	Protected       bool      `json:"protected,omitempty"`
+	BranchProtected bool      `json:"branch_protected,omitempty"`
+	OwnerID         string    `json:"owner_id,omitempty"`
+	OwnerUsername   string    `json:"owner_username,omitempty"`
+	SnapshotID      string    `json:"snapshot_id"`
+	FileCount       int       `json:"file_count"`
+	ChunkCount      int       `json:"chunk_count"`
+	EmbeddedCount   int       `json:"embedded_count"`
+	StorageBytes    int64     `json:"storage_bytes"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // BCEProjectRef is the identity + checkpoint pointer of one archived BCE
@@ -415,6 +419,7 @@ type BCEProjectRef struct {
 	Name       string
 	Branch     string
 	Worktree   bool
+	Protected  bool
 	SnapshotID string
 }
 

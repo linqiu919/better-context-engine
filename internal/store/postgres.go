@@ -1595,7 +1595,7 @@ func (p *Postgres) EnsureBCEProject(ctx context.Context, userID string, ref doma
 	return n > 0, nil
 }
 func (p *Postgres) BCEProjectRefs(ctx context.Context, userID string) ([]domain.BCEProjectRef, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT project_name, branch, worktree, snapshot_id FROM user_ace_projects WHERE user_id=$1 ORDER BY project_name, branch`, userID)
+	rows, err := p.db.QueryContext(ctx, `SELECT project_name, branch, worktree, protected, snapshot_id FROM user_ace_projects WHERE user_id=$1 ORDER BY project_name, branch`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1603,7 +1603,7 @@ func (p *Postgres) BCEProjectRefs(ctx context.Context, userID string) ([]domain.
 	refs := []domain.BCEProjectRef{}
 	for rows.Next() {
 		var ref domain.BCEProjectRef
-		if err := rows.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.SnapshotID); err != nil {
+		if err := rows.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.Protected, &ref.SnapshotID); err != nil {
 			return nil, err
 		}
 		refs = append(refs, ref)
@@ -1613,6 +1613,16 @@ func (p *Postgres) BCEProjectRefs(ctx context.Context, userID string) ([]domain.
 func (p *Postgres) DeleteBCEProject(ctx context.Context, userID, name, branch string) error {
 	_, err := p.db.ExecContext(ctx, `DELETE FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch)
 	return err
+}
+func (p *Postgres) SetBCEProjectProtected(ctx context.Context, userID, name, branch string, protected bool) error {
+	r, err := p.db.ExecContext(ctx, `UPDATE user_ace_projects SET protected=$4 WHERE user_id=$1 AND project_name=$2 AND branch=$3`, userID, name, branch, protected)
+	if err != nil {
+		return err
+	}
+	if n, _ := r.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 // userSnapshotsSQL selects every snapshot user $1 holds through a project
 // row: MCP-archived projects and published managed projects alike.
@@ -1967,7 +1977,7 @@ func (p *Postgres) listBCEProjects(ctx context.Context, userID, modelID string) 
 		filter = ` WHERE p.user_id=$1`
 		args = append(args, userID)
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT p.user_id, u.username, p.project_name, p.branch, p.worktree, p.snapshot_id, p.updated_at
+	rows, err := p.db.QueryContext(ctx, `SELECT p.user_id, u.username, p.project_name, p.branch, p.worktree, p.protected, p.snapshot_id, p.updated_at
 		FROM user_ace_projects p JOIN users u ON u.id=p.user_id`+filter+` ORDER BY p.updated_at DESC`, args...)
 	if err != nil {
 		return nil, err
@@ -1978,7 +1988,7 @@ func (p *Postgres) listBCEProjects(ctx context.Context, userID, modelID string) 
 	seen := map[string]bool{}
 	for rows.Next() {
 		var pr domain.BCEProject
-		if err := rows.Scan(&pr.OwnerID, &pr.OwnerUsername, &pr.Name, &pr.Branch, &pr.Worktree, &pr.SnapshotID, &pr.UpdatedAt); err != nil {
+		if err := rows.Scan(&pr.OwnerID, &pr.OwnerUsername, &pr.Name, &pr.Branch, &pr.Worktree, &pr.Protected, &pr.SnapshotID, &pr.UpdatedAt); err != nil {
 			return nil, err
 		}
 		if pr.SnapshotID != "" && !seen[pr.SnapshotID] {
@@ -2691,6 +2701,7 @@ CREATE TABLE IF NOT EXISTS user_checkpoints (user_id text PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS user_ace_projects (user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, project_name text NOT NULL, branch text NOT NULL DEFAULT '', worktree boolean NOT NULL DEFAULT false, snapshot_id text NOT NULL, updated_at timestamptz NOT NULL, PRIMARY KEY(user_id,project_name,branch));
 ALTER TABLE user_ace_projects ADD COLUMN IF NOT EXISTS branch text NOT NULL DEFAULT '';
 ALTER TABLE user_ace_projects ADD COLUMN IF NOT EXISTS worktree boolean NOT NULL DEFAULT false;
+ALTER TABLE user_ace_projects ADD COLUMN IF NOT EXISTS protected boolean NOT NULL DEFAULT false;
 -- Pre-branch deployments keyed rows by (user, name); widen the key once so
 -- sibling branches/worktrees of one repository get their own rows. The
 -- table holds one row per project, so the key rebuild is instantaneous.

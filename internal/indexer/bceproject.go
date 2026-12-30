@@ -36,7 +36,9 @@ type WorkspaceMeta struct {
 	SnapshotID string
 }
 
-func clipName(v string) string {
+// ClipName normalizes a client-reported project name or branch to the form its
+// row is stored under.
+func ClipName(v string) string {
 	v = strings.TrimSpace(v)
 	if r := []rune(v); len(r) > maxReportedNameLen {
 		v = string(r[:maxReportedNameLen])
@@ -86,9 +88,9 @@ func isAutoName(name string) bool {
 // branch rows a git-aware client created; at worst an older client moves
 // the snapshot pointer of the branch it most resembles.
 func (s *Service) ArchiveBCEProject(ctx context.Context, userID, snapshotID string, ws WorkspaceMeta, added, deleted int) {
-	name, branch, worktree := clipName(ws.Name), "", ws.Git && ws.Worktree
+	name, branch, worktree := ClipName(ws.Name), "", ws.Git && ws.Worktree
 	if ws.Git {
-		branch = clipName(ws.Branch)
+		branch = ClipName(ws.Branch)
 	}
 	// Fast path: when a named client searches the exact snapshot already
 	// archived under (name, branch, worktree) with no blob changes, skip the
@@ -125,11 +127,13 @@ func (s *Service) ArchiveBCEProject(ctx context.Context, userID, snapshotID stri
 	case !ws.Git:
 		adopt(func(r domain.BCEProjectRef) bool { return r.Branch != "" })
 	}
+	protected := false
 	for _, prev := range matched {
 		if prev.Name == name && prev.Branch == branch {
 			continue
 		}
 		if isAutoName(prev.Name) || (ws.Git && prev.Branch == "") {
+			protected = protected || prev.Protected
 			_ = s.store.DeleteBCEProject(ctx, userID, prev.Name, prev.Branch)
 			// The row's activity history follows it to the new label, so a
 			// later purge of (name, branch) removes it too instead of
@@ -138,6 +142,9 @@ func (s *Service) ArchiveBCEProject(ctx context.Context, userID, snapshotID stri
 		}
 	}
 	_ = s.store.SaveBCEProject(ctx, userID, domain.BCEProjectRef{Name: name, Branch: branch, Worktree: worktree, SnapshotID: snapshotID})
+	if protected {
+		_ = s.store.SetBCEProjectProtected(ctx, userID, name, branch, true)
+	}
 	if added+deleted > 0 {
 		now := time.Now()
 		_ = s.store.CreateJob(ctx, domain.IndexJob{
@@ -156,13 +163,13 @@ func (s *Service) ArchiveBCEProject(ctx context.Context, userID, snapshotID stri
 // No-op when the client reports no name or the row already exists; failures
 // are swallowed — visibility must never break uploads.
 func (s *Service) EnsurePendingBCEProject(ctx context.Context, userID string, ws WorkspaceMeta) {
-	name := clipName(ws.Name)
+	name := ClipName(ws.Name)
 	if name == "" || userID == "" {
 		return
 	}
 	ref := domain.BCEProjectRef{Name: name, Worktree: ws.Git && ws.Worktree}
 	if ws.Git {
-		ref.Branch = clipName(ws.Branch)
+		ref.Branch = ClipName(ws.Branch)
 	}
 	created, err := s.store.EnsureBCEProject(ctx, userID, ref)
 	if err == nil && created {

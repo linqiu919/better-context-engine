@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { Box, GitBranch, Info, Plus, Search } from '@geist-ui/icons'
+import { BookOpen, Box, Clock, Folder, GitBranch, Info, Plus, RefreshCw, Search, Settings, Shield, ShieldOff, Trash2 } from '@geist-ui/icons'
 import { ApiError, api, jsonBody } from '../api'
 import type { BceProject, GitPolicy, ManagedProject, ProjectRow } from '../types'
 import { useI18n } from '../i18n'
@@ -19,7 +19,7 @@ import { IdleBranchesModal } from '../components/IdleBranchesModal'
 import { useGlide } from '../hooks/useGlide'
 import { ProjectGuideModal } from '../components/ProjectGuideModal'
 import { ProjectFilesDrawer } from '../components/ProjectFilesDrawer'
-import { RowMenu, type RowAction } from '../components/RowMenu'
+import { RowActions, type RowAction } from '../components/RowMenu'
 import { BranchField, GitProbeBar, GitSyncModal, SYNC_INTERVALS, WebhookRevealModal, gitPolicyHint, syncIntervalLabel, useGitProbe } from '../components/GitSyncModal'
 import { bytes, compact, formatDate, projectLabel } from '../lib/format'
 
@@ -71,7 +71,8 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
   const [gitModal,setGitModal]=useState<{project:ProjectRow;tab:'settings'|'history'}|null>(null)
   const [webhookReveal,setWebhookReveal]=useState<{id:string;title:string;secret:string}|null>(null)
   const [syncingID,setSyncingID]=useState('')
-  const [syncError,setSyncError]=useState('')
+  const [actionError,setActionError]=useState('')
+  const [protecting,setProtecting]=useState('')
   const [creating,setCreating]=useState(false)
   const [pendingDelete,setPendingDelete]=useState<ProjectRow|null>(null)
   const [deleting,setDeleting]=useState(false)
@@ -98,11 +99,11 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
   const projectPath=(p:ProjectRow)=>isManaged(p)?`/api/v1/me/managed-projects/${encodeURIComponent(p.id||'')}`:`/api/v1/me/ace-projects/${encodeURIComponent(p.name)}${p.branch?`?branch=${encodeURIComponent(p.branch)}`:''}`
   const triggerSync=async(p:ProjectRow)=>{
     if(!p.id||syncingID)return
-    setSyncingID(p.id);setSyncError('')
+    setSyncingID(p.id);setActionError('')
     try{
       await api(`/api/v1/me/managed-projects/${encodeURIComponent(p.id)}/sync`,{method:'POST'})
       list.reload()
-    }catch(e){setSyncError(t((e as Error).message))}
+    }catch(e){setActionError(t((e as Error).message))}
     finally{setSyncingID('')}
   }
   // Empty snapshot_id = placeholder row while the first upload is in flight
@@ -111,20 +112,27 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     const s=projectStatus(p)
     return s?<span className={`status-pill ${s.tone}`} title={s.tone==='bad'?p.git?.last_error:undefined}><i className={`status-dot ${s.tone}`}/><em>{t(s.label)}{s.pct!==undefined&&` ${s.pct}%`}</em></span>:<>—</>
   }
-  // The most used actions stay in the row; a row with more than three keeps the
-  // rest in a menu.
+  // Protection only stops agents. Branches they never delete need no switch.
+  const toggleProtection=async(p:ProjectRow)=>{
+    const key=rowKey(p)
+    if(protecting)return
+    setProtecting(key);setActionError('')
+    try{
+      await api(`/api/v1/me/ace-projects/${encodeURIComponent(p.name)}/protection${p.branch?`?branch=${encodeURIComponent(p.branch)}`:''}`,{method:'PUT',...jsonBody({protected:!p.protected})})
+      setProjects(ps=>ps&&ps.map(o=>rowKey(o)===key?{...o,protected:!p.protected}:o))
+    }catch(e){setActionError(t((e as Error).message))}
+    finally{setProtecting('')}
+  }
   const rowActions=(p:ProjectRow)=>{
     const git=isManaged(p)&&p.git,items:RowAction[]=[]
-    if(git)items.push({label:t('Sync'),disabled:git.status==='syncing'||git.status==='queued'||syncingID===p.id,onAction:()=>void triggerSync(p)})
-    if(isManaged(p)&&!git)items.push({label:t('Connect'),onAction:()=>setGuideProject(p)})
-    items.push({label:t('Files'),disabled:!p.snapshot_id,onAction:()=>setFilesProject(p)})
-    if(git)items.push({label:t('Sync history'),onAction:()=>setGitModal({project:p,tab:'history'})},{label:t('Sync settings'),onAction:()=>setGitModal({project:p,tab:'settings'})},{label:t('Connect'),onAction:()=>setGuideProject(p)})
-    items.push({label:t('Delete'),danger:true,disabled:rows.leaving===rowKey(p),onAction:()=>setPendingDelete(p)})
-    const shown=items.length>3?2:items.length
-    return <div className="text-actions">
-      {items.slice(0,shown).map(i=><button key={i.label} type="button" className={`text-link${i.danger?' danger':''}`} disabled={i.disabled} onClick={i.onAction}>{i.label}</button>)}
-      {items.length>shown&&<RowMenu items={items.slice(shown)}/>}
-    </div>
+    const guide:RowAction={label:t('Connect'),icon:<BookOpen/>,onAction:()=>setGuideProject(p)}
+    if(git)items.push({label:t('Sync'),icon:<RefreshCw/>,loading:syncingID===p.id,disabled:git.status==='syncing'||git.status==='queued'||syncingID===p.id,onAction:()=>void triggerSync(p)})
+    if(isManaged(p)&&!git)items.push(guide)
+    items.push({label:t('Files'),icon:<Folder/>,disabled:!p.snapshot_id,onAction:()=>setFilesProject(p)})
+    if(git)items.push({label:t('Sync history'),icon:<Clock/>,onAction:()=>setGitModal({project:p,tab:'history'})},{label:t('Sync settings'),icon:<Settings/>,onAction:()=>setGitModal({project:p,tab:'settings'})},guide)
+    if(!isManaged(p)&&!p.branch_protected)items.push({label:t(p.protected?'Unprotect':'Protect'),icon:p.protected?<ShieldOff/>:<Shield/>,title:t(p.protected?'Allow agents to delete this project':'Stop agents from deleting this project'),loading:protecting===rowKey(p),disabled:!!protecting,onAction:()=>void toggleProtection(p)})
+    items.push({label:t('Delete'),icon:<Trash2/>,danger:true,disabled:rows.leaving===rowKey(p),onAction:()=>setPendingDelete(p)})
+    return <RowActions items={items}/>
   }
   const indexing=(projects||[]).some(p=>['uploading','indexing'].includes(indexState(p).kind))
   if(!projects)return list.error?<LoadError error={list.error} onRetry={list.reload}/>:<Loading/>
@@ -140,7 +148,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
       </label>
     </div>
     {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
-    {syncError&&<p className="form-error">{syncError}</p>}
+    {actionError&&<p className="form-error">{actionError}</p>}
     {showIdle&&<div className="idle-bar">
       <i className="status-dot warn"/>
       <p><strong>{t('Branches unused for more than 7 days: {n}.',{n:idle.length})}</strong>{language==='en'&&' '}{t('Other branches of the same projects are still in use.')}</p>
@@ -162,9 +170,10 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
         <tbody ref={rows.ref}>{paged.map(p=><tr key={rowKey(p)} data-key={rowKey(p)} className={rows.leaving===rowKey(p)?'row-leaving':undefined}>
           <td className="c-main"><div className="repo-name"><span className="repo-icon"><Box size={15}/></span><div>
             <span className="repo-title"><strong title={p.name}>{p.name}</strong>{isManaged(p)&&(p.git?<span className="source-badge git" title={t('Remote Git')}>Git</span>:<span className="source-badge" title={t('Push sync')}>Push</span>)}</span>
-            {(p.branch||p.worktree||p.commit)&&<small className="repo-meta">
+            {(p.branch||p.worktree||p.commit||p.protected)&&<small className="repo-meta">
               {p.branch&&<><GitBranch size={10}/><span title={p.branch}>{p.branch}</span></>}
               {p.worktree&&<span className="worktree-badge" title={t('Linked git worktree')}>worktree</span>}
+              {(p.protected||p.branch_protected&&p.branch)&&<span className="protected-tag" title={t(p.protected?'You protected this project; agents cannot delete it.':'This branch is protected by default; agents cannot delete it.')}><Shield size={10}/>{t('Protected')}</span>}
               {idleDays.has(p)&&<span className="idle-tag">{t('{n}d unused',{n:idleDays.get(p)!})}</span>}
               {p.commit&&<code className="commit-sha" title={p.commit}>{p.commit.slice(0,7)}</code>}
             </small>}
