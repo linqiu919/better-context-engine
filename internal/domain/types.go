@@ -575,6 +575,19 @@ const (
 	ScopeConfigWrite = "config_write" // also change and reset it
 )
 
+// Passkey is one WebAuthn credential that signs its owner in without a
+// password. ID is the credential ID in base64url; Credential is the record the
+// WebAuthn library needs to verify it (public key, flags, signature counter) as
+// JSON and is written back after every sign-in.
+type Passkey struct {
+	ID         string     `json:"id"`
+	UserID     string     `json:"-"`
+	Name       string     `json:"name"`
+	Credential string     `json:"-"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+}
+
 // APIToken is a restricted, revocable "bcek_" token. Only the sha256 of the
 // plaintext is stored; the plaintext is returned once, at creation. An empty
 // ProjectIDs list grants every managed project of the owner.

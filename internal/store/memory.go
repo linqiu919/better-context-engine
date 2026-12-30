@@ -43,6 +43,7 @@ type Memory struct {
 	bceUsage   map[string]*domain.BCEUsage             // key: userID|day|endpoint
 	bceProjs   map[string]map[string]domain.BCEProject // userID -> bceKey(name, branch) -> archive
 	quotaUsage map[string]int64                        // key: userID|day|kind
+	passkeys   map[string]domain.Passkey               // credential ID -> passkey
 	apiTokens  map[string]domain.APIToken              // token ID -> token
 	managed        map[string]domain.ManagedProject        // project ID -> project (OwnerID set)
 	managedGit     map[string]domain.ManagedProjectGit     // project ID -> remote Git sync config
@@ -60,7 +61,7 @@ func NewMemory() *Memory {
 		evalCases: map[string]domain.EvalCase{}, userCkpts: map[string]string{}, bceUsage: map[string]*domain.BCEUsage{},
 		bceProjs: map[string]map[string]domain.BCEProject{}, quotaUsage: map[string]int64{},
 		announces: map[string]domain.Announcement{}, annDismiss: map[string]string{},
-		apiTokens: map[string]domain.APIToken{}, managed: map[string]domain.ManagedProject{},
+		apiTokens: map[string]domain.APIToken{}, passkeys: map[string]domain.Passkey{}, managed: map[string]domain.ManagedProject{},
 		managedGit: map[string]domain.ManagedProjectGit{}, managedGitRuns: map[string][]domain.ManagedGitSyncRun{},
 		gitLease: map[string]time.Time{},
 	}

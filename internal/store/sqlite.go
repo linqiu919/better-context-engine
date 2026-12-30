@@ -385,6 +385,8 @@ func (s *SQLite) reclaimQuietly(ctx context.Context) {
 // version but ignore an extra table, so a rollback keeps working.
 const sqliteAdditions = `
 CREATE TABLE IF NOT EXISTS config_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS user_passkeys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, credential TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER);
+CREATE INDEX IF NOT EXISTS user_passkeys_user_idx ON user_passkeys(user_id);
 `
 
 // sqliteSchema keeps Postgres' table and column names. In blobs and the vector

@@ -4,7 +4,7 @@ export type User = { id:string; username:string; role:Role; disabled:boolean; em
 // address hides its link.
 export type SiteView = { company_name:string; company_icon:string; docs_url:string; ecosystem_url:string; github_url:string; nav_mcp:boolean; nav_skill:boolean }
 // oauth_name is set while the OAuth2 login is on.
-export type AuthConfig = SiteView & { registration_enabled:boolean; turnstile_site_key:string; oauth_name?:string; oauth_linuxdo?:boolean; email_domains?:string[]; version?:string }
+export type AuthConfig = SiteView & { registration_enabled:boolean; turnstile_site_key:string; oauth_name?:string; oauth_linuxdo?:boolean; passkey_origin?:string; email_domains?:string[]; version?:string }
 export type QuotaSettings = { storage_limit_mb:number; daily_retrieval:number; daily_enhance:number; daily_upload:number; rpm_retrieval:number; rpm_upload:number; rpm_enhance:number }
 // QuotaPageSettings adds the idle-project window new accounts start with.
 export type QuotaPageSettings = QuotaSettings & { default_auto_purge_days:number }
@@ -28,6 +28,7 @@ export type ManagedProject = BceProject & { id:string; kind:'managed'; commit:st
 // ProjectRow is one row of the merged project list: an MCP project, or a managed one.
 export type ProjectRow = BceProject & { id?:string; kind?:'managed'; commit?:string; published_at?:string; git?:ManagedProjectGit }
 export type ApiScope = 'search' | 'ingest' | 'config_read' | 'config_write'
+export type Passkey = { id:string; name:string; created_at:string; last_used_at?:string }
 export type ApiToken = { id:string; name:string; token_prefix:string; scopes:ApiScope[]; project_ids:string[]; expires_at?:string; last_used_at?:string; created_at:string }
 export type ProjectDirStat = { path:string; file_count:number; size_bytes:number; noisy?:boolean; note?:string }
 export type ProjectFileStat = { path:string; size_bytes:number; chunk_count:number; embedded_count:number; noisy?:boolean; noise_reason?:string }

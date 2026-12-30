@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Button, Input } from '@geist-ui/core'
-import { Key } from '@geist-ui/icons'
+import { Key, UserCheck } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { AuthConfig } from '../types'
 import { useI18n } from '../i18n'
 import type { AuthState } from '../nav'
 import { LoginShell } from './LoginShell'
 import { Turnstile } from './Turnstile'
+import { passkeysUsable, signWithPasskey, type RequestOptions } from '../lib/passkey'
 
 // Whitelist of fixed OAuth error codes sent by the login callback.
 // Arbitrary query strings are ignored to prevent URL text spoofing / phishing.
@@ -28,7 +29,7 @@ const OAUTH_ERRORS:Record<string,string>={
 
 export function Login({onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{onLogin:(a:AuthState)=>void;onBack:()=>void;onRegister:()=>void;cfg:AuthConfig|null;dark:boolean;toggleTheme:()=>void}){
   const {t}=useI18n()
-  const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false)
+  const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState<false|'password'|'passkey'>(false)
   const [tsToken,setTsToken]=useState(''),[tsReset,setTsReset]=useState(0)
   // A failed OAuth round trip lands back here with a fixed code in oauth_error;
   // surface only whitelisted reasons and clean the URL.
@@ -44,9 +45,18 @@ export function Login({onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{onLogin:
     // `disabled`, so both guards live here. Success unmounts this screen.
     e.preventDefault()
     if(busy||(!!cfg?.turnstile_site_key&&!tsToken))return
-    setBusy(true);setError('')
+    setBusy('password');setError('')
     try{onLogin(await api<AuthState>('/api/v1/auth/login',{method:'POST',...jsonBody({username,password,turnstile_token:tsToken})}))}
     catch(e){setError((e as Error).message);setTsToken('');setTsReset(v=>v+1);setBusy(false)}
+  }
+  const passkey=passkeysUsable(cfg?.passkey_origin)
+  const passkeySignIn=async()=>{
+    if(busy)return
+    setBusy('passkey');setError('')
+    try{
+      const credential=await signWithPasskey(await api<RequestOptions>('/api/v1/auth/passkey/options',{method:'POST'}))
+      onLogin(await api<AuthState>('/api/v1/auth/passkey',{method:'POST',...jsonBody({credential})}))
+    }catch(e){setError((e as Error).message);setBusy(false)}
   }
   return <LoginShell onBack={onBack} dark={dark} toggleTheme={toggleTheme} onSubmit={submit}>
     <span className="login-fields-title">{t('Sign in')}</span>
@@ -55,8 +65,9 @@ export function Login({onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{onLogin:
     <Input.Password crossOrigin="" width="100%" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}>{t('Password')}</Input.Password>
     {cfg?.turnstile_site_key&&<Turnstile siteKey={cfg.turnstile_site_key} dark={dark} onToken={tok=>{setTsToken(tok);if(tok&&error==='Human verification failed to load, please refresh and retry')setError('')}} onLoadError={()=>setError('Human verification failed to load, please refresh and retry')} resetSignal={tsReset}/>}
     {error&&<p className="form-error" role="alert">{t(error)}</p>}
-    <Button htmlType="submit" type="secondary" className="brand-btn" width="100%" loading={busy} disabled={!!cfg?.turnstile_site_key&&!tsToken}>{t('Sign in')}</Button>
-    {cfg?.oauth_name&&<div className="login-divider"><span>{t('or')}</span></div>}
+    <Button htmlType="submit" type="secondary" className="brand-btn" width="100%" loading={busy==='password'} disabled={busy==='passkey'||(!!cfg?.turnstile_site_key&&!tsToken)}>{t('Sign in')}</Button>
+    {(cfg?.oauth_name||passkey)&&<div className="login-divider"><span>{t('or')}</span></div>}
+    {passkey&&<button type="button" className="oauth-btn" disabled={!!busy} onClick={()=>void passkeySignIn()}><UserCheck size={16}/>{t('Sign in with a passkey')}</button>}
     {cfg?.oauth_name&&<a className="oauth-btn" href="/api/v1/auth/oauth">{cfg.oauth_linuxdo?<img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>:<Key size={16}/>}{t('Sign in with {name}',{name:cfg.oauth_name})}</a>}
     {cfg?.registration_enabled&&<p className="login-alt">{t('No account yet?')} <button type="button" className="login-link" onClick={onRegister}>{t('Create account')}</button></p>}
   </LoginShell>

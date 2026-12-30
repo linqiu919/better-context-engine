@@ -96,7 +96,7 @@ BCE ships an embedded console (`go:embed`, English & Chinese, light & dark theme
 
 - **Retrieval & caching** – RRF hybrid recall, cross-encoder reranking, stateless `path_prefix`/`exclude_paths` filters, `<more_candidates>` truncated-hit clues, request single-flight coalescing, and optional Redis snapshot-level result caching.
 - **Indexing & lifecycle** – tree-sitter AST chunking (8 language grammars, method-level, regex/window fallback), model-isolated vector storage with automatic backfill on model switch, and idle project cleanup (60 days by default; admins set the default for new accounts under "Quota & rate limits", and users can adjust or turn it off).
-- **Access & security** – ace-tool-rs-compatible endpoints (`/blobs/missing`, `/batch-upload`, `/checkpoint-blobs`, `/agents/codebase-retrieval`, `/prompt-enhancer`), personal (`bce_`) and scoped access (`bcek_`) tokens stored as SHA-256, per-user RPM/daily/storage quotas, optional email-code sign-up (Turnstile, domain allowlist) & LinuxDo OAuth, Argon2id passwords, CSRF protection, RBAC, and audit log.
+- **Access & security** – ace-tool-rs-compatible endpoints (`/blobs/missing`, `/batch-upload`, `/checkpoint-blobs`, `/agents/codebase-retrieval`, `/prompt-enhancer`), personal (`bce_`) and scoped access (`bcek_`) tokens stored as SHA-256, per-user RPM/daily/storage quotas, optional email-code sign-up (Turnstile, domain allowlist) & LinuxDo OAuth, Argon2id passwords, passkeys, CSRF protection, RBAC, and audit log.
 - **Stack at a glance** – Go 1.26 (CGO, tree-sitter) + embedded React 17 console · PostgreSQL 16 + pgvector, or SQLite (experimental), with optional Redis · multi-arch Docker image (`amd64` / `arm64`, port `18181`) · ecosystem: [bce-tool](https://github.com/linqiu919/bce-tool-rs) (MCP / CLI) and [dsh-bce](https://github.com/linqiu919/dsh-bce) (DeepSeek Harness prompt enhancer).
 
 ---
@@ -310,7 +310,7 @@ When enabled, a term expansion may finish after the search returns, up to 5 seco
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `BCE_PUBLIC_URL` | empty | Public base URL (e.g. `https://bce.example.com`), used for OAuth callbacks |
+| `BCE_PUBLIC_URL` | empty | Public base URL (e.g. `https://bce.example.com`), used for OAuth callbacks. Passkeys need it to be an HTTPS domain and stop working when the domain changes |
 | `SMTP_HOST` / `SMTP_PORT` | `smtp.gmail.com` / `587` | Mail server for sign-up verification codes |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | empty | Mail account; email sign-up stays hidden until set |
 | `SMTP_FROM` | `SMTP_USERNAME` | Sender address |

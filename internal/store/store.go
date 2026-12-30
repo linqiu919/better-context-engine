@@ -252,6 +252,15 @@ type Store interface {
 	APITokenByHash(context.Context, string) (domain.APIToken, error)
 	TouchAPIToken(ctx context.Context, id string, at time.Time) error
 
+	// Passkeys. ListPasskeys returns the user's own, newest first. UsePasskey
+	// records a sign-in: the updated credential and its time. It and
+	// DeletePasskey return ErrNotFound when the passkey is gone.
+	CreatePasskey(context.Context, domain.Passkey) error
+	ListPasskeys(ctx context.Context, userID string) ([]domain.Passkey, error)
+	UsePasskey(ctx context.Context, id, credential string, at time.Time) error
+	DeletePasskey(ctx context.Context, userID, id string) error
+	DeleteUserPasskeys(ctx context.Context, userID string) error
+
 	// Managed projects: CI-published indexes addressed by ID. They count
 	// toward UserHeldBlobNames, UserStorageBytes and BCEProjectTotals, and
 	// their snapshots are protected from PurgeBCESnapshot and orphan GC, but
