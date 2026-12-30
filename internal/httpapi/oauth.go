@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +37,123 @@ const (
 	linuxdoPath          = "/api/v1/auth/linuxdo"
 	oauthStateCookie     = "bce_oauth_state"
 )
+
+// linuxdoSettings is the LinuxDo login as set in the console.
+type linuxdoSettings struct {
+	Enabled  bool   `json:"enabled"`
+	ClientID string `json:"client_id"`
+
+	secret string
+}
+
+func (s *Server) linuxdoSettings(ctx context.Context) (linuxdoSettings, error) {
+	values, err := s.store.GetSettings(ctx)
+	if err != nil {
+		return linuxdoSettings{}, err
+	}
+	if _, ok := values["linuxdo_enabled"]; !ok {
+		// Nothing saved yet, or importLinuxdoEnv has not run.
+		c := linuxdoSettings{Enabled: true, ClientID: s.config.LinuxDoClientID, secret: s.config.LinuxDoClientSecret}
+		c.Enabled = s.linuxdoReady(c)
+		return c, nil
+	}
+	return linuxdoSettings{Enabled: values["linuxdo_enabled"] == "true", ClientID: values["linuxdo_client_id"], secret: values["linuxdo_client_secret"]}, nil
+}
+
+func (s *Server) saveLinuxdoSettings(ctx context.Context, c linuxdoSettings) error {
+	return s.store.SetSettings(ctx, map[string]string{
+		"linuxdo_enabled":       strconv.FormatBool(c.Enabled),
+		"linuxdo_client_id":     c.ClientID,
+		"linuxdo_client_secret": c.secret,
+	})
+}
+
+// importLinuxdoEnv moves the credentials of the environment variables, the only
+// place for them before v0.5.6, to the console once they work. From then on the
+// console decides.
+func (s *Server) importLinuxdoEnv(ctx context.Context) {
+	values, err := s.store.GetSettings(ctx)
+	if err == nil {
+		if _, ok := values["linuxdo_enabled"]; ok {
+			if values["linuxdo_enabled"] == "true" && values["linuxdo_client_secret"] == "" {
+				s.logger.Warn("LinuxDo login is off: its client secret cannot be read (was BCE_ENCRYPTION_KEY changed?), enter it again in the console")
+			}
+			return
+		}
+		var c linuxdoSettings
+		if c, err = s.linuxdoSettings(ctx); err == nil && c.Enabled {
+			err = s.saveLinuxdoSettings(ctx, c)
+		}
+	}
+	if err != nil {
+		s.logger.Warn("importing the LinuxDo login settings failed", "error", err)
+	}
+}
+
+func (s *Server) linuxdoReady(c linuxdoSettings) bool {
+	return c.Enabled && c.ClientID != "" && c.secret != "" && s.config.PublicURL != ""
+}
+
+func (s *Server) getLinuxdoSettings(w http.ResponseWriter, r *http.Request) {
+	c, err := s.linuxdoSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	redirect := ""
+	if s.config.PublicURL != "" {
+		redirect = s.config.PublicURL + linuxdoPath + "/callback"
+	}
+	writeJSON(w, http.StatusOK, struct {
+		linuxdoSettings
+		// The secret itself is never returned.
+		SecretSet   bool   `json:"client_secret_set"`
+		RedirectURI string `json:"redirect_uri"`
+	}{c, c.secret != "", redirect})
+}
+
+// updateLinuxdoSettings saves the fields sent and keeps the others; an omitted
+// or empty secret keeps the stored one, unless the client ID is cleared.
+func (s *Server) updateLinuxdoSettings(w http.ResponseWriter, r *http.Request) {
+	old, err := s.linuxdoSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	req := struct {
+		linuxdoSettings
+		ClientSecret string `json:"client_secret"`
+	}{linuxdoSettings: old}
+	if !decode(w, r, &req) {
+		return
+	}
+	c := req.linuxdoSettings
+	c.ClientID = strings.TrimSpace(c.ClientID)
+	c.secret = strings.TrimSpace(req.ClientSecret)
+	if c.ClientID != "" {
+		c.secret = cmp.Or(c.secret, old.secret)
+	}
+	if len(c.ClientID) > 1024 || len(c.secret) > 1024 {
+		writeError(w, http.StatusBadRequest, "LinuxDo settings are too long")
+		return
+	}
+	if c.Enabled && s.config.PublicURL == "" {
+		writeError(w, http.StatusBadRequest, "set BCE_PUBLIC_URL before enabling LinuxDo login")
+		return
+	}
+	if c.Enabled && (c.ClientID == "" || c.secret == "") {
+		writeError(w, http.StatusBadRequest, "fill in the client ID and client secret before enabling LinuxDo login")
+		return
+	}
+	if err := s.saveLinuxdoSettings(r.Context(), c); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit(r.Context(), currentUser(r), "system_settings.update", "system", "linuxdo", "success", map[string]any{
+		"enabled": c.Enabled, "client_id": c.ClientID, "secret_changed": c.secret != old.secret,
+	})
+	s.getLinuxdoSettings(w, r)
+}
 
 func pkceS256(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
@@ -104,18 +223,30 @@ func (s *Server) oauthSignIn(w http.ResponseWriter, r *http.Request, user domain
 }
 
 func (s *Server) linuxdoStart(w http.ResponseWriter, r *http.Request) {
-	if !s.linuxdoConfigured() {
+	c, err := s.linuxdoSettings(r.Context())
+	if err != nil {
+		s.logger.Warn("linuxdo settings lookup failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to read the LinuxDo settings, please retry")
+		return
+	}
+	if !s.linuxdoReady(c) {
 		writeError(w, http.StatusNotFound, "linuxdo login is not configured")
 		return
 	}
-	s.startOAuth(w, r, linuxdoPath, linuxdoAuthorizeURL, url.Values{"client_id": {s.config.LinuxDoClientID}})
+	s.startOAuth(w, r, linuxdoPath, linuxdoAuthorizeURL, url.Values{"client_id": {c.ClientID}})
 }
 
 // linuxdoCallback finishes the flow: state check, code exchange, profile
 // fetch, then log-in-or-create.
 func (s *Server) linuxdoCallback(w http.ResponseWriter, r *http.Request) {
 	fail := func(code string) { oauthFail(w, r, code) }
-	if !s.linuxdoConfigured() {
+	c, err := s.linuxdoSettings(r.Context())
+	if err != nil {
+		s.logger.Warn("linuxdo settings lookup failed", "error", err)
+		fail("account_lookup_failed")
+		return
+	}
+	if !s.linuxdoReady(c) {
 		fail("not_configured")
 		return
 	}
@@ -124,7 +255,7 @@ func (s *Server) linuxdoCallback(w http.ResponseWriter, r *http.Request) {
 		fail(failure)
 		return
 	}
-	token, err := s.linuxdoExchange(r.Context(), code, verifier)
+	token, err := s.linuxdoExchange(r.Context(), c, code, verifier)
 	if err != nil {
 		s.logger.Warn("linuxdo token exchange", "error", err)
 		fail("provider_error")
@@ -214,7 +345,7 @@ func (p linuxdoProfile) avatarURL() string {
 
 // linuxdoExchange trades the authorization code for an access token; LinuxDo
 // expects the client credentials as HTTP Basic auth.
-func (s *Server) linuxdoExchange(ctx context.Context, code, verifier string) (string, error) {
+func (s *Server) linuxdoExchange(ctx context.Context, c linuxdoSettings, code, verifier string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	form := url.Values{
@@ -228,7 +359,7 @@ func (s *Server) linuxdoExchange(ctx context.Context, code, verifier string) (st
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetBasicAuth(s.config.LinuxDoClientID, s.config.LinuxDoClientSecret)
+	req.SetBasicAuth(c.ClientID, c.secret)
 	resp, err := externalHTTP.Do(req)
 	if err != nil {
 		return "", err
