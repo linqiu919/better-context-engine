@@ -9,7 +9,8 @@ export type QuotaSettings = { storage_limit_mb:number; daily_retrieval:number; d
 // QuotaPageSettings adds the idle-project window new accounts start with.
 export type QuotaPageSettings = QuotaSettings & { default_auto_purge_days:number }
 export type QuotaStatus = { limits:QuotaSettings; unlimited:boolean; usage:{ storage_bytes:number; retrieval:number; enhance:number; upload:number } }
-export type Overview = { repositories:number; files:number; chunks:number; embedded_chunks:number; storage_bytes:number; healthy:number; lagging:number; failed_jobs:number; active_users:number; search_p50_ms:number; search_p95_ms:number; search_p99_ms:number; latency_points:MetricPoint[] }
+export type Overview = { repositories:number; files:number; chunks:number; embedded_chunks:number; storage_bytes:number; healthy:number; lagging:number; failed_jobs:number; active_users:number; site?:LatencyProfile; recent_updates?:IndexJob[] } & LatencyProfile
+export type LatencyProfile = { search_p50_ms:number; search_p95_ms:number; search_p99_ms:number; latency_points:MetricPoint[]|null }
 // IndexJob is one recorded index update; repository reads "name (branch)".
 export type IndexJob = { id:string; repository:string; status:'queued'|'running'|'completed'|'failed'|'cancelled'; files_added:number; files_updated:number; files_deleted:number; error?:string; created_at:string; completed_at?:string }
 export type MetricPoint = { scope:string; repository_id?:string; name:string; value:number; timestamp:string }
