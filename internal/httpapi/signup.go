@@ -125,10 +125,6 @@ func (s *Server) smtpConfigured() bool {
 	return s.config.SMTPHost != "" && s.config.SMTPUsername != "" && s.config.SMTPPassword != ""
 }
 
-func (s *Server) linuxdoConfigured() bool {
-	return s.config.LinuxDoClientID != "" && s.config.LinuxDoClientSecret != "" && s.config.PublicURL != ""
-}
-
 // authConfig tells the (unauthenticated) console which entry points exist so
 // it can hide what is not configured. The Turnstile site key is public by
 // design — it is embedded in every page that renders the widget.
@@ -136,7 +132,11 @@ func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
 	view := s.siteView(r.Context())
 	view["registration_enabled"] = s.registrationOpen(r.Context())
 	view["turnstile_site_key"] = s.config.TurnstileSiteKey
-	view["linuxdo_enabled"] = s.linuxdoConfigured()
+	linuxdo, err := s.linuxdoSettings(r.Context())
+	if err != nil {
+		s.logger.Warn("linuxdo settings lookup failed", "error", err)
+	}
+	view["linuxdo_enabled"] = s.linuxdoReady(linuxdo)
 	if sso, err := s.ssoSettings(r.Context()); err != nil {
 		s.logger.Warn("oauth settings lookup failed", "error", err)
 	} else if s.ssoReady(sso) {

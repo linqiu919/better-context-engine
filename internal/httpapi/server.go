@@ -127,6 +127,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	if idx != nil {
 		idx.OnLowBalance(s.lowBalance)
 	}
+	s.importLinuxdoEnv(stopCtx)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)
@@ -216,6 +217,8 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/restore", s.adminOnly(s.restoreConfigRevision))
 	api.HandleFunc("GET /api/v1/admin/settings/system", s.adminOnly(s.getSystemSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/system", s.adminOnly(s.updateSystemSettings))
+	api.HandleFunc("GET /api/v1/admin/settings/linuxdo", s.adminOnly(s.getLinuxdoSettings))
+	api.HandleFunc("PATCH /api/v1/admin/settings/linuxdo", s.adminOnly(s.updateLinuxdoSettings))
 	api.HandleFunc("GET /api/v1/admin/settings/oauth", s.adminOnly(s.getSSOSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/oauth", s.adminOnly(s.updateSSOSettings))
 	api.HandleFunc("GET /api/v1/admin/settings/notifications", s.adminOnly(s.getNotifySettings))
