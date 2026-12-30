@@ -25,6 +25,12 @@ func settingAAD(key string) string { return "system_setting:" + key }
 func (c textCipher) openSettings(values map[string]string) error {
 	for _, k := range slices.Concat(secretSettings, sealedSettings) {
 		plain, err := c.decryptWithAAD(values[k], settingAAD(k), true)
+		if err != nil && k == "linuxdo_client_secret" {
+			// Copied from the environment without anyone asking, so a changed
+			// key may only cost this login, not every setting.
+			values[k] = ""
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("read setting %s (was BCE_ENCRYPTION_KEY changed?): %w", k, err)
 		}

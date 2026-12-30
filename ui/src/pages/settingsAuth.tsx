@@ -12,7 +12,7 @@ import type { SitePanel } from './settingsGeneral'
 // with the rest of the page.
 export const SignupPanel:SitePanel=({value,changed,onChange})=>{
   const {t}=useI18n()
-  return <Panel title={t('Email signup')} icon={AtSign} sub={t('Applies to new registrations only; existing accounts are not affected.')} flush>
+  return <Panel title={t('Email signup')} icon={AtSign} sub={t('Applies to new registrations only; existing accounts are not affected.')} flush className="wide">
     <SettingRow label={t('Allowed email domains')} hint={t('Separated by commas, offered in this order on the sign-up page. Leave blank for gmail.com, 163.com and qq.com.')} changed={changed('signup_email_domains')}>
       <input className="setting-input" aria-label={t('Allowed email domains')} spellCheck={false} autoComplete="off" placeholder="gmail.com, 163.com, qq.com" value={value.signup_email_domains} onChange={e=>onChange({signup_email_domains:e.target.value})}/>
     </SettingRow>
@@ -36,7 +36,7 @@ export type LinuxDoDraft=LinuxDoSettings&{client_secret:string}
 // because it links accounts by forum ID and checks the trust level.
 export function LinuxDoPanel({value,changed,onChange}:{value:LinuxDoDraft;changed:(field:keyof LinuxDoDraft)=>boolean;onChange:(patch:Partial<LinuxDoDraft>)=>void}){
   const {t}=useI18n()
-  return <Panel title={t('LinuxDo login')} icon={Users} sub={t('For LinuxDo forum accounts with trust level 1 or higher.')} flush>
+  return <Panel title={t('LinuxDo login')} icon={Users} sub={t('For LinuxDo forum accounts with trust level 1 or higher.')} flush className="wide paired">
     <SettingRow inline label={t('Enable LinuxDo login')} hint={t('Accounts created with LinuxDo have no password, so their owners cannot sign in while this is off.')} changed={changed('enabled')}>
       <Toggle label={t('Enable LinuxDo login')} checked={value.enabled} disabled={!value.enabled&&!value.redirect_uri} onChange={enabled=>onChange({enabled})}/>
     </SettingRow>
