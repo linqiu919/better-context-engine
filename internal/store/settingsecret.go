@@ -17,7 +17,7 @@ var secretSettings = []string{"embedding_api_key", "reranker_api_key", "enhancer
 
 // sealedSettings are always written encrypted: no release ever read them as
 // plaintext.
-var sealedSettings = []string{"oauth_client_secret", "linuxdo_client_secret", "notify_channels"}
+var sealedSettings = []string{"oauth_client_secret", "notify_channels"}
 
 func settingAAD(key string) string { return "system_setting:" + key }
 
@@ -25,9 +25,9 @@ func settingAAD(key string) string { return "system_setting:" + key }
 func (c textCipher) openSettings(values map[string]string) error {
 	for _, k := range slices.Concat(secretSettings, sealedSettings) {
 		plain, err := c.decryptWithAAD(values[k], settingAAD(k), true)
-		if err != nil && k == "linuxdo_client_secret" {
-			// Copied from the environment without anyone asking, so a changed
-			// key may only cost this login, not every setting.
+		if err != nil && k == "oauth_client_secret" {
+			// It may have been copied from the environment without anyone
+			// asking, so a changed key only costs this login, not every setting.
 			values[k] = ""
 			continue
 		}

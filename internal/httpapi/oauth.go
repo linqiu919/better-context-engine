@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -9,11 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,15 +19,15 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/store"
 )
 
-// LinuxDo Connect (https://connect.linux.do) third-party login: a standard
-// OAuth2 authorization-code + PKCE (S256) flow. Accounts are linked by the
-// immutable forum user id; first login auto-creates a passwordless local
-// account (empty PasswordHash cannot pass VerifyPassword, so password login
-// stays closed).
+// LinuxDo Connect (https://connect.linux.do) is one of the services the OAuth2
+// login in the console can use. Its accounts are linked by the immutable forum
+// user id in users.linuxdo_id, and only accounts with some standing in the
+// forum get in.
 const (
-	linuxdoAuthorizeURL = "https://connect.linux.do/oauth2/authorize"
-	linuxdoTokenURL     = "https://connect.linux.do/oauth2/token"
-	linuxdoUserURL      = "https://connect.linux.do/api/user"
+	linuxdoHost         = "connect.linux.do"
+	linuxdoAuthorizeURL = "https://" + linuxdoHost + "/oauth2/authorize"
+	linuxdoTokenURL     = "https://" + linuxdoHost + "/oauth2/token"
+	linuxdoUserURL      = "https://" + linuxdoHost + "/api/user"
 	// linuxdoMinTrustLevel keeps freshly created forum accounts out; level 1
 	// requires basic participation.
 	linuxdoMinTrustLevel = 1
@@ -38,121 +35,51 @@ const (
 	oauthStateCookie     = "bce_oauth_state"
 )
 
-// linuxdoSettings is the LinuxDo login as set in the console.
-type linuxdoSettings struct {
-	Enabled  bool   `json:"enabled"`
-	ClientID string `json:"client_id"`
-
-	secret string
+func linuxdoService(c ssoSettings) bool {
+	u, err := url.Parse(c.UserInfoURL)
+	return err == nil && strings.EqualFold(u.Hostname(), linuxdoHost)
 }
 
-func (s *Server) linuxdoSettings(ctx context.Context) (linuxdoSettings, error) {
-	values, err := s.store.GetSettings(ctx)
-	if err != nil {
-		return linuxdoSettings{}, err
-	}
-	if _, ok := values["linuxdo_enabled"]; !ok {
-		// Nothing saved yet, or importLinuxdoEnv has not run.
-		c := linuxdoSettings{Enabled: true, ClientID: s.config.LinuxDoClientID, secret: s.config.LinuxDoClientSecret}
-		c.Enabled = s.linuxdoReady(c)
-		return c, nil
-	}
-	return linuxdoSettings{Enabled: values["linuxdo_enabled"] == "true", ClientID: values["linuxdo_client_id"], secret: values["linuxdo_client_secret"]}, nil
-}
-
-func (s *Server) saveLinuxdoSettings(ctx context.Context, c linuxdoSettings) error {
-	return s.store.SetSettings(ctx, map[string]string{
-		"linuxdo_enabled":       strconv.FormatBool(c.Enabled),
-		"linuxdo_client_id":     c.ClientID,
-		"linuxdo_client_secret": c.secret,
-	})
-}
-
-// importLinuxdoEnv moves the credentials of the environment variables, the only
-// place for them before v0.5.6, to the console once they work. From then on the
-// console decides.
+// importLinuxdoEnv fills the OAuth2 login with the LinuxDo credentials of the
+// environment variables, the only place for them before v0.5.6. It does so
+// once; from then on the console decides.
 func (s *Server) importLinuxdoEnv(ctx context.Context) {
 	values, err := s.store.GetSettings(ctx)
-	if err == nil {
-		if _, ok := values["linuxdo_enabled"]; ok {
-			if values["linuxdo_enabled"] == "true" && values["linuxdo_client_secret"] == "" {
-				s.logger.Warn("LinuxDo login is off: its client secret cannot be read (was BCE_ENCRYPTION_KEY changed?), enter it again in the console")
-			}
-			return
-		}
-		var c linuxdoSettings
-		if c, err = s.linuxdoSettings(ctx); err == nil && c.Enabled {
-			err = s.saveLinuxdoSettings(ctx, c)
-		}
-	}
 	if err != nil {
+		s.logger.Warn("reading the OAuth2 login settings failed", "error", err)
+		return
+	}
+	if values["oauth_enabled"] == "true" && values["oauth_client_secret"] == "" {
+		s.logger.Warn("OAuth2 login is off: its client secret cannot be read (was BCE_ENCRYPTION_KEY changed?), enter it again in the console")
+	}
+	if _, done := values["oauth_callback_path"]; done || s.config.LinuxDoClientID == "" || s.config.LinuxDoClientSecret == "" || s.config.PublicURL == "" {
+		return
+	}
+	if values["oauth_client_id"] != "" {
+		if !linuxdoService(ssoSettings{UserInfoURL: values["oauth_userinfo_url"]}) {
+			s.logger.Warn("LINUXDO_CLIENT_ID is ignored: the OAuth2 login in the console already uses another service")
+		}
+		return
+	}
+	if err := s.store.SetSettings(ctx, map[string]string{
+		"oauth_enabled":        "true",
+		"oauth_name":           "LinuxDo",
+		"oauth_client_id":      s.config.LinuxDoClientID,
+		"oauth_client_secret":  s.config.LinuxDoClientSecret,
+		"oauth_authorize_url":  linuxdoAuthorizeURL,
+		"oauth_token_url":      linuxdoTokenURL,
+		"oauth_userinfo_url":   linuxdoUserURL,
+		"oauth_scopes":         "",
+		"oauth_auth_style":     "basic",
+		"oauth_id_field":       "id",
+		"oauth_username_field": "username",
+		"oauth_email_field":    "email",
+		"oauth_auto_create":    "true",
+		// The address these deployments registered with LinuxDo.
+		"oauth_callback_path": linuxdoPath,
+	}); err != nil {
 		s.logger.Warn("importing the LinuxDo login settings failed", "error", err)
 	}
-}
-
-func (s *Server) linuxdoReady(c linuxdoSettings) bool {
-	return c.Enabled && c.ClientID != "" && c.secret != "" && s.config.PublicURL != ""
-}
-
-func (s *Server) getLinuxdoSettings(w http.ResponseWriter, r *http.Request) {
-	c, err := s.linuxdoSettings(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	redirect := ""
-	if s.config.PublicURL != "" {
-		redirect = s.config.PublicURL + linuxdoPath + "/callback"
-	}
-	writeJSON(w, http.StatusOK, struct {
-		linuxdoSettings
-		// The secret itself is never returned.
-		SecretSet   bool   `json:"client_secret_set"`
-		RedirectURI string `json:"redirect_uri"`
-	}{c, c.secret != "", redirect})
-}
-
-// updateLinuxdoSettings saves the fields sent and keeps the others; an omitted
-// or empty secret keeps the stored one, unless the client ID is cleared.
-func (s *Server) updateLinuxdoSettings(w http.ResponseWriter, r *http.Request) {
-	old, err := s.linuxdoSettings(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	req := struct {
-		linuxdoSettings
-		ClientSecret string `json:"client_secret"`
-	}{linuxdoSettings: old}
-	if !decode(w, r, &req) {
-		return
-	}
-	c := req.linuxdoSettings
-	c.ClientID = strings.TrimSpace(c.ClientID)
-	c.secret = strings.TrimSpace(req.ClientSecret)
-	if c.ClientID != "" {
-		c.secret = cmp.Or(c.secret, old.secret)
-	}
-	if len(c.ClientID) > 1024 || len(c.secret) > 1024 {
-		writeError(w, http.StatusBadRequest, "LinuxDo settings are too long")
-		return
-	}
-	if c.Enabled && s.config.PublicURL == "" {
-		writeError(w, http.StatusBadRequest, "set BCE_PUBLIC_URL before enabling LinuxDo login")
-		return
-	}
-	if c.Enabled && (c.ClientID == "" || c.secret == "") {
-		writeError(w, http.StatusBadRequest, "fill in the client ID and client secret before enabling LinuxDo login")
-		return
-	}
-	if err := s.saveLinuxdoSettings(r.Context(), c); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	s.audit(r.Context(), currentUser(r), "system_settings.update", "system", "linuxdo", "success", map[string]any{
-		"enabled": c.Enabled, "client_id": c.ClientID, "secret_changed": c.secret != old.secret,
-	})
-	s.getLinuxdoSettings(w, r)
 }
 
 func pkceS256(verifier string) string {
@@ -222,98 +149,57 @@ func (s *Server) oauthSignIn(w http.ResponseWriter, r *http.Request, user domain
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-func (s *Server) linuxdoStart(w http.ResponseWriter, r *http.Request) {
-	c, err := s.linuxdoSettings(r.Context())
+// linuxdoAccount finds the account of a LinuxDo user, or creates one. failure
+// is the error code to show.
+func (s *Server) linuxdoAccount(ctx context.Context, c ssoSettings, info map[string]any) (user domain.User, failure string, err error) {
+	var profile linuxdoProfile
+	raw, err := json.Marshal(info)
+	if err == nil {
+		err = json.Unmarshal(raw, &profile)
+	}
+	if err == nil && profile.ID == 0 {
+		err = errors.New("profile missing user id")
+	}
 	if err != nil {
-		s.logger.Warn("linuxdo settings lookup failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "failed to read the LinuxDo settings, please retry")
-		return
-	}
-	if !s.linuxdoReady(c) {
-		writeError(w, http.StatusNotFound, "linuxdo login is not configured")
-		return
-	}
-	s.startOAuth(w, r, linuxdoPath, linuxdoAuthorizeURL, url.Values{"client_id": {c.ClientID}})
-}
-
-// linuxdoCallback finishes the flow: state check, code exchange, profile
-// fetch, then log-in-or-create.
-func (s *Server) linuxdoCallback(w http.ResponseWriter, r *http.Request) {
-	fail := func(code string) { oauthFail(w, r, code) }
-	c, err := s.linuxdoSettings(r.Context())
-	if err != nil {
-		s.logger.Warn("linuxdo settings lookup failed", "error", err)
-		fail("account_lookup_failed")
-		return
-	}
-	if !s.linuxdoReady(c) {
-		fail("not_configured")
-		return
-	}
-	code, verifier, failure := s.finishOAuth(w, r, linuxdoPath)
-	if failure != "" {
-		fail(failure)
-		return
-	}
-	token, err := s.linuxdoExchange(r.Context(), c, code, verifier)
-	if err != nil {
-		s.logger.Warn("linuxdo token exchange", "error", err)
-		fail("provider_error")
-		return
-	}
-	profile, err := s.linuxdoFetchUser(r.Context(), token)
-	if err != nil {
-		s.logger.Warn("linuxdo profile fetch", "error", err)
-		fail("provider_error")
-		return
+		return user, "sso_profile_invalid", err
 	}
 	if !profile.Active || profile.Silenced {
-		fail("account_restricted")
-		return
+		return user, "account_restricted", nil
 	}
 	if profile.TrustLevel < linuxdoMinTrustLevel {
-		fail("trust_level")
-		return
+		return user, "trust_level", nil
 	}
-	user, err := s.store.UserByLinuxDoID(r.Context(), profile.ID)
-	switch {
-	case err == nil:
-		if user.Disabled {
-			fail("account_disabled")
-			return
-		}
+	user, err = s.store.UserByLinuxDoID(ctx, profile.ID)
+	if err == nil {
 		// Refresh the mirrored forum profile on every login.
 		user.LinuxDoUsername = profile.Username
 		user.TrustLevel = profile.TrustLevel
 		user.AvatarURL = profile.avatarURL()
-	case errors.Is(err, store.ErrNotFound):
-		// First-time OAuth sign-in creates an account, which is registration
-		// in disguise — the same switch gates it. Existing linked accounts
-		// are unaffected and keep signing in above. SMTP is deliberately not
-		// required here (no verification mail is involved).
-		if !s.registrationEnabled(r.Context()) {
-			fail("registration_disabled")
-			return
-		}
-		username, err := s.uniqueUsername(r.Context(), profile.Username, "ld-")
-		if err != nil {
-			s.logger.Warn("linuxdo username lookup", "error", err)
-			fail("account_create_failed")
-			return
-		}
-		now := time.Now()
-		user = domain.User{ID: identity.NewID("user"), Username: username, Role: domain.RoleUser, AvatarURL: profile.avatarURL(), LinuxDoID: profile.ID, LinuxDoUsername: profile.Username, TrustLevel: profile.TrustLevel, AutoPurgeDays: s.defaultAutoPurgeDays(r.Context()), CreatedAt: now, LastActiveAt: now}
-		if err := s.store.CreateUser(r.Context(), user); err != nil {
-			s.logger.Warn("linuxdo account creation", "error", err)
-			fail("account_create_failed")
-			return
-		}
-		s.audit(r.Context(), user, "auth.register", "user", user.ID, "success", map[string]any{"provider": "linuxdo", "linuxdo_id": profile.ID})
-	default:
-		fail("account_lookup_failed")
-		return
+		return user, "", nil
 	}
-	s.oauthSignIn(w, r, user, "linuxdo")
+	if !errors.Is(err, store.ErrNotFound) {
+		return user, "account_lookup_failed", err
+	}
+	if !c.AutoCreate {
+		return user, "sso_no_account", nil
+	}
+	// LinuxDo is open to everyone, so a first sign-in is registration in
+	// disguise and the same switch gates it. SMTP is deliberately not required
+	// (no verification mail is involved).
+	if !s.registrationEnabled(ctx) {
+		return user, "registration_disabled", nil
+	}
+	username, err := s.uniqueUsername(ctx, profile.Username, "ld-")
+	if err != nil {
+		return user, "account_create_failed", err
+	}
+	now := time.Now()
+	user = domain.User{ID: identity.NewID("user"), Username: username, Role: domain.RoleUser, AvatarURL: profile.avatarURL(), LinuxDoID: profile.ID, LinuxDoUsername: profile.Username, TrustLevel: profile.TrustLevel, AutoPurgeDays: s.defaultAutoPurgeDays(ctx), CreatedAt: now, LastActiveAt: now}
+	if err := s.store.CreateUser(ctx, user); err != nil {
+		return user, "account_create_failed", err
+	}
+	s.audit(ctx, user, "auth.register", "user", user.ID, "success", map[string]any{"provider": "linuxdo", "linuxdo_id": profile.ID})
+	return user, "", nil
 }
 
 type linuxdoProfile struct {
@@ -341,69 +227,6 @@ func (p linuxdoProfile) avatarURL() string {
 		return ""
 	}
 	return parsed.String()
-}
-
-// linuxdoExchange trades the authorization code for an access token; LinuxDo
-// expects the client credentials as HTTP Basic auth.
-func (s *Server) linuxdoExchange(ctx context.Context, c linuxdoSettings, code, verifier string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	form := url.Values{
-		"grant_type":    {"authorization_code"},
-		"code":          {code},
-		"redirect_uri":  {s.config.PublicURL + linuxdoPath + "/callback"},
-		"code_verifier": {verifier},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, linuxdoTokenURL, strings.NewReader(form.Encode()))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.SetBasicAuth(c.ClientID, c.secret)
-	resp, err := externalHTTP.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("token endpoint returned %d", resp.StatusCode)
-	}
-	var out struct {
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return "", err
-	}
-	if out.AccessToken == "" {
-		return "", errors.New("empty access token")
-	}
-	return out.AccessToken, nil
-}
-
-func (s *Server) linuxdoFetchUser(ctx context.Context, token string) (linuxdoProfile, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, linuxdoUserURL, nil)
-	if err != nil {
-		return linuxdoProfile{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := externalHTTP.Do(req)
-	if err != nil {
-		return linuxdoProfile{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return linuxdoProfile{}, fmt.Errorf("user endpoint returned %d", resp.StatusCode)
-	}
-	var profile linuxdoProfile
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&profile); err != nil {
-		return linuxdoProfile{}, err
-	}
-	if profile.ID == 0 {
-		return linuxdoProfile{}, errors.New("profile missing user id")
-	}
-	return profile, nil
 }
 
 var usernameSanitizeRE = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
