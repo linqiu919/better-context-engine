@@ -204,6 +204,7 @@ function GitSyncHistoryPanel({ projectID, refresh }: { projectID: string; refres
   const { t, language } = useI18n()
   const [page, setPage] = useState(1)
   const [tick, setTick] = useState(0)
+  const [opened, setOpened] = useState('')
   const pageSize = 8
   const list = useResource(() => api<{ runs: ManagedGitSyncRun[]; total: number; page: number; page_size: number }>(
     `/api/v1/me/managed-projects/${encodeURIComponent(projectID)}/sync-runs?page=${page}&page_size=${pageSize}`
@@ -225,30 +226,30 @@ function GitSyncHistoryPanel({ projectID, refresh }: { projectID: string; refres
       ? <Empty title={t('No sync history yet.')} text={t('Completed remote Git syncs will appear here with trigger, commit and duration.')} />
       : <>
         <div className="data-table-wrap sync-runs-wrap" role="region" tabIndex={0}>
-          <table className="data-table sync-runs-table">
+          <table className="data-table fixed-table card-table sync-runs-table">
             <thead><tr>
               <th>{t('Time')}</th>
               <th>{t('Trigger')}</th>
               <th>{t('Status')}</th>
               <th>{t('Version')}</th>
               <th>{t('Files')}</th>
-              <th>{t('Duration')}</th>
+              <th className="num">{t('Duration')}</th>
             </tr></thead>
             <tbody>{list.data.runs.map(r => <Fragment key={r.id}>
               <tr>
-                <td>{formatDate(r.started_at, language)}</td>
+                <td className="c-side">{formatDate(r.started_at, language)}</td>
                 <td>{triggerLabel(r.trigger, t)}</td>
-                <td>{statusPill(r.status)}</td>
-                <td>
-                  <span className="sync-run-version">
-                    <span>{r.branch || '—'}</span>
+                <td className="c-main"><div className="cell-line">{statusPill(r.status)}{r.error && <button type="button" className="text-link strong" aria-expanded={opened === r.id} onClick={() => setOpened(opened === r.id ? '' : r.id)}>{t(opened === r.id ? 'Hide reason' : 'View reason')}</button>}</div></td>
+                <td className="c-meta">
+                  <span className="cell-line">
+                    <span title={r.branch}>{r.branch || '—'}</span>
                     {r.commit && <code className="commit-sha" title={r.commit}>{r.commit.slice(0, 7)}</code>}
                   </span>
                 </td>
                 <td>{r.status === 'error' ? '—' : `${compact(r.files)}${r.uploaded > 0 ? ` (+${compact(r.uploaded)})` : ''}`}</td>
-                <td className="mono-cell">{formatDuration(r.duration_ms)}</td>
+                <td className="mono-cell c-act">{formatDuration(r.duration_ms)}</td>
               </tr>
-              {r.error && <tr className="sync-run-err-row"><td colSpan={6}><span className="sync-run-err">{r.error}</span></td></tr>}
+              {r.error && opened === r.id && <tr className="sync-run-err-row"><td colSpan={6}><span className="sync-run-err">{r.error}</span></td></tr>}
             </Fragment>)}</tbody>
           </table>
         </div>

@@ -43,7 +43,8 @@ type EmbeddingConfig struct {
 	share *embedShare
 	// search marks document embeds a search is waiting for: they skip the
 	// line of background work.
-	search bool
+	search  bool
+	balance balanceHook
 }
 
 // EmbeddingDimensionsFields lists the accepted JSON field names for requesting
@@ -134,6 +135,7 @@ func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
 	if !isTrial(ctx) {
 		cfg.limiter, cfg.share = &s.embedLimiter, &s.embedShare
 	}
+	cfg.balance = s.balanceHook(ctx)
 	return cfg
 }
 
@@ -455,7 +457,9 @@ func embedOllama(ctx context.Context, cfg EmbeddingConfig, key string, inputs []
 		Embeddings [][]float32 `json:"embeddings"`
 	}
 	url := strings.TrimSuffix(cfg.URL, "/") + "/api/embed"
-	if err := postJSON(ctx, url, key, map[string]any{"model": cfg.Model, "input": inputs}, &response); err != nil {
+	err := postJSON(ctx, url, key, map[string]any{"model": cfg.Model, "input": inputs}, &response)
+	cfg.balance.check(err, "embedding", cfg.URL, cfg.Model, key)
+	if err != nil {
 		return nil, err
 	}
 	return response.Embeddings, nil
@@ -484,7 +488,9 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, key string, inputs []
 	if d := cfg.requestDimensions(); d > 0 {
 		body[NormalizeEmbeddingDimensionsField(cfg.DimensionsField)] = d
 	}
-	if err := postJSON(ctx, url+"/embeddings", key, body, &response); err != nil {
+	err := postJSON(ctx, url+"/embeddings", key, body, &response)
+	cfg.balance.check(err, "embedding", cfg.URL, cfg.Model, key)
+	if err != nil {
 		return nil, err
 	}
 	if len(response.Data) != len(inputs) {
@@ -632,15 +638,21 @@ func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body 
 	if err != nil {
 		return err
 	}
+	model, _ := body["model"].(string)
+	post := func() error {
+		key := c.apiKey()
+		err := postJSON(ctx, url+"/chat/completions", key, body, output)
+		c.balance.check(err, "language", c.URL, model, key)
+		return err
+	}
 	c.applyChatOptions(body, url, r, overrides)
-	err = postJSON(ctx, url+"/chat/completions", c.apiKey(), body, output)
+	err = post()
 	if err == nil || overrides.controlsThinking() || r.Effort != "" || !isOpenRouter(url) || !strings.Contains(strings.ToLower(err.Error()), "reasoning is mandatory") {
 		return err
 	}
 	// The refusal only happens with reasoning off, so the retry (now minimal
 	// effort) runs at most once per call, also for requests already in flight
 	// when another one learned the model.
-	model, _ := body["model"].(string)
 	if persistMandatory {
 		mandatoryReasoning.Store(model, true)
 		c.applyChatOptions(body, url, r, overrides)
@@ -651,7 +663,7 @@ func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body 
 		retry.Effort = "minimal"
 		c.applyChatOptions(body, url, retry, overrides)
 	}
-	return postJSON(ctx, url+"/chat/completions", c.apiKey(), body, output)
+	return post()
 }
 
 // ParseProviderList splits a stored provider list (comma/newline/space
@@ -695,10 +707,14 @@ func postJSONWithClient(ctx context.Context, client *http.Client, url, apiKey st
 	}
 	defer res.Body.Close()
 	if res.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(res.Body, 2048))
+		body, _ := io.ReadAll(io.LimitReader(res.Body, errorBodyBytes))
 		return &modelHTTPError{StatusCode: res.StatusCode, Status: res.Status, Body: strings.TrimSpace(string(body)), RetryAfter: parseRetryAfter(res.Header.Get("Retry-After"))}
 	}
-	return json.NewDecoder(io.LimitReader(res.Body, maxModelResponseBytes)).Decode(output)
+	var head bodyHead
+	if err := json.NewDecoder(io.TeeReader(io.LimitReader(res.Body, maxModelResponseBytes), &head)).Decode(output); err != nil {
+		return err
+	}
+	return head.refusal(res)
 }
 
 // truncateUTF8 clips s to at most maxBytes bytes without splitting a

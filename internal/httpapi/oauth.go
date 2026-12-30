@@ -32,65 +32,96 @@ const (
 	// linuxdoMinTrustLevel keeps freshly created forum accounts out; level 1
 	// requires basic participation.
 	linuxdoMinTrustLevel = 1
+	linuxdoPath          = "/api/v1/auth/linuxdo"
 	oauthStateCookie     = "bce_oauth_state"
 )
-
-func (s *Server) linuxdoRedirectURI() string {
-	return s.config.PublicURL + "/api/v1/auth/linuxdo/callback"
-}
 
 func pkceS256(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// linuxdoStart sends the browser to the LinuxDo authorization page with a
-// random state and PKCE verifier pinned in a short-lived HttpOnly cookie.
+// startOAuth sends the browser to an authorization page with a random state
+// and PKCE verifier pinned in a short-lived HttpOnly cookie. path is both the
+// route that starts this login and the scope of the cookie.
+func (s *Server) startOAuth(w http.ResponseWriter, r *http.Request, path, authorizeURL string, q url.Values) {
+	target, err := url.Parse(authorizeURL)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "invalid authorization address")
+		return
+	}
+	state := identity.NewToken(24)
+	verifier := identity.NewToken(32)
+	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Value: state + "." + verifier, Path: path, HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, MaxAge: 300})
+	query := target.Query()
+	for k := range q {
+		query.Set(k, q.Get(k))
+	}
+	query.Set("response_type", "code")
+	query.Set("redirect_uri", s.config.PublicURL+path+"/callback")
+	query.Set("state", state)
+	query.Set("code_challenge", pkceS256(verifier))
+	query.Set("code_challenge_method", "S256")
+	target.RawQuery = query.Encode()
+	http.Redirect(w, r, target.String(), http.StatusFound)
+}
+
+// finishOAuth checks the state a provider sent back and returns the
+// authorization code with its verifier, or the error code to show.
+func (s *Server) finishOAuth(w http.ResponseWriter, r *http.Request, path string) (code, verifier, failure string) {
+	stateCookie, err := r.Cookie(oauthStateCookie)
+	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Path: path, MaxAge: -1, HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode})
+	if err != nil {
+		return "", "", "state_invalid"
+	}
+	wantState, verifier, hasVerifier := strings.Cut(stateCookie.Value, ".")
+	if !hasVerifier || wantState == "" || verifier == "" || subtle.ConstantTimeCompare([]byte(wantState), []byte(r.URL.Query().Get("state"))) != 1 {
+		return "", "", "state_invalid"
+	}
+	if code = r.URL.Query().Get("code"); code == "" {
+		return "", "", "cancelled"
+	}
+	return code, verifier, ""
+}
+
+// oauthFail lands on the login page with a fixed error code in oauth_error
+// (mapped client-side via whitelist to prevent URL text spoofing).
+func oauthFail(w http.ResponseWriter, r *http.Request, code string) {
+	http.Redirect(w, r, "/?oauth_error="+url.QueryEscape(code)+"#login", http.StatusFound)
+}
+
+// oauthSignIn starts the session of a user a provider vouched for and opens
+// the console.
+func (s *Server) oauthSignIn(w http.ResponseWriter, r *http.Request, user domain.User, provider string) {
+	raw, session, err := s.auth.StartSession(r.Context(), user)
+	if err != nil {
+		oauthFail(w, r, "session_failed")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
+	s.audit(r.Context(), user, "auth.login", "user", user.ID, "success", map[string]any{"provider": provider})
+	http.Redirect(w, r, "/", http.StatusFound)
+}
+
 func (s *Server) linuxdoStart(w http.ResponseWriter, r *http.Request) {
 	if !s.linuxdoConfigured() {
 		writeError(w, http.StatusNotFound, "linuxdo login is not configured")
 		return
 	}
-	state := identity.NewToken(24)
-	verifier := identity.NewToken(32)
-	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Value: state + "." + verifier, Path: "/api/v1/auth/linuxdo", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, MaxAge: 300})
-	q := url.Values{
-		"client_id":             {s.config.LinuxDoClientID},
-		"response_type":         {"code"},
-		"redirect_uri":          {s.linuxdoRedirectURI()},
-		"state":                 {state},
-		"code_challenge":        {pkceS256(verifier)},
-		"code_challenge_method": {"S256"},
-	}
-	http.Redirect(w, r, linuxdoAuthorizeURL+"?"+q.Encode(), http.StatusFound)
+	s.startOAuth(w, r, linuxdoPath, linuxdoAuthorizeURL, url.Values{"client_id": {s.config.LinuxDoClientID}})
 }
 
 // linuxdoCallback finishes the flow: state check, code exchange, profile
-// fetch, then log-in-or-create. Failures land back on the login page with a
-// fixed error code in oauth_error (mapped client-side via whitelist to prevent
-// URL text spoofing).
+// fetch, then log-in-or-create.
 func (s *Server) linuxdoCallback(w http.ResponseWriter, r *http.Request) {
-	fail := func(code string) {
-		http.Redirect(w, r, "/?oauth_error="+url.QueryEscape(code)+"#login", http.StatusFound)
-	}
+	fail := func(code string) { oauthFail(w, r, code) }
 	if !s.linuxdoConfigured() {
 		fail("not_configured")
 		return
 	}
-	stateCookie, err := r.Cookie(oauthStateCookie)
-	http.SetCookie(w, &http.Cookie{Name: oauthStateCookie, Path: "/api/v1/auth/linuxdo", MaxAge: -1, HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode})
-	if err != nil {
-		fail("state_invalid")
-		return
-	}
-	wantState, verifier, hasVerifier := strings.Cut(stateCookie.Value, ".")
-	if !hasVerifier || wantState == "" || verifier == "" || subtle.ConstantTimeCompare([]byte(wantState), []byte(r.URL.Query().Get("state"))) != 1 {
-		fail("state_invalid")
-		return
-	}
-	code := r.URL.Query().Get("code")
-	if code == "" {
-		fail("cancelled")
+	code, verifier, failure := s.finishOAuth(w, r, linuxdoPath)
+	if failure != "" {
+		fail(failure)
 		return
 	}
 	token, err := s.linuxdoExchange(r.Context(), code, verifier)
@@ -133,14 +164,14 @@ func (s *Server) linuxdoCallback(w http.ResponseWriter, r *http.Request) {
 			fail("registration_disabled")
 			return
 		}
-		username, err := s.uniqueUsername(r.Context(), profile.Username)
+		username, err := s.uniqueUsername(r.Context(), profile.Username, "ld-")
 		if err != nil {
 			s.logger.Warn("linuxdo username lookup", "error", err)
 			fail("account_create_failed")
 			return
 		}
 		now := time.Now()
-		user = domain.User{ID: identity.NewID("user"), Username: username, Role: domain.RoleUser, AvatarURL: profile.avatarURL(), LinuxDoID: profile.ID, LinuxDoUsername: profile.Username, TrustLevel: profile.TrustLevel, AutoPurgeDays: domain.DefaultAutoPurgeDays, CreatedAt: now, LastActiveAt: now}
+		user = domain.User{ID: identity.NewID("user"), Username: username, Role: domain.RoleUser, AvatarURL: profile.avatarURL(), LinuxDoID: profile.ID, LinuxDoUsername: profile.Username, TrustLevel: profile.TrustLevel, AutoPurgeDays: s.defaultAutoPurgeDays(r.Context()), CreatedAt: now, LastActiveAt: now}
 		if err := s.store.CreateUser(r.Context(), user); err != nil {
 			s.logger.Warn("linuxdo account creation", "error", err)
 			fail("account_create_failed")
@@ -151,14 +182,7 @@ func (s *Server) linuxdoCallback(w http.ResponseWriter, r *http.Request) {
 		fail("account_lookup_failed")
 		return
 	}
-	raw, session, err := s.auth.StartSession(r.Context(), user)
-	if err != nil {
-		fail("session_failed")
-		return
-	}
-	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
-	s.audit(r.Context(), user, "auth.login", "user", user.ID, "success", map[string]any{"provider": "linuxdo"})
-	http.Redirect(w, r, "/", http.StatusFound)
+	s.oauthSignIn(w, r, user, "linuxdo")
 }
 
 type linuxdoProfile struct {
@@ -196,7 +220,7 @@ func (s *Server) linuxdoExchange(ctx context.Context, code, verifier string) (st
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
-		"redirect_uri":  {s.linuxdoRedirectURI()},
+		"redirect_uri":  {s.config.PublicURL + linuxdoPath + "/callback"},
 		"code_verifier": {verifier},
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, linuxdoTokenURL, strings.NewReader(form.Encode()))
@@ -253,16 +277,17 @@ func (s *Server) linuxdoFetchUser(ctx context.Context, token string) (linuxdoPro
 
 var usernameSanitizeRE = regexp.MustCompile(`[^a-zA-Z0-9_.-]`)
 
-// uniqueUsername derives a free local username (<= 32 chars) from the forum
-// handle, appending a numeric suffix on collision. Only store.ErrNotFound
+// uniqueUsername derives a free local username (<= 32 chars) from the name a
+// provider gave, appending a numeric suffix on collision; a name with too few
+// usable characters becomes prefix plus random ones. Only store.ErrNotFound
 // counts as available; transient DB errors bubble up instead of masking faults.
-func (s *Server) uniqueUsername(ctx context.Context, base string) (string, error) {
+func (s *Server) uniqueUsername(ctx context.Context, base, prefix string) (string, error) {
 	base = usernameSanitizeRE.ReplaceAllString(base, "")
 	if len(base) > 28 {
 		base = base[:28]
 	}
 	if len(base) < 3 {
-		base = "ld-" + identity.NewToken(3)
+		base = prefix + identity.NewToken(3)
 	}
 	if _, err := s.store.UserByUsername(ctx, base); errors.Is(err, store.ErrNotFound) {
 		return base, nil
@@ -277,9 +302,8 @@ func (s *Server) uniqueUsername(ctx context.Context, base string) (string, error
 			return "", err
 		}
 	}
-	prefix := base
-	if len(prefix) > 24 {
-		prefix = prefix[:24]
+	if len(base) > 24 {
+		base = base[:24]
 	}
-	return prefix + "-" + identity.NewToken(5), nil
+	return base + "-" + identity.NewToken(5), nil
 }

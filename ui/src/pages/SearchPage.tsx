@@ -61,13 +61,12 @@ export function SearchPage(){
     <div className="search-workbench">
       <section className="query-panel">
         <label>{t('Project')}</label>
-        <Select width="100%" value={selectedKey} onChange={v=>setSelectedKey(String(v))}>
+        <Select width="100%" value={selectedKey} disabled={!projects.length} placeholder={list.data?t(projects.length?'Projects are being indexed; try again shortly.':'No BCE projects yet.'):''} onChange={v=>setSelectedKey(String(v))}>
           {projects.map(p=><Select.Option key={projectKey(p)} value={projectKey(p)} disabled={!isReady(p)}>{optionLabel(p)}</Select.Option>)}
         </Select>
         {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
         <label>{t('Information request')}</label>
         <textarea value={query} onChange={e=>setQuery(e.target.value)} rows={7} placeholder={t('e.g. Where is authentication implemented?')}/>
-        <div className="query-hints"><span>{t('Natural language')}</span><span>{t('Account token budget')}</span><span>{t('Workspace overlay')}</span></div>
         <div className="query-actions"><Button auto type="secondary" icon={<Play/>} loading={busy} disabled={!snapshotID||!query.trim()} onClick={run}>{t('Run retrieval')}</Button></div>
         {error&&<p className="form-error">{t(error)}</p>}
       </section>

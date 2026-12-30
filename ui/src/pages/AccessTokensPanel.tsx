@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react'
-import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { Check, Copy, Plus, Trash2 } from '@geist-ui/icons'
+import { Button, Input, Select } from '@geist-ui/core'
+import { Check, Copy, Plus } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
 import type { ApiScope, ApiToken, ManagedProject } from '../types'
 import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'
 import { ConfirmModal } from '../components/ConfirmModal'
+import { DetailModal } from '../components/DetailModal'
 import { LoadError } from '../components/LoadError'
 import { useCopy } from '../hooks/useCopy'
 import { useResource } from '../hooks/useResource'
 import { TextSwap } from '../components/TextSwap'
-import { formatDate, maskToken, projectLabel } from '../lib/format'
+import { formatDate, formatFull, maskToken, projectLabel } from '../lib/format'
 import { siteBaseUrl } from '../site/mcpConfig'
 
 const scopeLabel:Record<ApiScope,string>={search:'Search',ingest:'Push',config_read:'View & test configuration',config_write:'Change configuration'}
@@ -34,6 +35,7 @@ export function AccessTokensPanel({admin}:{admin:boolean}){
   const projects=useResource(()=>api<{projects:ManagedProject[]}>('/api/v1/me/managed-projects').then(v=>v.projects),[])
   const [creating,setCreating]=useState(false)
   const [created,setCreated]=useState<{token:string;scopes:ApiScope[]}|null>(null)
+  const [viewing,setViewing]=useState<ApiToken|null>(null)
   const [pendingRevoke,setPendingRevoke]=useState<ApiToken|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -47,33 +49,52 @@ export function AccessTokensPanel({admin}:{admin:boolean}){
     catch(e){setError(t((e as Error).message))}
     finally{setBusy(false)}
   }
+  const expired=(tok:ApiToken)=>!!tok.expires_at&&Date.parse(tok.expires_at)<=Date.now()
   const list=tokens.data
   return <Panel title={t('Access tokens')} actions={<Button auto scale={.6} icon={<Plus/>} onClick={()=>setCreating(true)}>{t('New token')}</Button>}>
     <p className="settings-intro">{t(admin?'MCP clients use the personal token. For CI, agents and managing the configuration, create restricted tokens that can be revoked one by one.':'MCP clients use the personal token. For CI and agents that access cloud projects, create restricted tokens that can be revoked one by one.')}</p>
     {tokens.error&&<LoadError error={tokens.error} onRetry={tokens.reload}/>}
     <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Access tokens')}>
-      <table className="data-table token-table">
-        <thead><tr><th>{t('Name')}</th><th>{t('Token')}</th><th>{t('Scopes')}</th><th>{t('Projects')}</th><th>{t('Expires')}</th><th>{t('Last used')}</th><th/></tr></thead>
+      <table className="data-table fixed-table card-table token-table">
+        <thead><tr><th>{t('Name')}</th><th>{t('Token')}</th><th>{t('Scopes')}</th><th className="wide-only">{t('Projects')}</th><th>{t('Expires')}</th><th className="wide-only">{t('Last used')}</th><th/></tr></thead>
         <tbody><PersonalTokenRow/>{(list||[]).map(tok=><tr key={tok.id}>
-          <td><strong>{tok.name}</strong><small className="token-created">{t('Created')} {formatDate(tok.created_at,language)}</small></td>
+          <td className="c-main"><strong className="cut" title={tok.name}>{tok.name}</strong><small className="token-created">{t('Created')} {formatDate(tok.created_at,language)}</small></td>
           <td><code className="inline-code">{tok.token_prefix}…</code></td>
-          <td><div className="scope-pills">{tok.scopes.map(s=><span key={s} className={`scope-pill ${s}`}>{t(scopeLabel[s])}</span>)}</div></td>
-          <td>{tok.project_ids.length?tok.project_ids.map(projectName).join(', '):t('All cloud projects')}</td>
-          <td>{!tok.expires_at?t('Never'):Date.parse(tok.expires_at)<=Date.now()?<span className="status-pill warn"><i className="status-dot warn"/><em>{t('Expired')}</em></span>:formatDate(tok.expires_at,language)}</td>
-          <td>{tok.last_used_at?formatDate(tok.last_used_at,language):'—'}</td>
-          <td><div className="row-actions"><Button auto scale={.62} type="error" ghost icon={<Trash2/>} onClick={()=>{setError('');setPendingRevoke(tok)}}>{t('Revoke')}</Button></div></td>
+          <td className="c-meta"><Scopes scopes={tok.scopes}/></td>
+          <td className="wide-only">{tok.project_ids.length?<div className="cell-line"><span title={projectName(tok.project_ids[0])}>{projectName(tok.project_ids[0])}</span>{tok.project_ids.length>1&&<small>{t('{n} in total',{n:tok.project_ids.length})}</small>}</div>:t('All cloud projects')}</td>
+          <td className="c-side">{!tok.expires_at?t('Never'):expired(tok)?<span className="status-pill warn"><i className="status-dot warn"/><em>{t('Expired')}</em></span>:formatDate(tok.expires_at,language)}</td>
+          <td className="wide-only">{tok.last_used_at?formatDate(tok.last_used_at,language):'—'}</td>
+          <td className="c-act"><div className="text-actions">
+            <button type="button" className="text-link" onClick={()=>setViewing(tok)}>{t('View')}</button>
+            <button type="button" className="text-link danger" onClick={()=>{setError('');setPendingRevoke(tok)}}>{t('Revoke')}</button>
+          </div></td>
         </tr>)}</tbody>
       </table>
     </div>
-    {!list&&!tokens.error&&<Loading/>}
     {creating&&<CreateTokenModal admin={admin} projects={projects.data||[]} projectsError={projects.error} onRetryProjects={projects.reload} onClose={()=>setCreating(false)} onCreated={v=>{setCreating(false);setCreated(v);tokens.reload()}}/>}
     {created&&<TokenRevealModal token={created.token} scopes={created.scopes} onClose={()=>setCreated(null)}/>}
+    {viewing&&<DetailModal title={t('Token details')} onClose={()=>setViewing(null)} rows={[
+      [t('Name'),viewing.name],
+      [t('Token'),<code>{viewing.token_prefix}…</code>],
+      [t('Scopes'),viewing.scopes.map(s=>t(scopeLabel[s])).join(language==='zh'?'、':', ')],
+      [t('Projects'),viewing.project_ids.length?<ul>{viewing.project_ids.map(id=><li key={id}>{projectName(id)}</li>)}</ul>:t('All cloud projects')],
+      [t('Created'),formatFull(viewing.created_at,language)],
+      [t('Expires'),viewing.expires_at?`${formatFull(viewing.expires_at,language)}${expired(viewing)?` · ${t('Expired')}`:''}`:t('Never')],
+      [t('Last used'),viewing.last_used_at?formatFull(viewing.last_used_at,language):'—'],
+    ]}/>}
     {pendingRevoke&&<ConfirmModal
       title={t('Revoke access token')} target={pendingRevoke.name}
       text={t('Every CI job, CLI script or agent using this token is rejected immediately. This cannot be undone.')}
       confirmLabel={t('Revoke')} danger busy={busy} error={error}
       onCancel={()=>{if(!busy){setPendingRevoke(null);setError('')}}} onConfirm={()=>void revoke()}/>}
   </Panel>
+}
+
+// Scopes shows the first permissions; the token's details list them all.
+function Scopes({scopes}:{scopes:ApiScope[]}){
+  const {t}=useI18n()
+  const shown=scopes.length>2?1:2
+  return <div className="cell-line">{scopes.slice(0,shown).map(s=><span key={s} className={`scope-pill ${s}`}>{t(scopeLabel[s])}</span>)}{scopes.length>shown&&<small>{t('{n} in total',{n:scopes.length})}</small>}</div>
 }
 
 // PersonalTokenRow is the one token whose plaintext stays readable. Token
@@ -96,9 +117,9 @@ function PersonalTokenRow(){
     finally{setBusy(false)}
   }
   return <tr>
-    <td><strong>{t('Personal token')}</strong><small className="token-created">{t('For MCP clients')}</small></td>
-    <td>
-      {token.data===null?token.error?<LoadError error={token.error} onRetry={token.reload}/>:'…'
+    <td className="c-main"><strong>{t('Personal token')}</strong><small className="token-created">{t('For MCP clients')}</small></td>
+    <td className="c-meta">
+      {token.data===null?token.error?<LoadError error={token.error} onRetry={token.reload}/>:<div className="token-row" aria-busy="true"><code className="inline-code skeleton" aria-hidden="true">bce_0000…0000</code><span className="icon-button skeleton"/></div>
       :plain?<div className="token-row">
         <code className="inline-code" title={maskToken(plain)}>{plain.slice(0,8)}…{plain.slice(-4)}</code>
         <button type="button" className="icon-button" onClick={()=>copy(plain)} aria-label={t('Copy token')} title={t(copied?'Copied':'Copy token')}>{copied?<Check size={14}/>:<Copy size={14}/>}</button>
@@ -106,12 +127,12 @@ function PersonalTokenRow(){
       :t('No token generated yet.')}
       {error&&!confirming&&<p className="form-error">{error}</p>}
     </td>
-    <td><div className="scope-pills"><span className="scope-pill search">{t('Search')}</span><span className="scope-pill ingest">{t('Push')}</span></div></td>
-    <td>{t('All projects')}</td>
-    <td>{t('Never')}</td>
-    <td>—</td>
-    <td>
-      <div className="row-actions">{token.data!==null&&<Button auto scale={.62} loading={busy&&!confirming} onClick={()=>plain?setConfirming(true):void generate()}>{t(plain?'Regenerate':'Generate')}</Button>}</div>
+    <td className="c-extra"><Scopes scopes={['search','ingest']}/></td>
+    <td className="wide-only">{t('All projects')}</td>
+    <td className="c-side">{t('Never')}</td>
+    <td className="wide-only">—</td>
+    <td className="c-act">
+      {!(token.data===null&&token.error)&&<button type="button" className="text-link" disabled={token.data===null||busy} onClick={()=>plain?setConfirming(true):void generate()}>{t(plain||token.data===null?'Regenerate':'Generate')}</button>}
       {confirming&&<ConfirmModal
         title={t('Regenerate personal token')}
         text={t('The current token stops working immediately; every MCP / BCE client using it must be updated with the new one.')}

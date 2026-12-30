@@ -24,6 +24,7 @@ type RerankConfig struct {
 	// models, and multi-key values round-robin per request (see pickAPIKey).
 	APIKeys []string
 	TopK    int
+	balance balanceHook
 }
 
 func (c RerankConfig) apiKey() string { return pickAPIKey(c.APIKeys) }
@@ -58,6 +59,7 @@ func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
 		Model:   get("reranker_model", s.defaults.RerankerModel),
 		APIKeys: SplitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
 		TopK:    topK,
+		balance: s.balanceHook(ctx),
 	}
 	// Same credential resolution as the embedding path: the dedicated key(s)
 	// of the shared provider win, empty falls back to the global model key.
@@ -134,7 +136,10 @@ func rerankDocuments(ctx context.Context, cfg RerankConfig, query string, docs [
 		Data    []rerankResult `json:"data"`
 	}
 	body := map[string]any{"model": cfg.Model, "query": query, "documents": docs}
-	if err := postJSON(ctx, url, cfg.apiKey(), body, &response); err != nil {
+	key := cfg.apiKey()
+	err := postJSON(ctx, url, key, body, &response)
+	cfg.balance.check(err, "reranker", cfg.URL, cfg.Model, key)
+	if err != nil {
 		return nil, err
 	}
 	results := response.Results

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
+import { Button } from '@geist-ui/core'
 import { api, jsonBody } from '../api'
 import type { BceProject, QuotaStatus, User } from '../types'
 import { useI18n } from '../i18n'
@@ -14,8 +14,6 @@ import { AccessTokensPanel } from './AccessTokensPanel'
 
 export function AccountPage({user}:{user:User}){
   const {t,language}=useI18n()
-  const quotaRes=useResource(()=>api<QuotaStatus>('/api/v1/me/quota'),[])
-  const quota=quotaRes.data
   return <>
     <PageHeader title={t('Account settings')} description={t('Local identity and session details.')}/>
     <Panel title={t('Profile')}>
@@ -31,21 +29,28 @@ export function AccountPage({user}:{user:User}){
     <div className="account-columns">
       <RetrievalPrefPanel user={user}/>
       <Panel title={t('Usage & limits')}>
-        {!quota?quotaRes.error?<LoadError error={quotaRes.error} onRetry={quotaRes.reload}/>:<Loading/>
-        :quota.unlimited?<p className="settings-intro">{t('Administrator accounts are not subject to quotas.')}</p>
-        :<>
-          <div className="quota-list">
-            <QuotaBar label={t('Retrieval today')} used={quota.usage.retrieval} limit={quota.limits.daily_retrieval}/>
-            <QuotaBar label={t('Enhance today')} used={quota.usage.enhance} limit={quota.limits.daily_enhance}/>
-            <QuotaBar label={t('Uploads today')} used={quota.usage.upload} limit={quota.limits.daily_upload}/>
-            <QuotaBar label={t('Storage')} used={quota.usage.storage_bytes} limit={quota.limits.storage_limit_mb*1048576} format={bytes}/>
-          </div>
-          <p className="quota-note">{t('Daily counters reset at midnight Beijing time. Storage is a standing limit.')}</p>
-        </>}
+        {user.role==='admin'?<p className="settings-intro">{t('Administrator accounts are not subject to quotas.')}</p>:<QuotaUsage/>}
         <AutoPurgeSection user={user}/>
       </Panel>
     </div>
     <AccessTokensPanel admin={user.role==='admin'}/>
+  </>
+}
+
+// QuotaUsage draws the same bars while the usage loads, so the page does not
+// move when the numbers arrive.
+function QuotaUsage(){
+  const {t}=useI18n()
+  const {data:quota,error,reload}=useResource(()=>api<QuotaStatus>('/api/v1/me/quota'),[])
+  if(!quota&&error)return <LoadError error={error} onRetry={reload}/>
+  return <>
+    <div className="quota-list" aria-busy={!quota}>
+      <QuotaBar label={t('Retrieval today')} used={quota?.usage.retrieval} limit={quota?.limits.daily_retrieval}/>
+      <QuotaBar label={t('Enhance today')} used={quota?.usage.enhance} limit={quota?.limits.daily_enhance}/>
+      <QuotaBar label={t('Uploads today')} used={quota?.usage.upload} limit={quota?.limits.daily_upload}/>
+      <QuotaBar label={t('Storage')} used={quota?.usage.storage_bytes} limit={quota&&quota.limits.storage_limit_mb*1048576} format={bytes}/>
+    </div>
+    <p className="quota-note">{t('Daily counters reset at midnight Beijing time. Storage is a standing limit.')}</p>
   </>
 }
 
@@ -98,7 +103,7 @@ const PURGE_DAYS=[14,30,60,90]
 type PurgePreview={projects:BceProject[];storage_bytes:number}
 
 // AutoPurgeSection: background cleanup of projects with no retrieval
-// for N days (on at 60 by default; PATCH /api/v1/me/settings auto_purge_days, 0 = off; the server
+// for N days (new accounts start with the default on the quota page; PATCH /api/v1/me/settings auto_purge_days, 0 = off; the server
 // sweeps hourly). It sits under the quota bars, so it stays one row tall and
 // saves on change: switching on or picking a window that already catches
 // projects first previews them and asks for confirmation.

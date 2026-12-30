@@ -60,13 +60,13 @@ export function McpAdminPage(){
       <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t('Filter by username')} aria-label={t('Filter by username')}/></label>}>
       {visible.length===0?<p className="panel-note">{t(merged.length?'No matching users.':'No calls in this period.')}</p>:<>
         <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Per-user usage')}>
-          <table className="data-table">
-            <thead><tr><th>{t('User')}</th>{sortHead('all','Total calls and share')}{USAGE_ENDPOINTS.map(e=><Fragment key={e}>{sortHead(e,e)}</Fragment>)}<th className="num">{t('Last day')}</th></tr></thead>
+          <table className="data-table card-table usage-table">
+            <thead><tr><th>{t('User')}</th>{sortHead('all','Total calls and share')}{USAGE_ENDPOINTS.map(e=><Fragment key={e}>{sortHead(e,e)}</Fragment>)}<th className="num mid-only">{t('Last day')}</th></tr></thead>
             <tbody>{pager.paged.map(row=>{const calls=callsOf(row,'all'),share=total?calls/total*100:0;return <tr key={row.user_id||row.username}>
-              <td><div className="user-cell"><span className="avatar">{(row.username==='shared-token'?'ST':row.username.slice(0,2)).toUpperCase()}</span><strong>{nameOf(row)}</strong></div></td>
-              <td><div className="usage-share"><span>{calls.toLocaleString('en')}</span><div className="quota-track"><i className="quota-fill" style={{width:`${share}%`}}/></div><small>{Math.round(share)}%</small></div></td>
+              <td className="c-main"><div className="user-cell"><span className="avatar">{(row.username==='shared-token'?'ST':row.username.slice(0,2)).toUpperCase()}</span><strong>{nameOf(row)}</strong></div></td>
+              <td className="c-side"><div className="usage-share"><span>{calls.toLocaleString('en')}</span><div className="quota-track"><i className="quota-fill" style={{width:`${share}%`}}/></div><small>{Math.round(share)}%</small></div></td>
               {USAGE_ENDPOINTS.map(e=><UsageCell key={e} endpoint={e} calls={row.per[e].calls} units={row.per[e].units}/>)}
-              <td className="num">{formatDay(row.last_day,language)}</td>
+              <td className="num mid-only">{formatDay(row.last_day,language)}</td>
             </tr>})}</tbody>
           </table>
         </div>

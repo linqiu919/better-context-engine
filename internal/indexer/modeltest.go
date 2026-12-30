@@ -114,6 +114,14 @@ func sameProbeOrigin(targetURL, savedURL string) bool {
 // port, so a key entered for one may be sent to the other.
 func SameServiceOrigin(a, b string) bool { return sameProbeOrigin(a, b) }
 
+// ServiceHTTP is the client for addresses an administrator entered: it follows
+// no redirects, which could carry a secret elsewhere, and refuses cloud
+// metadata addresses.
+func ServiceHTTP() *http.Client { return probeHTTP }
+
+// CheckServiceURL rejects what ServiceHTTP must not call.
+func CheckServiceURL(raw string) error { return validateProbeURL(raw) }
+
 var probeDialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 
 var probeHTTP = &http.Client{
