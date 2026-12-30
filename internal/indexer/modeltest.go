@@ -483,11 +483,11 @@ func (s *Service) SampleModels(ctx context.Context, rs domain.RetrievalSettings,
 	var checks []func() ModelCheck
 	if slices.Contains(names, "enhancer") {
 		checks = append(checks, outputCheck(ctx, "enhancer", cfg.Model, func(ctx context.Context) (string, string, error) {
-			text, finish, err := s.enhancePrompt(ctx, "", WorkspaceMeta{}, prompt, nil)
+			out, err := s.enhancePrompt(ctx, cfg, domain.Snapshot{}, prompt, nil)
 			if err == nil {
-				err = finishError(finish)
+				err = finishError(out.finish)
 			}
-			return "rewrote the sample prompt (without codebase context)", text, err
+			return "rewrote the sample prompt (without codebase context)", out.text, err
 		}))
 	}
 	if slices.Contains(names, "expansion") {
