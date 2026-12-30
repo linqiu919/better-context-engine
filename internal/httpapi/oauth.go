@@ -52,9 +52,10 @@ func (s *Server) linuxdoSettings(ctx context.Context) (linuxdoSettings, error) {
 		return linuxdoSettings{}, err
 	}
 	if _, ok := values["linuxdo_enabled"]; !ok {
-		// Nothing saved yet, or importLinuxdoEnv failed.
-		id, secret := s.config.LinuxDoClientID, s.config.LinuxDoClientSecret
-		return linuxdoSettings{Enabled: id != "" && secret != "", ClientID: id, secret: secret}, nil
+		// Nothing saved yet, or importLinuxdoEnv has not run.
+		c := linuxdoSettings{Enabled: true, ClientID: s.config.LinuxDoClientID, secret: s.config.LinuxDoClientSecret}
+		c.Enabled = s.linuxdoReady(c)
+		return c, nil
 	}
 	return linuxdoSettings{Enabled: values["linuxdo_enabled"] == "true", ClientID: values["linuxdo_client_id"], secret: values["linuxdo_client_secret"]}, nil
 }
@@ -68,16 +69,19 @@ func (s *Server) saveLinuxdoSettings(ctx context.Context, c linuxdoSettings) err
 }
 
 // importLinuxdoEnv moves the credentials of the environment variables, the only
-// place for them before v0.5.6, to the console once. From then on the console
-// decides.
+// place for them before v0.5.6, to the console once they work. From then on the
+// console decides.
 func (s *Server) importLinuxdoEnv(ctx context.Context) {
-	if s.config.LinuxDoClientID == "" || s.config.LinuxDoClientSecret == "" {
-		return
-	}
 	values, err := s.store.GetSettings(ctx)
-	if _, ok := values["linuxdo_enabled"]; err == nil && !ok {
+	if err == nil {
+		if _, ok := values["linuxdo_enabled"]; ok {
+			if values["linuxdo_enabled"] == "true" && values["linuxdo_client_secret"] == "" {
+				s.logger.Warn("LinuxDo login is off: its client secret cannot be read (was BCE_ENCRYPTION_KEY changed?), enter it again in the console")
+			}
+			return
+		}
 		var c linuxdoSettings
-		if c, err = s.linuxdoSettings(ctx); err == nil {
+		if c, err = s.linuxdoSettings(ctx); err == nil && c.Enabled {
 			err = s.saveLinuxdoSettings(ctx, c)
 		}
 	}
@@ -109,7 +113,7 @@ func (s *Server) getLinuxdoSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateLinuxdoSettings saves the fields sent and keeps the others; an omitted
-// or empty secret keeps the stored one.
+// or empty secret keeps the stored one, unless the client ID is cleared.
 func (s *Server) updateLinuxdoSettings(w http.ResponseWriter, r *http.Request) {
 	old, err := s.linuxdoSettings(r.Context())
 	if err != nil {
@@ -125,13 +129,16 @@ func (s *Server) updateLinuxdoSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	c := req.linuxdoSettings
 	c.ClientID = strings.TrimSpace(c.ClientID)
-	c.secret = cmp.Or(strings.TrimSpace(req.ClientSecret), old.secret)
+	c.secret = strings.TrimSpace(req.ClientSecret)
+	if c.ClientID != "" {
+		c.secret = cmp.Or(c.secret, old.secret)
+	}
 	if len(c.ClientID) > 1024 || len(c.secret) > 1024 {
-		writeError(w, http.StatusBadRequest, "OAuth2 settings are too long")
+		writeError(w, http.StatusBadRequest, "LinuxDo settings are too long")
 		return
 	}
 	if c.Enabled && s.config.PublicURL == "" {
-		writeError(w, http.StatusBadRequest, "set BCE_PUBLIC_URL before enabling OAuth2 login")
+		writeError(w, http.StatusBadRequest, "set BCE_PUBLIC_URL before enabling LinuxDo login")
 		return
 	}
 	if c.Enabled && (c.ClientID == "" || c.secret == "") {
@@ -217,7 +224,12 @@ func (s *Server) oauthSignIn(w http.ResponseWriter, r *http.Request, user domain
 
 func (s *Server) linuxdoStart(w http.ResponseWriter, r *http.Request) {
 	c, err := s.linuxdoSettings(r.Context())
-	if err != nil || !s.linuxdoReady(c) {
+	if err != nil {
+		s.logger.Warn("linuxdo settings lookup failed", "error", err)
+		writeError(w, http.StatusInternalServerError, "failed to read the LinuxDo settings, please retry")
+		return
+	}
+	if !s.linuxdoReady(c) {
 		writeError(w, http.StatusNotFound, "linuxdo login is not configured")
 		return
 	}
@@ -229,7 +241,12 @@ func (s *Server) linuxdoStart(w http.ResponseWriter, r *http.Request) {
 func (s *Server) linuxdoCallback(w http.ResponseWriter, r *http.Request) {
 	fail := func(code string) { oauthFail(w, r, code) }
 	c, err := s.linuxdoSettings(r.Context())
-	if err != nil || !s.linuxdoReady(c) {
+	if err != nil {
+		s.logger.Warn("linuxdo settings lookup failed", "error", err)
+		fail("account_lookup_failed")
+		return
+	}
+	if !s.linuxdoReady(c) {
 		fail("not_configured")
 		return
 	}

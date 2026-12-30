@@ -515,6 +515,8 @@ const zh:Record<string,string> = {
   'Register this address at connect.linux.do.':'请在 connect.linux.do 的应用设置中登记该地址。',
   'LinuxDo Client ID':'LinuxDo Client ID',
   'LinuxDo Client Secret':'LinuxDo Client Secret',
+  'set BCE_PUBLIC_URL before enabling LinuxDo login':'启用 LinuxDo 登录前需要配置 BCE_PUBLIC_URL',
+  'LinuxDo settings are too long':'LinuxDo 配置内容过长',
   'fill in the client ID and client secret before enabling LinuxDo login':'启用 LinuxDo 登录前，请填写 Client ID 和 Client Secret',
   'OAuth2 login':'OAuth2 登录',
   'Connects the company’s own authorization service; username and password login stays available.':'接入公司自有的授权系统，用户名密码登录仍可使用。',
