@@ -103,46 +103,45 @@ export function UsersPage(){
     {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
     {toggleError&&<p className="form-error">{toggleError}</p>}
     <div className="data-table-wrap" role="region" tabIndex={0}>
-      <table className="data-table users-table">
+      <table className="data-table fixed-table card-table users-table">
         <thead><tr>
           <th>{t('User')}</th>
-          <th>{t('Email')}</th>
-          <th>{t('Role')}</th>
+          <th className="wide-only">{t('Role')}</th>
           <th>{t('Status')}</th>
-          <th>{t('Repositories')}</th>
+          <th className="wide-only num">{t('Repositories')}</th>
           <th>{t('Storage')}</th>
           <th>{t('Today usage')}</th>
-          <th>{t('Last active')}</th>
+          <th className="mid-only">{t('Last active')}</th>
           <th/>
         </tr></thead>
         <tbody ref={body}>{userPager.paged.map(user=>{
           const eff=limits?effectiveLimits(user,limits):null
           const custom=user.role!=='admin'&&hasCustomQuota(user)
           return <tr key={user.id}>
-            <td><div className="user-cell">
+            <td className="c-main"><div className="user-cell">
               <span className="avatar">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
-              <strong>{user.username}</strong>
+              <div><div className="cell-line"><strong title={user.username}>{user.username}</strong>
               {user.linuxdo_id!=null&&<span className="linuxdo-badge" title={`LinuxDo: ${user.linuxdo_username||''} · Lv${user.trust_level||0}`}><img src="/linuxdo.svg" alt="LinuxDo"/>Lv{user.trust_level||0}</span>}
               {custom&&<span className="custom-quota-badge" title={customQuotaSummary(user,t)}>{t('Custom quota')}</span>}
+              </div><small title={user.email}>{user.email||t('No email')}</small></div>
             </div></td>
-            <td>{user.email?<span className="user-email" title={user.email}>{user.email}</span>:<span className="quota-exempt">—</span>}</td>
-            <td><code className="inline-code">{t(user.role)}</code></td>
-            <td><Status value={user.disabled?'disabled':'healthy'}/></td>
-            <td>{user.repositories||0}</td>
+            <td className="wide-only">{t(user.role)}</td>
+            <td className="c-side"><Status value={user.disabled?'disabled':'healthy'}/></td>
+            <td className="wide-only num">{user.repositories||0}</td>
             <td>{user.role==='admin'||!eff?bytes(user.storage_bytes||0):`${bytes(user.storage_bytes||0)} / ${eff.storage_limit_mb} MB`}</td>
-            <td>{user.role==='admin'||!eff
+            <td className="c-meta">{user.role==='admin'||!eff
               ?<span className="quota-exempt">{t('Unlimited')}</span>
               :<div className="usage-mini">
                 <span title={t('Retrieval today')}><i className="dot-retrieval"/>{user.retrieval_today||0}/{eff.daily_retrieval}</span>
                 <span title={t('Enhance today')}><i className="dot-enhance"/>{user.enhance_today||0}/{eff.daily_enhance}</span>
                 <span title={t('Uploads today')}><i className="dot-upload"/>{user.upload_today||0}/{eff.daily_upload}</span>
               </div>}</td>
-            <td>{formatDate(user.last_active_at,language)}</td>
-            <td><div className="row-actions">
-              {user.role!=='admin'&&limits&&<Button auto scale={.62} ghost onClick={()=>setEditingQuota(user)}>{t('Quota')}</Button>}
-              {user.role!=='admin'&&<Button auto scale={.62} ghost onClick={()=>{setPendingReset(user);setResetError('')}}>{t('Reset')}</Button>}
-              {user.role!=='admin'&&<Button auto scale={.62} ghost loading={toggling===user.id} disabled={!!toggling&&toggling!==user.id} onClick={()=>toggle(user)}>{t(user.disabled?'Enable':'Disable')}</Button>}
-            </div></td>
+            <td className="mid-only">{formatDate(user.last_active_at,language)}</td>
+            <td className="c-act">{user.role!=='admin'&&<div className="text-actions">
+              {limits&&<button type="button" className="text-link" onClick={()=>setEditingQuota(user)}>{t('Quota')}</button>}
+              <button type="button" className="text-link" onClick={()=>{setPendingReset(user);setResetError('')}}>{t('Reset')}</button>
+              <button type="button" className="text-link" disabled={!!toggling} onClick={()=>void toggle(user)}>{t(user.disabled?'Enable':'Disable')}</button>
+            </div>}</td>
           </tr>
         })}</tbody>
       </table>

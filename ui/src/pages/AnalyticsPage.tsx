@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../api'
@@ -5,17 +6,21 @@ import type { Analytics, AnalyticsHour } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
+import { Segmented } from '../components/Segmented'
 import { chartPx, chartXAxis, chartAxis, chartTooltip } from '../components/chartTheme'
 import { clock, ms } from '../lib/format'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 
-// Admin analytics: six hourly series over the last 24 hours. The endpoint is
+// Admin analytics: six hourly series over the last 24 hours in four panels, two
+// of which switch between a pair, so the page fits one desktop screen. The endpoint is
 // memoized server-side for 60s, so refreshing is cheap; there is deliberately
 // no SSE auto-refresh here — it's a dashboard, not a live feed.
 type AnalyticsPoint = AnalyticsHour & { time:number; ingest_mb:number; degraded_pct:number; cache_pct:number }
 export function AnalyticsPage(){
   const {t}=useI18n()
+  const [quality,setQuality]=useState<'degraded'|'cache'>('degraded')
+  const [volume,setVolume]=useState<'search'|'ingest'>('search')
   // Refresh keeps the current charts on screen until the new data lands; a
   // failure shows a retry instead of an endless spinner.
   const analytics=useResource(()=>api<Analytics>('/api/v1/admin/analytics'),[])
@@ -27,20 +32,20 @@ export function AnalyticsPage(){
     <PageHeader title={t('Analytics')} description={t('Hourly retrieval and ingestion telemetry across all users; the data refreshes at most once a minute.')} actions={<Button auto scale={.8} loading={analytics.loading} onClick={analytics.reload}>{t('Refresh')}</Button>}/>
     {analytics.error&&<LoadError error={analytics.error} onRetry={analytics.reload}/>}
     <div className="analytics-grid">
-      <Panel title={t('Latency (retrieval stage)')} meta={t('ALL USERS · LAST 24 HOURS')}>
+      <Panel title={t('Latency (retrieval stage)')}>
         <HourChart data={hours} kind="area" dataKey="p95_ms" fmt={v=>ms(v)} label={t('Hourly P95')}/>
       </Panel>
-      <Panel title={t('Degraded rate')} meta={`${data.total_degraded}/${data.total_searches} ${t('DEGRADED')}`}>
-        <HourChart data={hours} kind="area" dataKey="degraded_pct" fmt={pct} label={t('Degraded rate')}/>
+      <Panel title={t('Degradation and cache')} meta={quality==='degraded'?`${data.total_degraded}/${data.total_searches} ${t('DEGRADED')}`:`${Math.round(data.cache_hit_rate*100)}% ${t('OVERALL')}`}
+        actions={<Segmented value={quality} label={t('Degradation and cache')} onChange={setQuality} options={[['degraded',t('Degraded rate')],['cache',t('Cache hit rate')]] as const}/>}>
+        {quality==='degraded'
+          ?<HourChart data={hours} kind="area" dataKey="degraded_pct" fmt={pct} label={t('Degraded rate')}/>
+          :<HourChart data={hours} kind="area" dataKey="cache_pct" fmt={pct} label={t('Cache hit rate')}/>}
       </Panel>
-      <Panel title={t('Search volume')} meta={`${data.total_requests} ${t('REQUESTS · 24H')}`}>
-        <HourChart data={hours} kind="bar" dataKey="requests" fmt={v=>String(v)} label={t('Requests / hour')}/>
-      </Panel>
-      <Panel title={t('Ingest volume')} meta={`${data.total_ingest_mb} MB · 24H`}>
-        <HourChart data={hours} kind="bar" dataKey="ingest_mb" fmt={v=>`${v} MB`} label={t('Uploaded / hour')}/>
-      </Panel>
-      <Panel title={t('Cache hit rate')} meta={`${Math.round(data.cache_hit_rate*100)}% ${t('OVERALL')}`}>
-        <HourChart data={hours} kind="area" dataKey="cache_pct" fmt={pct} label={t('Cache hit rate')}/>
+      <Panel title={t('Search and ingest volume')} meta={volume==='search'?`${data.total_requests} ${t('REQUESTS · 24H')}`:`${data.total_ingest_mb} MB · 24H`}
+        actions={<Segmented value={volume} label={t('Search and ingest volume')} onChange={setVolume} options={[['search',t('Search volume')],['ingest',t('Ingest volume')]] as const}/>}>
+        {volume==='search'
+          ?<HourChart data={hours} kind="bar" dataKey="requests" fmt={v=>String(v)} label={t('Requests / hour')}/>
+          :<HourChart data={hours} kind="bar" dataKey="ingest_mb" fmt={v=>`${v} MB`} label={t('Uploaded / hour')}/>}
       </Panel>
       <Panel title={t('First-query embedding debt')} meta={t('AVG MS PER HOUR')}>
         <HourChart data={hours} kind="area" dataKey="inline_avg_ms" fmt={v=>ms(v)} label={t('Avg inline embed')}/>

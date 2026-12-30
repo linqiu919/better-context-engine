@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { BookOpen, Box, Clock, Folder, GitBranch, Info, Plus, RefreshCw, Search, Settings, Trash2 } from '@geist-ui/icons'
+import { Box, GitBranch, Info, Plus, Search } from '@geist-ui/icons'
 import { ApiError, api, jsonBody } from '../api'
 import type { BceProject, GitPolicy, ManagedProject, ProjectRow } from '../types'
 import { useI18n } from '../i18n'
@@ -13,10 +13,11 @@ import { useLeaving } from '../hooks/useLeaving'
 import { useFitRows } from '../hooks/useFitRows'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
-import { projectStatus } from '../lib/indexState'
+import { indexState, projectStatus } from '../lib/indexState'
 import { useGlide } from '../hooks/useGlide'
 import { ProjectGuideModal } from '../components/ProjectGuideModal'
 import { ProjectFilesDrawer } from '../components/ProjectFilesDrawer'
+import { RowMenu, type RowAction } from '../components/RowMenu'
 import { BranchField, GitProbeBar, GitSyncModal, SYNC_INTERVALS, WebhookRevealModal, gitPolicyHint, syncIntervalLabel, useGitProbe } from '../components/GitSyncModal'
 import { bytes, compact, formatDate, projectLabel } from '../lib/format'
 
@@ -99,12 +100,28 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     const s=projectStatus(p)
     return s?<span className={`status-pill ${s.tone}`} title={s.tone==='bad'?p.git?.last_error:undefined}><i className={`status-dot ${s.tone}`}/><em>{t(s.label)}{s.pct!==undefined&&` ${s.pct}%`}</em></span>:<>—</>
   }
+  // The most used actions stay in the row; a row with more than three keeps the
+  // rest in a menu.
+  const rowActions=(p:ProjectRow)=>{
+    const git=isManaged(p)&&p.git,items:RowAction[]=[]
+    if(git)items.push({label:t('Sync'),disabled:git.status==='syncing'||git.status==='queued'||syncingID===p.id,onAction:()=>void triggerSync(p)})
+    if(isManaged(p)&&!git)items.push({label:t('Connect'),onAction:()=>setGuideProject(p)})
+    items.push({label:t('Files'),disabled:!p.snapshot_id,onAction:()=>setFilesProject(p)})
+    if(git)items.push({label:t('Sync history'),onAction:()=>setGitModal({project:p,tab:'history'})},{label:t('Sync settings'),onAction:()=>setGitModal({project:p,tab:'settings'})},{label:t('Connect'),onAction:()=>setGuideProject(p)})
+    items.push({label:t('Delete'),danger:true,disabled:rows.leaving===rowKey(p),onAction:()=>setPendingDelete(p)})
+    const shown=items.length>3?2:items.length
+    return <div className="text-actions">
+      {items.slice(0,shown).map(i=><button key={i.label} type="button" className={`text-link${i.danger?' danger':''}`} disabled={i.disabled} onClick={i.onAction}>{i.label}</button>)}
+      {items.length>shown&&<RowMenu items={items.slice(shown)}/>}
+    </div>
+  }
+  const indexing=(projects||[]).some(p=>['uploading','indexing'].includes(indexState(p).kind))
   if(!projects)return list.error?<LoadError error={list.error} onRetry={list.reload}/>:<Loading/>
   return <>
     <PageHeader title={t(admin?'All projects':'My projects')} description={t(admin?'Every BCE-indexed project across users.':'Projects indexed by your BCE / MCP client, and cloud projects queried over HTTP.')}
       actions={admin?undefined:<Button auto scale={.7} type="secondary" icon={<Plus/>} onClick={()=>createEnabled?setCreating(true):setCreateBlocked(true)}>{t('New cloud project')}</Button>}/>
     <div className="page-toolbar">
-      {!admin&&<div className="page-hint"><Info size={14}/><span>{t('The first retrieval of each project indexes it in the background; larger projects take longer, please be patient.')}</span></div>}
+      {!admin&&indexing&&<div className="page-hint"><Info size={14}/><span>{t('The first retrieval of each project indexes it in the background; larger projects take longer, please be patient.')}</span></div>}
       <SourceSwitch source={source} onChange={v=>{setSource(v);setPage(1)}}/>
       <label className="table-search">
         <Search size={13}/>
@@ -114,40 +131,35 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
     {syncError&&<p className="form-error">{syncError}</p>}
     <div className="data-table-wrap" role="region" tabIndex={0}>
-      <table className="data-table">
+      <table className={`data-table fixed-table card-table projects-table${admin?' all':''}`}>
         <thead><tr>
           <th>{t('Project')}</th>
           {admin&&<th>{t('Owner')}</th>}
-          <th>{t('Files')}</th>
-          <th>{t('Context chunks')}</th>
-          {admin?<><th>{t('Vector coverage')}</th><th>{t('Storage')}</th></>:<><th>{t('Index status')}</th><th>{t('Storage')}</th></>}
+          <th className="num">{t('Files')}</th>
+          <th className="num wide-only">{t('Context chunks')}</th>
+          {admin?<th className="num">{t('Vector coverage')}</th>:<th>{t('Index status')}</th>}
+          <th className="num wide-only">{t('Storage')}</th>
           <th>{t('Last active')}</th>
           {!admin&&<th/>}
         </tr></thead>
         <tbody ref={rows.ref}>{paged.map(p=><tr key={rowKey(p)} data-key={rowKey(p)} className={rows.leaving===rowKey(p)?'row-leaving':undefined}>
-          <td><div className="repo-name"><span className="repo-icon"><Box size={15}/></span><div>
-            <span className="repo-title"><strong>{p.name}</strong>{isManaged(p)&&(p.git?<span className="source-badge git" title={t('Remote Git')}>Git</span>:<span className="source-badge" title={t('Push sync')}>Push</span>)}</span>
+          <td className="c-main"><div className="repo-name"><span className="repo-icon"><Box size={15}/></span><div>
+            <span className="repo-title"><strong title={p.name}>{p.name}</strong>{isManaged(p)&&(p.git?<span className="source-badge git" title={t('Remote Git')}>Git</span>:<span className="source-badge" title={t('Push sync')}>Push</span>)}</span>
             {(p.branch||p.worktree||p.commit)&&<small className="repo-meta">
               {p.branch&&<><GitBranch size={10}/><span>{p.branch}</span></>}
               {p.worktree&&<span className="worktree-badge" title={t('Linked git worktree')}>worktree</span>}
               {p.commit&&<code className="commit-sha" title={p.commit}>{p.commit.slice(0,7)}</code>}
             </small>}
           </div></div></td>
-          {admin&&<td>{p.owner_username}</td>}
-          <td>{compact(p.file_count)}</td>
-          <td>{compact(p.chunk_count)}</td>
+          {admin&&<td className="c-meta" title={p.owner_username}>{p.owner_username}</td>}
+          <td className="num">{compact(p.file_count)}</td>
+          <td className="num wide-only">{compact(p.chunk_count)}</td>
           {admin
-            ?<><td>{p.chunk_count?`${Math.floor(p.embedded_count/p.chunk_count*100)}%`:'—'}</td><td>{bytes(p.storage_bytes)}</td></>
-            :<><td>{indexStatus(p)}</td><td>{bytes(p.storage_bytes)}</td></>}
-          <td>{formatDate(p.updated_at,language)}</td>
-          {!admin&&<td><div className="row-actions">
-            {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<RefreshCw/>} loading={syncingID===p.id} disabled={p.git.status==='syncing'||p.git.status==='queued'||syncingID===p.id} onClick={()=>void triggerSync(p)}>{t('Sync')}</Button>}
-            {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<Clock/>} onClick={()=>setGitModal({project:p,tab:'history'})}>{t('History')}</Button>}
-            {isManaged(p)&&p.git&&<Button auto scale={.62} ghost icon={<Settings/>} onClick={()=>setGitModal({project:p,tab:'settings'})}>{t('Settings')}</Button>}
-            {isManaged(p)&&<Button auto scale={.62} ghost icon={<BookOpen/>} onClick={()=>setGuideProject(p)}>{t('Connect')}</Button>}
-            <Button auto scale={.62} ghost icon={<Folder/>} disabled={!p.snapshot_id} onClick={()=>setFilesProject(p)}>{t('Files')}</Button>
-            <Button auto scale={.62} type="error" ghost icon={<Trash2/>} disabled={rows.leaving===rowKey(p)} onClick={()=>setPendingDelete(p)}>{t('Delete')}</Button>
-          </div></td>}
+            ?<td className="num c-side">{p.chunk_count?`${Math.floor(p.embedded_count/p.chunk_count*100)}%`:'—'}</td>
+            :<td className="c-side">{indexStatus(p)}</td>}
+          <td className="num wide-only">{bytes(p.storage_bytes)}</td>
+          <td className={admin?'c-act':'c-meta'}>{formatDate(p.updated_at,language)}</td>
+          {!admin&&<td className="c-act">{rowActions(p)}</td>}
         </tr>)}</tbody>
       </table>
       {projects.length===0&&<Empty title={t('No BCE projects yet.')} text={t('Run a search from your MCP client to index one, or create a cloud project.')}/>}

@@ -107,5 +107,5 @@ export function UsageSummary({daily,days,note}:{daily:BceUsageDay[];days:number;
 // UsageCell is a table cell with the calls and, under them, the volume.
 export function UsageCell({endpoint,calls,units}:{endpoint:UsageEndpoint;calls:number;units:number}){
   const {t}=useI18n()
-  return <td className="num">{calls.toLocaleString('en')}<small>{compact(units)} {t(usageUnit[endpoint])}</small></td>
+  return <td className="num c-use" data-label={t(endpoint)}>{calls.toLocaleString('en')}<small>{compact(units)} {t(usageUnit[endpoint])}</small></td>
 }

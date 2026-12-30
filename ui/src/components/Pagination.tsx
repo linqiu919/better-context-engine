@@ -14,7 +14,8 @@ function pageNumbers(pages:number,page:number):number[]{
   return out
 }
 
-export function Pagination({total,page,onChange,size=PAGE_SIZE}:{total:number;page:number;onChange:(p:number)=>void;size?:number}){
+// extra follows the count, e.g. a way to load more rows.
+export function Pagination({total,page,onChange,size=PAGE_SIZE,extra}:{total:number;page:number;onChange:(p:number)=>void;size?:number;extra?:React.ReactNode}){
   const {t}=useI18n()
   const pages=Math.ceil(total/size)
   // Light buttons sharing one hover fill; the current-page block slides under
@@ -22,7 +23,7 @@ export function Pagination({total,page,onChange,size=PAGE_SIZE}:{total:number;pa
   const glide=useGlide<HTMLDivElement>('button',[page,pages,total<=size])
   if(total<=size)return null
   return <div className="pagination">
-    <span>{t('{from}–{to} of {total}',{from:(page-1)*size+1,to:Math.min(total,page*size),total})}</span>
+    <span>{t('{from}–{to} of {total}',{from:(page-1)*size+1,to:Math.min(total,page*size),total})}</span>{extra}
     <div className="pagination-controls glide" ref={glide.ref} {...glide.handlers}>
       {glide.layer}
       <button disabled={page<=1} onClick={()=>onChange(page-1)} aria-label={t('Previous page')}>‹</button>

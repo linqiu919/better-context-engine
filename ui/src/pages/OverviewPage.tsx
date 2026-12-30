@@ -118,14 +118,14 @@ function RecentProjects({projects,onNavigate}:{projects:ProjectRow[];onNavigate:
   return <Panel title={t('Recent projects')} icon={Archive} sub={summary} flush actions={<button type="button" className="text-link" onClick={()=>onNavigate('repositories')}>{t('All projects')}</button>}>
     {projects.length===0?<p className="panel-note">{t('No BCE projects yet.')}</p>
     :<div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Recent projects')}>
-      <table className="data-table recent-projects">
-        <thead><tr><th>{t('Project')}</th><th>{t('Status')}</th><th className="num">{t('Files')}</th><th className="num">{t('Last active')}</th></tr></thead>
+      <table className="data-table fixed-table card-table recent-projects">
+        <thead><tr><th>{t('Project')}</th><th>{t('Status')}</th><th className="num wide-only">{t('Files')}</th><th className="num">{t('Last active')}</th></tr></thead>
         <tbody>{projects.slice(0,RECENT).map(p=>{const s=projectStatus(p);return <tr key={p.id||`${p.name}\n${p.branch||''}`}>
-          <td><strong>{p.name}</strong>{p.branch&&<small>{p.branch}</small>}</td>
-          <td>{s?<span className="state"><i className={`status-dot ${s.tone}`}/>{t(s.label)}{s.pct!==undefined&&` ${s.pct}%`}</span>:'—'}
-            {s?.tone==='bad'&&<span className="state-why">{p.git?.last_error&&<small title={p.git.last_error}>{p.git.last_error}</small>}<button type="button" className="text-link strong" onClick={()=>onNavigate('repositories')}>{t('Resolve')}</button></span>}</td>
-          <td className="num">{p.file_count.toLocaleString('en')}</td>
-          <td className="num">{formatRecent(p.updated_at,language)}</td>
+          <td className="c-main"><div className="cell-line"><strong title={p.name}>{p.name}</strong>{p.branch&&<small>{p.branch}</small>}</div></td>
+          <td className="c-side"><div className="cell-line">{s?<span className="state"><i className={`status-dot ${s.tone}`}/>{t(s.label)}{s.pct!==undefined&&` ${s.pct}%`}</span>:'—'}
+            {s?.tone==='bad'&&<span className="state-why">{p.git?.last_error&&<small title={p.git.last_error}>{p.git.last_error}</small>}<button type="button" className="text-link strong" onClick={()=>onNavigate('repositories')}>{t('Resolve')}</button></span>}</div></td>
+          <td className="num wide-only c-act" data-label={t('Files')}>{p.file_count.toLocaleString('en')}</td>
+          <td className="num c-meta">{formatRecent(p.updated_at,language)}</td>
         </tr>})}</tbody>
       </table>
     </div>}

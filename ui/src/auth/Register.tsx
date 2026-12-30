@@ -11,9 +11,9 @@ export function Register({onLogin,onBack,cfg,dark,toggleTheme}:{onLogin:(a:AuthS
   const {t}=useI18n()
   // 邮箱域名白名单由后端 authConfig 下发；输入拆成「前缀 + 域名下拉」，
   // 粘贴完整邮箱时自动按 @ 拆分（域名在白名单内则同步选中）。
-  const domains=cfg?.email_domains?.length?cfg.email_domains:['gmail.com','163.com','qq.com']
-  const [emailLocal,setEmailLocal]=useState(''),[emailDomain,setEmailDomain]=useState(domains[0])
-  const email=emailLocal.trim()?`${emailLocal.trim()}@${emailDomain}`:''
+  const domains=cfg?.email_domains||[]
+  const [emailLocal,setEmailLocal]=useState(''),[emailDomain,setEmailDomain]=useState(domains[0]||'')
+  const email=emailLocal.trim()&&emailDomain?`${emailLocal.trim()}@${emailDomain}`:''
   const onEmailLocal=(v:string)=>{const i=v.indexOf('@');if(i<0){setEmailLocal(v);return}const dom=v.slice(i+1);setEmailLocal(v.slice(0,i));if(domains.includes(dom))setEmailDomain(dom)}
   const [username,setUsername]=useState(''),[code,setCode]=useState('')
   const [password,setPassword]=useState(''),[confirm,setConfirm]=useState('')
@@ -22,7 +22,7 @@ export function Register({onLogin,onBack,cfg,dark,toggleTheme}:{onLogin:(a:AuthS
   const [tsToken,setTsToken]=useState(''),[tsReset,setTsReset]=useState(0)
   // The whitelist may arrive after mount: re-pick when the chosen domain is
   // not one of the offered options.
-  useEffect(()=>{if(!domains.includes(emailDomain))setEmailDomain(domains[0])},[domains.join(','),emailDomain])
+  useEffect(()=>{if(!domains.includes(emailDomain))setEmailDomain(domains[0]||'')},[domains.join(','),emailDomain])
   // The send cooldown and "code sent" note belong to one address; editing
   // the email starts over.
   useEffect(()=>{setCountdown(0);setNotice('')},[email])

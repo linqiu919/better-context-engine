@@ -1,22 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Bell, BookOpen, LogOut, Menu, Terminal } from '@geist-ui/icons'
+import { Bell, LogOut, Menu } from '@geist-ui/icons'
 import { Button, Loading } from '@geist-ui/core'
 import { api, jsonBody, setCSRF, setUnauthorizedHandler } from './api'
 import type { Announcement, AuthConfig } from './types'
 import { BrandLogo } from './BrandLogo'
 import { Markdown } from './Markdown'
 import { useI18n } from './i18n'
-import { adminNav, allNav, DOCS_URL, userNav } from './nav'
+import { adminNav, allNav, userNav } from './nav'
 import type { AuthState, Page } from './nav'
 import { formatDate } from './lib/format'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { NavItem } from './components/NavItem'
 import { ToolGroup } from './components/ToolGroup'
 import { ConfirmModal } from './components/ConfirmModal'
-import { CompanyLockup, useCompany } from './components/Company'
+import { CompanyLockup, EcosystemLink, PageLinks, useSite } from './components/Site'
 import { useGlide } from './hooks/useGlide'
 import { LangThemeSwitch } from './components/LangThemeSwitch'
-import { DeepSeekLink, McpMark } from './components/ToolMarks'
 import { Landing } from './site/Landing'
 import { McpPage } from './site/McpPage'
 import { SkillPage } from './site/SkillPage'
@@ -31,7 +30,7 @@ type Entry='landing'|'login'|'mcp'|'skill'|'register'
 // refresh signal and the post-sign-in announcement popup.
 export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}){
   const {t,language}=useI18n()
-  const company=useCompany()
+  const site=useSite()
   const [auth,setAuth] = useState<AuthState|null>(null)
   const [loading,setLoading] = useState(true)
   // Console page follows the hash both ways: navigate() writes it and the
@@ -76,7 +75,7 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
   // Topbar bell: reopen the latest announcement on demand — ?latest=1 skips
   // the dismissal filter, since dismissing only silences the sign-in popup.
   const showLatestAnnouncement=()=>{api<{announcement:Announcement|null}>('/api/v1/me/announcement?latest=1').then(v=>{if(v.announcement)setAnnouncement(v.announcement)}).catch(()=>{})}
-  useEffect(()=>{api<AuthConfig>('/api/v1/auth/config').then(v=>{setAuthCfg(v);company.setCompany({name:v.company_name||'',icon:v.company_icon||''})}).catch(()=>{})},[])
+  useEffect(()=>{api<AuthConfig>('/api/v1/auth/config').then(v=>{setAuthCfg(v);site.setSite(v)}).catch(()=>{})},[])
   // Leaving a page with unsaved edits asks first. Back/Forward has already
   // moved the hash by then, so the current page is put back until confirmed.
   const unsaved=useRef(false)
@@ -194,17 +193,15 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
       <header className="topbar">
         <div className="topbar-left">
           <button className="icon-button mobile-menu" onClick={()=>setMobileNav(true)} aria-label={t('Open navigation')}><Menu size={18}/></button>
-          <CompanyLockup name={company.name} icon={company.icon}/>
+          <CompanyLockup name={site.company_name} icon={site.company_icon}/>
           <nav className="crumb" aria-label={t('Current page')}><span>{t(section)}</span><span className="crumb-sep" aria-hidden="true">/</span><strong>{t(current?.label??'Overview')}</strong></nav>
         </div>
         <div className="top-actions">
           <div className={`live-state ${live==='open'?'':'offline'}`} title={t('Live index telemetry')} role="status"><span className="pulse"/><span className="live-label">{t(live==='open'?'Live':live==='connecting'?'Connecting':'Reconnecting')}</span></div>
           <ToolGroup>
             <button className="icon-button" onClick={showLatestAnnouncement} aria-label={t('View latest announcement')}><Bell size={16}/></button>
-            <button className="icon-button" onClick={()=>window.open(DOCS_URL,'_blank','noopener')} aria-label={t('Open documentation')}><BookOpen size={17}/></button>
-            <button className="icon-button" onClick={()=>window.open('#mcp','_blank','noopener')} aria-label={t('MCP server page')}><McpMark/></button>
-            <button className="icon-button" onClick={()=>window.open('#skill','_blank','noopener')} aria-label={t('Agent Skill page')}><Terminal size={17}/></button>
-            <DeepSeekLink label={t('DeepSeek project')}/>
+            <PageLinks newTab/>
+            <EcosystemLink/>
             <LangThemeSwitch dark={dark} toggleTheme={toggleTheme}/>
           </ToolGroup>
         </div>
