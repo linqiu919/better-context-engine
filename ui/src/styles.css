@@ -252,6 +252,7 @@ body {
   align-items: center;
   gap: 10px;
   height: var(--topbar-h);
+  box-sizing: border-box; /* the line below meets the topbar's */
   padding: 0 16px;
   border-bottom: 1px solid var(--line);
   margin-bottom: 16px;
