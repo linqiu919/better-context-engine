@@ -315,9 +315,8 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | 空 | 发信账号；未配置时不开放邮箱注册 |
 | `SMTP_FROM` | 同 `SMTP_USERNAME` | 发件人地址 |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | 空 | Cloudflare Turnstile 注册人机校验 |
-| `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | 空 | LinuxDo Connect 登录（需同时配置 `BCE_PUBLIC_URL`）。首次启动时填入管理后台「系统设置 › 登录认证」的 OAuth2 登录，之后请在后台修改 |
 
-接入 LinuxDo 或自有的 OAuth2 / OpenID Connect 授权系统时，配置 `BCE_PUBLIC_URL`，在授权系统中登记回调地址 `{BCE_PUBLIC_URL}/api/v1/auth/oauth/callback`，然后在管理后台「系统设置 › 登录认证」中填写。
+接入 LinuxDo 或自有的 OAuth2 / OpenID Connect 授权系统时，配置 `BCE_PUBLIC_URL`，在授权系统中登记回调地址 `{BCE_PUBLIC_URL}/api/v1/auth/oauth/callback`，然后在管理后台「系统设置 › 登录认证」中填写。接入 LinuxDo 时，三个地址依次填 `https://connect.linux.do/oauth2/authorize`、`https://connect.linux.do/oauth2/token`、`https://connect.linux.do/api/user`，授权范围留空，用户 ID 字段填 `id`，用户名字段填 `username`。
 
 模型服务因账户余额不足拒绝请求时，BCE 可以发送通知：在「系统设置 › 推送通知」中添加渠道即可，支持 Bark、PushPlus、Server酱、Telegram、企业微信、钉钉、飞书和自定义 Webhook。未添加渠道时不发送。
 

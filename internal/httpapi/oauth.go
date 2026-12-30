@@ -24,15 +24,15 @@ import (
 // user id in users.linuxdo_id, and only accounts with some standing in the
 // forum get in.
 const (
-	linuxdoHost         = "connect.linux.do"
-	linuxdoAuthorizeURL = "https://" + linuxdoHost + "/oauth2/authorize"
-	linuxdoTokenURL     = "https://" + linuxdoHost + "/oauth2/token"
-	linuxdoUserURL      = "https://" + linuxdoHost + "/api/user"
+	linuxdoHost = "connect.linux.do"
 	// linuxdoMinTrustLevel keeps freshly created forum accounts out; level 1
 	// requires basic participation.
 	linuxdoMinTrustLevel = 1
-	linuxdoPath          = "/api/v1/auth/linuxdo"
-	oauthStateCookie     = "bce_oauth_state"
+	// linuxdoPath is the login address from before LinuxDo became an OAuth2
+	// service like any other. Deployments that registered its callback with
+	// LinuxDo have it in oauth_callback_path.
+	linuxdoPath      = "/api/v1/auth/linuxdo"
+	oauthStateCookie = "bce_oauth_state"
 )
 
 func linuxdoService(c ssoSettings) bool {
@@ -40,45 +40,10 @@ func linuxdoService(c ssoSettings) bool {
 	return err == nil && strings.EqualFold(u.Hostname(), linuxdoHost)
 }
 
-// importLinuxdoEnv fills the OAuth2 login with the LinuxDo credentials of the
-// environment variables, the only place for them before v0.5.6. It does so
-// once; from then on the console decides.
-func (s *Server) importLinuxdoEnv(ctx context.Context) {
-	values, err := s.store.GetSettings(ctx)
-	if err != nil {
-		s.logger.Warn("reading the OAuth2 login settings failed", "error", err)
-		return
-	}
-	if values["oauth_enabled"] == "true" && values["oauth_client_secret"] == "" {
+// warnUnreadableSSO tells the operator why the OAuth2 login went away.
+func (s *Server) warnUnreadableSSO(ctx context.Context) {
+	if c, err := s.ssoSettings(ctx); err == nil && c.Enabled && c.secret == "" {
 		s.logger.Warn("OAuth2 login is off: its client secret cannot be read (was BCE_ENCRYPTION_KEY changed?), enter it again in the console")
-	}
-	if _, done := values["oauth_callback_path"]; done || s.config.LinuxDoClientID == "" || s.config.LinuxDoClientSecret == "" || s.config.PublicURL == "" {
-		return
-	}
-	if values["oauth_client_id"] != "" {
-		if !linuxdoService(ssoSettings{UserInfoURL: values["oauth_userinfo_url"]}) {
-			s.logger.Warn("LINUXDO_CLIENT_ID is ignored: the OAuth2 login in the console already uses another service")
-		}
-		return
-	}
-	if err := s.store.SetSettings(ctx, map[string]string{
-		"oauth_enabled":        "true",
-		"oauth_name":           "LinuxDo",
-		"oauth_client_id":      s.config.LinuxDoClientID,
-		"oauth_client_secret":  s.config.LinuxDoClientSecret,
-		"oauth_authorize_url":  linuxdoAuthorizeURL,
-		"oauth_token_url":      linuxdoTokenURL,
-		"oauth_userinfo_url":   linuxdoUserURL,
-		"oauth_scopes":         "",
-		"oauth_auth_style":     "basic",
-		"oauth_id_field":       "id",
-		"oauth_username_field": "username",
-		"oauth_email_field":    "email",
-		"oauth_auto_create":    "true",
-		// The address these deployments registered with LinuxDo.
-		"oauth_callback_path": linuxdoPath,
-	}); err != nil {
-		s.logger.Warn("importing the LinuxDo login settings failed", "error", err)
 	}
 }
 
