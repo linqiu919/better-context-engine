@@ -26,8 +26,7 @@ func (c textCipher) openSettings(values map[string]string) error {
 	for _, k := range slices.Concat(secretSettings, sealedSettings) {
 		plain, err := c.decryptWithAAD(values[k], settingAAD(k), true)
 		if err != nil && k == "oauth_client_secret" {
-			// It may have been copied from the environment without anyone
-			// asking, so a changed key only costs this login, not every setting.
+			// A changed key only costs this login, not every setting.
 			values[k] = ""
 			continue
 		}
