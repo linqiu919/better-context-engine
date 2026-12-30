@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -209,4 +210,87 @@ func TestEnhanceCacheHitAccounting(t *testing.T) {
 		t.Fatalf("after failure: %d %s", rec.Code, rec.Body)
 	}
 	counted(3)
+}
+
+// latencyStore counts the site-wide latency reads, holds them until release is
+// closed and fails them while fail is set.
+type latencyStore struct {
+	store.Store
+	reads   atomic.Int32
+	fail    atomic.Bool
+	release chan struct{}
+}
+
+func (l *latencyStore) Metrics(ctx context.Context, repo, name string, since time.Time, limit int) ([]domain.MetricPoint, error) {
+	l.reads.Add(1)
+	select {
+	case <-l.release:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if l.fail.Load() {
+		return nil, errors.New("database down")
+	}
+	return l.Store.Metrics(ctx, repo, name, since, limit)
+}
+
+func TestSiteLatencyShared(t *testing.T) {
+	ctx := t.Context()
+	st := &latencyStore{Store: store.NewMemory(), release: make(chan struct{})}
+	record := func(user string, ms float64) {
+		t.Helper()
+		if err := st.RecordMetric(ctx, domain.MetricPoint{Scope: "ace", UserID: user, Name: "search_latency_ms", Value: ms, Timestamp: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("a", 10)
+	s := New(config.Config{SessionTTL: time.Hour}, st, auth.New(st, time.Hour), nil, events.New(), slog.New(slog.DiscardHandler))
+
+	// The first caller leaves while its read is still running; the others
+	// waiting for the same read are not affected.
+	first, leave := context.WithCancel(ctx)
+	got := make(chan domain.LatencyProfile, 5)
+	left := make(chan struct{})
+	go func() { s.latencyProfile(first, ""); close(left) }()
+	for st.reads.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	for range cap(got) {
+		go func() { got <- s.latencyProfile(ctx, "") }()
+	}
+	leave()
+	<-left
+	close(st.release)
+	for range cap(got) {
+		if p := <-got; p.SearchP50MS != 10 || len(p.LatencyPoints) != 1 {
+			t.Fatalf("shared profile = %+v", p)
+		}
+	}
+
+	record("a", 30)
+	if p := s.latencyProfile(ctx, ""); len(p.LatencyPoints) != 1 || st.reads.Load() != 1 {
+		t.Fatalf("within the TTL: %d points after %d reads", len(p.LatencyPoints), st.reads.Load())
+	}
+	// One user's own profile is neither delayed nor mixed with the site's.
+	if p := s.latencyProfile(ctx, "a"); len(p.LatencyPoints) != 2 {
+		t.Fatalf("own profile = %+v", p)
+	}
+	if p := s.latencyProfile(ctx, "b"); len(p.LatencyPoints) != 0 {
+		t.Fatalf("another user's profile = %+v", p)
+	}
+
+	expire := func() {
+		s.siteLatencyMu.Lock()
+		s.siteLatencyAt = time.Now().Add(-siteLatencyTTL)
+		s.siteLatencyMu.Unlock()
+	}
+	expire()
+	st.fail.Store(true)
+	if p := s.latencyProfile(ctx, ""); len(p.LatencyPoints) != 0 {
+		t.Fatalf("failed read = %+v", p)
+	}
+	st.fail.Store(false)
+	if p := s.latencyProfile(ctx, ""); len(p.LatencyPoints) != 2 || st.reads.Load() != 3 {
+		t.Fatalf("after a failure: %d points after %d reads", len(p.LatencyPoints), st.reads.Load())
+	}
 }
