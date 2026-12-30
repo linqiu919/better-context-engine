@@ -14,6 +14,8 @@ import { useFitRows } from '../hooks/useFitRows'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
 import { indexState, projectStatus } from '../lib/indexState'
+import { idleBranches, idleSnoozed, snoozeIdle } from '../lib/idleBranches'
+import { IdleBranchesModal } from '../components/IdleBranchesModal'
 import { useGlide } from '../hooks/useGlide'
 import { ProjectGuideModal } from '../components/ProjectGuideModal'
 import { ProjectFilesDrawer } from '../components/ProjectFilesDrawer'
@@ -55,9 +57,14 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     const q=query.trim().toLowerCase()
     return (projects||[]).filter(p=>(source==='all'||(source==='managed')===isManaged(p))&&(!q||p.name.toLowerCase().includes(q)||(p.branch||'').toLowerCase().includes(q)))
   },[projects,query,source])
+  const idle=useMemo(()=>admin?[]:idleBranches(projects||[]),[admin,projects])
+  const idleDays=useMemo(()=>new Map(idle.map(b=>[b.project,b.days])),[idle])
+  const [snoozed,setSnoozed]=useState(idleSnoozed)
+  const [cleaning,setCleaning]=useState(false)
+  const showIdle=idle.length>0&&!snoozed
   const rows=useLeaving<HTMLTableSectionElement>()
   // Page size follows the viewport height so the table fills the pane without a scrollbar.
-  const fit=useFitRows(rows.ref,filtered.length)
+  const fit=useFitRows(rows.ref,`${filtered.length}:${showIdle}`)
   const {page,setPage,paged,total,size}=usePaged(filtered,fit)
   const [filesProject,setFilesProject]=useState<ProjectRow|null>(null)
   const [guideProject,setGuideProject]=useState<ProjectRow|null>(null)
@@ -81,6 +88,10 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     }
     catch(e){setDeleteError(t((e as Error).message))}
     finally{setDeleting(false)}
+  }
+  const removeIdle=async(p:ProjectRow)=>{
+    await api(projectPath(p),{method:'DELETE'})
+    setProjects(ps=>ps&&ps.filter(o=>rowKey(o)!==rowKey(p)))
   }
   // MCP rows are keyed by (name, branch), branch riding along as a query
   // param; managed rows by ID.
@@ -130,6 +141,12 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     </div>
     {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
     {syncError&&<p className="form-error">{syncError}</p>}
+    {showIdle&&<div className="idle-bar">
+      <i className="status-dot warn"/>
+      <p><strong>{t('Branches unused for more than 7 days: {n}.',{n:idle.length})}</strong>{language==='en'&&' '}{t('Other branches of the same projects are still in use.')}</p>
+      <div><button type="button" className="text-link" onClick={()=>{snoozeIdle();setSnoozed(true)}}>{t('Don\'t remind me for 30 days')}</button>
+      <Button auto scale={.7} type="secondary" onClick={()=>setCleaning(true)}>{t('Review and clean up')}</Button></div>
+    </div>}
     <div className="data-table-wrap" role="region" tabIndex={0}>
       <table className={`data-table fixed-table card-table projects-table${admin?' all':''}`}>
         <thead><tr>
@@ -146,8 +163,9 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
           <td className="c-main"><div className="repo-name"><span className="repo-icon"><Box size={15}/></span><div>
             <span className="repo-title"><strong title={p.name}>{p.name}</strong>{isManaged(p)&&(p.git?<span className="source-badge git" title={t('Remote Git')}>Git</span>:<span className="source-badge" title={t('Push sync')}>Push</span>)}</span>
             {(p.branch||p.worktree||p.commit)&&<small className="repo-meta">
-              {p.branch&&<><GitBranch size={10}/><span>{p.branch}</span></>}
+              {p.branch&&<><GitBranch size={10}/><span title={p.branch}>{p.branch}</span></>}
               {p.worktree&&<span className="worktree-badge" title={t('Linked git worktree')}>worktree</span>}
+              {idleDays.has(p)&&<span className="idle-tag">{t('{n}d unused',{n:idleDays.get(p)!})}</span>}
               {p.commit&&<code className="commit-sha" title={p.commit}>{p.commit.slice(0,7)}</code>}
             </small>}
           </div></div></td>
@@ -176,6 +194,7 @@ export function RepositoriesPage({admin=false,refresh}:{admin?:boolean;refresh:n
     {webhookReveal&&<WebhookRevealModal projectID={webhookReveal.id} projectTitle={webhookReveal.title} secret={webhookReveal.secret} onClose={()=>setWebhookReveal(null)}/>}
     {createBlocked&&<CreateBlockedModal onClose={()=>setCreateBlocked(false)}/>}
     {creating&&<CreateManagedModal gitPolicy={gitPolicy} onClose={()=>setCreating(false)} onDisabled={()=>{list.setData(cur=>cur?{...cur,createEnabled:false}:cur);setCreating(false);setCreateBlocked(true)}} onCreated={p=>{setCreating(false);setQuery('');if(source==='mcp')setSource('all');list.reload();if(p.webhook_secret){setWebhookReveal({id:p.id,title:projectLabel(p.name,p.branch),secret:p.webhook_secret})}else if(!p.git){setGuideProject(p)}}} />}
+    {cleaning&&<IdleBranchesModal branches={idle} rowKey={rowKey} remove={removeIdle} onClose={()=>{setCleaning(false);list.reload()}}/>}
     {pendingDelete&&<ConfirmModal
       title={t('Delete project')} target={projectLabel(pendingDelete.name,pendingDelete.branch)}
       text={t(isManaged(pendingDelete)
