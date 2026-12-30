@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -856,15 +857,52 @@ func (s *Server) authorizedRepo(w http.ResponseWriter, r *http.Request) (domain.
 	return repo, true
 }
 
+// siteLatencyTTL matches how often an open console reloads while others search.
+const siteLatencyTTL = 15 * time.Second
+
 // latencyProfile covers one user's searches, or everyone's when userID is empty.
 func (s *Server) latencyProfile(ctx context.Context, userID string) domain.LatencyProfile {
-	since := time.Now().Add(-24 * time.Hour)
-	var metrics []domain.MetricPoint
-	if userID != "" {
-		metrics, _ = s.store.UserMetrics(ctx, userID, "search_latency_ms", since, 10000)
-	} else {
-		metrics, _ = s.store.Metrics(ctx, "", "search_latency_ms", since, 10000)
+	if userID == "" {
+		return s.siteLatency(ctx)
 	}
+	metrics, _ := s.store.UserMetrics(ctx, userID, "search_latency_ms", time.Now().Add(-24*time.Hour), 10000)
+	return newLatencyProfile(metrics)
+}
+
+// siteLatency is the same for every caller, and one event makes all open
+// consoles ask for it at once: they share one read, reused for siteLatencyTTL.
+// Callers must not modify the result.
+func (s *Server) siteLatency(ctx context.Context) domain.LatencyProfile {
+	s.siteLatencyMu.Lock()
+	cached, fresh := s.siteLatencyCache, time.Since(s.siteLatencyAt) < siteLatencyTTL
+	s.siteLatencyMu.Unlock()
+	if fresh {
+		return cached
+	}
+	// Like bceSearch: the shared read outlives the request that started it.
+	ch := s.siteLatencyGroup.DoChan("", func() (any, error) {
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+		defer cancel()
+		metrics, err := s.store.Metrics(lctx, "", "search_latency_ms", time.Now().Add(-24*time.Hour), 10000)
+		p := newLatencyProfile(metrics)
+		if err != nil {
+			return p, nil // shown empty, and read again next time
+		}
+		p.LatencyPoints = slices.Clone(p.LatencyPoints) // drop the other samples
+		s.siteLatencyMu.Lock()
+		s.siteLatencyCache, s.siteLatencyAt = p, time.Now()
+		s.siteLatencyMu.Unlock()
+		return p, nil
+	})
+	select {
+	case res := <-ch:
+		return res.Val.(domain.LatencyProfile)
+	case <-ctx.Done():
+		return domain.LatencyProfile{}
+	}
+}
+
+func newLatencyProfile(metrics []domain.MetricPoint) domain.LatencyProfile {
 	values := make([]float64, 0, len(metrics))
 	for _, m := range metrics {
 		values = append(values, m.Value)

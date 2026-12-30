@@ -327,8 +327,9 @@ type queryCacheEntry[T any] struct {
 	exp   time.Time
 }
 
-// Independent, bounded caches for query vectors and term expansions. Both
-// can be reused across snapshots because neither depends on file contents.
+// Independent, bounded caches for query vectors, term expansions and enhanced
+// prompts. The first two can be reused across snapshots because neither depends
+// on file contents; enhanced prompts carry the snapshot in their key.
 type queryLRU[T any] struct {
 	mu      sync.Mutex
 	entries map[string]*list.Element

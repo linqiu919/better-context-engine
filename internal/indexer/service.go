@@ -173,6 +173,7 @@ type Service struct {
 	tfCache         tfLRU
 	queryEmbedCache queryLRU[[]float32]
 	expansions      expansionPool
+	enhancements    enhancePool
 
 	purgeMu sync.Mutex
 
@@ -202,7 +203,9 @@ func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service
 // Close cancels background work and waits for it until ctx expires.
 func (s *Service) Close(ctx context.Context) {
 	s.expansions.mu.Lock()
+	s.enhancements.mu.Lock()
 	s.stopCancel()
+	s.enhancements.mu.Unlock()
 	s.expansions.mu.Unlock()
 	done := make(chan struct{})
 	go func() {

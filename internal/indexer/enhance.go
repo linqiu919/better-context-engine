@@ -232,12 +232,6 @@ func (s *Service) queryHelperOn(ctx context.Context, key string) bool {
 	return s.cachedSettings(ctx)[key] != "false"
 }
 
-// EnhancePrompt rewrites a raw user prompt via the configured chat model,
-// grounding it in retrieval results from the caller's own last checkpoint
-// (personal BCE tokens record one per retrieval call); callers without an
-// attributed checkpoint fall back to the globally most recent snapshot.
-// Retrieval failures degrade to enhancement without context; only a missing
-// configuration or a failing chat model returns an error.
 // ErrEnhancerNotConfigured marks the one EnhancePrompt failure that is a
 // deployment state rather than an upstream fault (HTTP 501, not 502).
 var ErrEnhancerNotConfigured = errors.New("prompt enhancer is not configured: set enhancer_url and enhancer_model")
@@ -283,23 +277,27 @@ func indexASCIIFold(s, sub string) int {
 	return -1
 }
 
-func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws WorkspaceMeta, prompt string, history []ChatTurn) (string, error) {
-	text, _, err := s.enhancePrompt(ctx, userID, ws, prompt, history)
-	return text, err
+type enhancement struct {
+	text   string
+	finish string // the model's finish_reason
+	// partialContext: the context search failed or saw only part of the
+	// snapshot (same conditions that keep a search out of its cache).
+	partialContext bool
 }
 
-// enhancePrompt also reports the model's finish_reason.
-func (s *Service) enhancePrompt(ctx context.Context, userID string, ws WorkspaceMeta, prompt string, history []ChatTurn) (text, finish string, err error) {
-	cfg := s.enhanceConfig(ctx)
+// enhancePrompt does the work behind EnhancePrompt, without its cache.
+func (s *Service) enhancePrompt(ctx context.Context, cfg EnhanceConfig, snapshot domain.Snapshot, prompt string, history []ChatTurn) (out enhancement, err error) {
 	if !cfg.enabled() {
-		return "", "", ErrEnhancerNotConfigured
+		return out, ErrEnhancerNotConfigured
 	}
 	started := time.Now()
 	contextBlock := ""
-	if snapshot, err := s.contextSnapshot(ctx, userID, ws); err == nil && len(snapshot.BlobNames) > 0 {
-		if result, err := s.SearchBlobNames(withoutQueryLLM(ctx), prompt, snapshot.BlobNames, enhanceContextBudget); err == nil && len(result.Hits) > 0 {
+	if len(snapshot.BlobNames) > 0 {
+		result, err := s.SearchBlobNames(withoutQueryLLM(ctx), prompt, snapshot.BlobNames, enhanceContextBudget)
+		if err == nil && len(result.Hits) > 0 {
 			contextBlock = result.FormattedRetrieval
 		}
+		out.partialContext = err != nil || result.Degraded || result.Incomplete || result.MissingBlobs > 0
 	}
 	contextMS := time.Since(started).Milliseconds()
 	messages := []map[string]string{{"role": "system", "content": enhanceSystemPrompt}}
@@ -353,23 +351,23 @@ func (s *Service) enhancePrompt(ctx context.Context, userID string, ws Workspace
 	modelStart := time.Now()
 	err = cfg.postEnhance(cctx, url, body, &response)
 	if len(response.Choices) > 0 {
-		finish = response.Choices[0].FinishReason
+		out.finish = response.Choices[0].FinishReason
 	}
 	// Stage split for latency triage: context search vs the model call, and
 	// how many of the completion tokens were reasoning.
 	slog.Info("prompt enhance", "context_ms", contextMS, "context_chars", len(contextBlock),
 		"model_ms", time.Since(modelStart).Milliseconds(), "model", cfg.Model, "provider", response.Provider,
 		"prompt_tokens", response.Usage.PromptTokens, "completion_tokens", response.Usage.CompletionTokens,
-		"reasoning_tokens", response.Usage.CompletionTokensDetails.ReasoningTokens, "finish_reason", finish, "failed", err != nil)
+		"reasoning_tokens", response.Usage.CompletionTokensDetails.ReasoningTokens, "finish_reason", out.finish, "failed", err != nil)
 	if err != nil {
-		return "", finish, err
+		return out, err
 	}
 	if len(response.Choices) == 0 {
-		return "", finish, fmt.Errorf("enhancer model returned no content")
+		return out, fmt.Errorf("enhancer model returned no content")
 	}
-	cleaned := strings.TrimSpace(stripThinkBlocks(response.Choices[0].Message.Content))
-	if cleaned == "" {
-		return "", finish, fmt.Errorf("enhancer model returned no content")
+	out.text = strings.TrimSpace(stripThinkBlocks(response.Choices[0].Message.Content))
+	if out.text == "" {
+		return out, fmt.Errorf("enhancer model returned no content")
 	}
-	return cleaned, finish, nil
+	return out, nil
 }
