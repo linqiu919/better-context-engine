@@ -24,6 +24,7 @@ const OAUTH_ERRORS:Record<string,string>={
   sso_provider_error:'failed to reach the authorization service, please retry',
   sso_profile_invalid:'the authorization service returned no user ID',
   sso_no_account:'no account matches this identity, please contact the administrator',
+  sso_email_unverified:'the authorization service did not confirm that your email is verified, so it cannot be matched to an account; please contact the administrator',
   session_failed:'failed to start the session, please retry',
 }
 

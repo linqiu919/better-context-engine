@@ -37,6 +37,7 @@ const FIELDS:Record<FieldKey,[Tab,string]>={
   oauth_client_secret:['auth','Client Secret'],
   oauth_auth_style:['auth','Client authentication'],
   oauth_auto_create:['auth','Create accounts automatically'],
+  oauth_trust_email:['auth','Trust emails from this service'],
   oauth_authorize_url:['auth','Authorization URL'],
   oauth_token_url:['auth','Token URL'],
   oauth_userinfo_url:['auth','User info URL'],

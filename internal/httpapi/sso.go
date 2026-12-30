@@ -49,6 +49,9 @@ type ssoSettings struct {
 	// AutoCreate opens an account at the first sign-in. It does not depend on
 	// the self-service signup switch.
 	AutoCreate bool `json:"auto_create"`
+	// TrustEmail uses the service's email addresses without its word that they
+	// are verified; many company services never say so.
+	TrustEmail bool `json:"trust_email"`
 
 	secret string
 	// path is where the login starts and, with /callback, where the service
@@ -80,6 +83,7 @@ func (s *Server) ssoSettings(ctx context.Context) (ssoSettings, error) {
 		UsernameField: get("username_field", "preferred_username"),
 		EmailField:    get("email_field", "email"),
 		AutoCreate:    get("auto_create", "true") == "true",
+		TrustEmail:    get("trust_email", "false") == "true",
 		secret:        get("client_secret", ""),
 		path:          ssoPath,
 	}
@@ -198,6 +202,7 @@ func (s *Server) updateSSOSettings(w http.ResponseWriter, r *http.Request) {
 		"oauth_username_field": c.UsernameField,
 		"oauth_email_field":    c.EmailField,
 		"oauth_auto_create":    strconv.FormatBool(c.AutoCreate),
+		"oauth_trust_email":    strconv.FormatBool(c.TrustEmail),
 	}
 	if err := s.store.SetSettings(r.Context(), values); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -205,7 +210,7 @@ func (s *Server) updateSSOSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), currentUser(r), "system_settings.update", "system", "oauth", "success", map[string]any{
 		"enabled": c.Enabled, "client_id": c.ClientID, "authorize_url": c.AuthorizeURL, "token_url": c.TokenURL,
-		"userinfo_url": c.UserInfoURL, "auto_create": c.AutoCreate, "secret_changed": c.secret != old.secret,
+		"userinfo_url": c.UserInfoURL, "auto_create": c.AutoCreate, "trust_email": c.TrustEmail, "secret_changed": c.secret != old.secret,
 	})
 	s.getSSOSettings(w, r)
 }
@@ -298,13 +303,14 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 }
 
 // ssoFirstSignIn links the account that owns the same verified email, or
-// creates one. Without the service's word that the email is verified it is not
-// used at all: anyone could otherwise take over an account by claiming its
-// address.
+// creates one. Without the service's word that the email is verified, or the
+// administrator's that its addresses can be trusted, it is not used at all:
+// anyone could otherwise take over an account by claiming its address.
 func (s *Server) ssoFirstSignIn(ctx context.Context, c ssoSettings, info map[string]any, oauthID string) (user domain.User, failure string, err error) {
-	email := ""
-	if infoField(info, "email_verified") == "true" {
-		email, _ = normalizeEmail(infoField(info, c.EmailField))
+	email, _ := normalizeEmail(infoField(info, c.EmailField))
+	unverified := email != "" && !c.TrustEmail && infoField(info, "email_verified") != "true"
+	if unverified {
+		email = ""
 	}
 	if email != "" {
 		user, err := s.store.UserByEmail(ctx, email)
@@ -325,6 +331,9 @@ func (s *Server) ssoFirstSignIn(ctx context.Context, c ssoSettings, info map[str
 		}
 	}
 	if !c.AutoCreate {
+		if unverified {
+			return user, "sso_email_unverified", nil
+		}
 		return user, "sso_no_account", nil
 	}
 	// A name in Chinese, say, leaves nothing usable: the mailbox name is next.
