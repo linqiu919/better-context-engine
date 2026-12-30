@@ -19,8 +19,8 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/store"
 )
 
-// Company login: administrators connect their own authorization service in the
-// console. It is the standard OAuth2 authorization-code flow with PKCE (S256)
+// OAuth2 login: administrators connect LinuxDo or their own authorization
+// service in the console. It is the standard OAuth2 authorization-code flow with PKCE (S256)
 // followed by a user info request, which OpenID Connect services answer too.
 
 const ssoPath = "/api/v1/auth/oauth"
@@ -51,6 +51,9 @@ type ssoSettings struct {
 	AutoCreate bool `json:"auto_create"`
 
 	secret string
+	// path is where the login starts and, with /callback, where the service
+	// sends the browser back.
+	path string
 }
 
 func (s *Server) ssoSettings(ctx context.Context) (ssoSettings, error) {
@@ -64,7 +67,7 @@ func (s *Server) ssoSettings(ctx context.Context) (ssoSettings, error) {
 		}
 		return def
 	}
-	return ssoSettings{
+	c := ssoSettings{
 		Enabled:       get("enabled", "false") == "true",
 		Name:          get("name", ""),
 		ClientID:      get("client_id", ""),
@@ -78,15 +81,25 @@ func (s *Server) ssoSettings(ctx context.Context) (ssoSettings, error) {
 		EmailField:    get("email_field", "email"),
 		AutoCreate:    get("auto_create", "true") == "true",
 		secret:        get("client_secret", ""),
-	}, nil
+		path:          ssoPath,
+	}
+	if v, ok := values["oauth_scopes"]; ok {
+		c.Scopes = v // LinuxDo is asked for none
+	}
+	if values["oauth_callback_path"] == linuxdoPath && linuxdoService(c) {
+		c.path = linuxdoPath
+	}
+	return c, nil
 }
 
-func (s *Server) ssoReady(c ssoSettings) bool { return c.Enabled && s.config.PublicURL != "" }
+func (s *Server) ssoReady(c ssoSettings) bool {
+	return c.Enabled && c.secret != "" && s.config.PublicURL != ""
+}
 
 func (s *Server) writeSSOSettings(w http.ResponseWriter, c ssoSettings) {
 	redirect := ""
 	if s.config.PublicURL != "" {
-		redirect = s.config.PublicURL + ssoPath + "/callback"
+		redirect = s.config.PublicURL + c.path + "/callback"
 	}
 	writeJSON(w, http.StatusOK, struct {
 		ssoSettings
@@ -207,7 +220,7 @@ func (s *Server) ssoStart(w http.ResponseWriter, r *http.Request) {
 	if c.Scopes != "" {
 		q.Set("scope", c.Scopes)
 	}
-	s.startOAuth(w, r, ssoPath, c.AuthorizeURL, q)
+	s.startOAuth(w, r, c.path, c.AuthorizeURL, q)
 }
 
 func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
@@ -223,7 +236,7 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		fail("sso_not_configured", err)
 		return
 	}
-	code, verifier, failure := s.finishOAuth(w, r, ssoPath)
+	code, verifier, failure := s.finishOAuth(w, r, c.path)
 	if failure != "" {
 		fail(failure, nil)
 		return
@@ -236,6 +249,18 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 	info, err := ssoUserInfo(ctx, c.UserInfoURL, token)
 	if err != nil {
 		fail("sso_provider_error", err)
+		return
+	}
+	if linuxdoService(c) {
+		user, failure, err := s.linuxdoAccount(ctx, c, info)
+		if failure == "" && user.Disabled {
+			failure = "account_disabled"
+		}
+		if failure != "" {
+			fail(failure, err)
+			return
+		}
+		s.oauthSignIn(w, r, user, "linuxdo")
 		return
 	}
 	subject := infoField(info, c.IDField)
@@ -327,7 +352,7 @@ func (s *Server) ssoExchange(ctx context.Context, c ssoSettings, code, verifier 
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
-		"redirect_uri":  {s.config.PublicURL + ssoPath + "/callback"},
+		"redirect_uri":  {s.config.PublicURL + c.path + "/callback"},
 		"code_verifier": {verifier},
 	}
 	if c.AuthStyle == "post" {

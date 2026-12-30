@@ -56,8 +56,8 @@ type Config struct {
 	// Turnstile protects login/registration; empty secret disables the check.
 	TurnstileSiteKey   string
 	TurnstileSecretKey string
-	// LinuxDo Connect OAuth2, copied once to the console settings, which
-	// decide from then on.
+	// LinuxDo Connect credentials, copied once to the OAuth2 login in the
+	// console, which decides from then on.
 	LinuxDoClientID     string
 	LinuxDoClientSecret string
 	// Remote Git sync policy for cloud projects (experimental). Defaults stay

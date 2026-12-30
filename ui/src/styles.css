@@ -4135,16 +4135,10 @@ button.kpi[aria-pressed="true"]::after { content: ""; position: absolute; inset:
   .settings-popup-host { grid-template-rows: auto 1fr; }
   .settings-popup-host > :nth-child(3) { grid-column: 2; grid-row: 1 / span 2; }
 }
+@media (min-width: 1600px) { .settings-column.auth > :first-child { grid-column: 1 / -1; } }
 /* Paired panels are equally tall: the rows of the shorter one share the rest. */
 .settings-column:is(.general, .auth, .tuning) > .panel { display: flex; flex-direction: column; }
 .settings-column > .panel > .setting-row { flex: 1 0 auto; align-content: center; }
-/* The two short login panels span the page; LinuxDo's rows sit two by two. */
-@media (min-width: 1600px) {
-  .settings-column.auth > .panel.wide { grid-column: 1 / -1; }
-  .settings-column.auth > .panel.paired { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .settings-column.auth > .panel.paired > :not(.setting-row) { grid-column: 1 / -1; }
-  .settings-column.auth > .panel.paired > .setting-row:nth-child(3) { border-top: 0; }
-}
 .setting-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; gap: 8px 32px; padding: 14px 20px; font-size: 13px; }
 .setting-row + .setting-row,
 .setting-row + .setting-more,

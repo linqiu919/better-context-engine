@@ -3,8 +3,8 @@ export type User = { id:string; username:string; role:Role; disabled:boolean; em
 // SiteView is what an administrator sets for every page's frame; an empty
 // address hides its link.
 export type SiteView = { company_name:string; company_icon:string; docs_url:string; ecosystem_url:string; github_url:string; nav_mcp:boolean; nav_skill:boolean }
-// oauth_name is set while the company's own OAuth2 login is on.
-export type AuthConfig = SiteView & { registration_enabled:boolean; turnstile_site_key:string; linuxdo_enabled:boolean; oauth_name?:string; email_domains?:string[]; version?:string }
+// oauth_name is set while the OAuth2 login is on.
+export type AuthConfig = SiteView & { registration_enabled:boolean; turnstile_site_key:string; oauth_name?:string; oauth_linuxdo?:boolean; email_domains?:string[]; version?:string }
 export type QuotaSettings = { storage_limit_mb:number; daily_retrieval:number; daily_enhance:number; daily_upload:number; rpm_retrieval:number; rpm_upload:number; rpm_enhance:number }
 // QuotaPageSettings adds the idle-project window new accounts start with.
 export type QuotaPageSettings = QuotaSettings & { default_auto_purge_days:number }
@@ -33,7 +33,6 @@ export type ProjectFileStat = { path:string; size_bytes:number; chunk_count:numb
 export type ProjectInspect = { snapshot_id:string; model_id:string; file_count:number; storage_bytes:number; chunk_count:number; embedded_count:number; noisy_files:number; noisy_bytes:number; unembedded_count:number; ignore_patterns?:string[]; directories:ProjectDirStat[]; files:ProjectFileStat[] }
 export type AuditEvent = { id:string; actor:string; action:string; target_type:string; target_id:string; result:string; metadata?:Record<string,unknown>; created_at:string }
 export type SystemSettings = SiteView & { registration_enabled:boolean; smtp_configured:boolean; ci_projects_enabled:boolean; signup_email_domains:string }
-export type LinuxDoSettings = { enabled:boolean; client_id:string; client_secret_set:boolean; redirect_uri:string }
 export type OAuthSettings = { enabled:boolean; name:string; client_id:string; client_secret_set:boolean; redirect_uri:string; authorize_url:string; token_url:string; userinfo_url:string; scopes:string; auth_style:'basic'|'post'; id_field:string; username_field:string; email_field:string; auto_create:boolean }
 export type NotifyType = 'bark'|'pushplus'|'serverchan'|'telegram'|'wecom'|'dingtalk'|'feishu'|'webhook'
 export type NotifyChannel = { id:string; type:NotifyType; name:string; enabled:boolean; fields:Record<string,string>; secrets_set:string[]; target:string }

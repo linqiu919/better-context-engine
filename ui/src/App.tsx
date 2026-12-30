@@ -48,7 +48,7 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
   // button works between them.
   const parseEntry=():Entry=>location.hash==='#login'?'login':location.hash==='#mcp'?'mcp':location.hash==='#skill'?'skill':location.hash==='#register'?'register':'landing'
   const [entry,setEntry] = useState<Entry>(parseEntry)
-  // Which sign-in extras exist (registration, Turnstile, LinuxDo) depends on
+  // Which sign-in extras exist (registration, Turnstile, OAuth2) depends on
   // deployment configuration; entry points hide until this arrives.
   const [authCfg,setAuthCfg] = useState<AuthConfig|null>(null)
   // Latest undismissed announcement, shown once as a popup after sign-in;
