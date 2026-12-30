@@ -218,7 +218,7 @@ func trueKeys(m map[string]bool) []string {
 
 func TestUsersAndSessions(t *testing.T) {
 	eachStore(t, func(t *testing.T, s Store) {
-		u := domain.User{ID: "u1", Username: "alice", Role: domain.RoleAdmin, PasswordHash: "ph", BCEToken: "bce_plain", BCETokenHash: "th", Email: "a@example.com", LinuxDoID: 42, AutoPurgeDays: 60, QuotaStorageMB: 5, RPMEnhance: 9, CreatedAt: now(), LastActiveAt: now()}
+		u := domain.User{ID: "u1", Username: "alice", Role: domain.RoleAdmin, PasswordHash: "ph", BCEToken: "bce_plain", BCETokenHash: "th", Email: "a@example.com", LinuxDoID: 42, OAuthID: "sso.example.com|7", AutoPurgeDays: 60, QuotaStorageMB: 5, RPMEnhance: 9, CreatedAt: now(), LastActiveAt: now()}
 		must(t, s.CreateUser(ctx, u))
 		addUser(t, s, "u2")
 		addUser(t, s, "u3") // several accounts may lack email, token and LinuxDo link
@@ -228,6 +228,7 @@ func TestUsersAndSessions(t *testing.T) {
 			"by token":    val(s.UserByBCETokenHash(ctx, "th"))(t),
 			"by email":    val(s.UserByEmail(ctx, "a@example.com"))(t),
 			"by linuxdo":  val(s.UserByLinuxDoID(ctx, 42))(t),
+			"by oauth id": val(s.UserByOAuthID(ctx, "sso.example.com|7"))(t),
 		} {
 			if !got.CreatedAt.Equal(u.CreatedAt) || !got.LastActiveAt.Equal(u.LastActiveAt) {
 				t.Fatalf("%s: times differ: %v %v", what, got.CreatedAt, got.LastActiveAt)
@@ -241,8 +242,11 @@ func TestUsersAndSessions(t *testing.T) {
 		wantErr(t, "empty token", err, ErrNotFound)
 		_, err = s.UserByLinuxDoID(ctx, 0)
 		wantErr(t, "zero linuxdo id", err, ErrNotFound)
+		_, err = s.UserByOAuthID(ctx, "")
+		wantErr(t, "empty oauth id", err, ErrNotFound)
 		for what, dup := range map[string]domain.User{
 			"username": {Username: "alice"}, "email": {Username: "x", Email: "a@example.com"},
+			"oauth id":   {Username: "x", OAuthID: "sso.example.com|7"},
 			"linuxdo id": {Username: "x", LinuxDoID: 42}, "token": {Username: "x", BCETokenHash: "th"},
 		} {
 			dup.ID = "u9"
@@ -410,7 +414,8 @@ func TestConsoleRecords(t *testing.T) {
 
 		must(t, s.CreateAudit(ctx, domain.AuditEvent{ID: "a1", Actor: "x", Metadata: map[string]any{"k": "v"}, CreatedAt: now()}))
 		must(t, s.CreateAudit(ctx, domain.AuditEvent{ID: "a2", Actor: "x", CreatedAt: now().Add(time.Second)}))
-		audits := val(s.ListAudit(ctx, 10))(t)
+		equal(t, "older audits", val(s.ListAudit(ctx, 10, 1))(t)[0].ID, "a1")
+		audits := val(s.ListAudit(ctx, 10, 0))(t)
 		if len(audits) != 2 || audits[0].ID != "a2" || audits[1].Metadata["k"] != "v" {
 			t.Fatalf("audits: %+v", audits)
 		}

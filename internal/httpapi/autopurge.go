@@ -12,7 +12,7 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/store"
 )
 
-// Idle-project auto-purge: on by default (domain.DefaultAutoPurgeDays), and
+// Idle-project auto-purge: on by default (Server.defaultAutoPurgeDays), and
 // the user can change the window or switch it off from the account page;
 // projects whose last retrieval is older than that are purged in the
 // background exactly like a console delete. user_ace_projects.updated_at is
@@ -24,6 +24,18 @@ import (
 
 // autoPurgeChoices are the windows the console offers; 0 = off.
 var autoPurgeChoices = []int{0, 14, 30, 60, 90}
+
+const defaultAutoPurgeKey = "default_auto_purge_days"
+
+// defaultAutoPurgeDays is the window a new account starts with, set on the
+// quota page.
+func (s *Server) defaultAutoPurgeDays(ctx context.Context) int {
+	values, _ := s.store.GetSettings(ctx)
+	if days, err := strconv.Atoi(values[defaultAutoPurgeKey]); err == nil && slices.Contains(autoPurgeChoices, days) {
+		return days
+	}
+	return domain.DefaultAutoPurgeDays
+}
 
 const (
 	autoPurgeInterval = time.Hour

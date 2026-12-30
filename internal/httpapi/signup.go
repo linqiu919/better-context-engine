@@ -17,9 +17,11 @@ import (
 	"net/smtp"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/linqiu919/better-context-engine/internal/auth"
 	"github.com/linqiu919/better-context-engine/internal/domain"
@@ -43,24 +45,47 @@ const (
 
 var usernameRE = regexp.MustCompile(`^[a-zA-Z0-9_.-]{3,32}$`)
 
-// allowedEmailDomains is the registration allowlist: only mainstream mail
-// providers, so disposable-mail domains cannot be used to farm accounts for
-// free quota. Served to the console via authConfig — the register page
-// renders it as a domain dropdown, so keep the order user-friendly.
-var allowedEmailDomains = []string{"gmail.com", "163.com", "qq.com"}
+// defaultEmailDomains is the registration allowlist until an administrator
+// sets one: only mainstream mail providers, so disposable-mail domains cannot
+// be used to farm accounts for free quota.
+const defaultEmailDomains = "gmail.com, 163.com, qq.com"
 
-func emailDomainAllowed(email string) bool {
-	at := strings.LastIndex(email, "@")
-	if at < 0 {
-		return false
-	}
-	domain := email[at+1:]
-	for _, d := range allowedEmailDomains {
-		if domain == d {
-			return true
+const (
+	emailDomainsKey = "signup_email_domains"
+	emailDomainsMax = 50
+)
+
+var emailDomainRE = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+
+// parseEmailDomains reads a list separated by commas or spaces; a leading "@"
+// and capitals are accepted. ok is false when an entry is not a domain.
+func parseEmailDomains(raw string) (domains []string, ok bool) {
+	for _, d := range strings.FieldsFunc(strings.ToLower(raw), func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(",;，、；", r) }) {
+		d = strings.TrimPrefix(d, "@")
+		if len(d) > 253 || !emailDomainRE.MatchString(d) {
+			return nil, false
+		}
+		if !slices.Contains(domains, d) {
+			domains = append(domains, d)
 		}
 	}
-	return false
+	return domains, len(domains) <= emailDomainsMax
+}
+
+// emailDomains is the registration allowlist in the order the administrator
+// entered it. It is served to the console via authConfig: the register page
+// renders it as a dropdown.
+func (s *Server) emailDomains(ctx context.Context) []string {
+	values, _ := s.store.GetSettings(ctx)
+	if domains, ok := parseEmailDomains(values[emailDomainsKey]); ok && len(domains) > 0 {
+		return domains
+	}
+	domains, _ := parseEmailDomains(defaultEmailDomains)
+	return domains
+}
+
+func (s *Server) emailDomainAllowed(ctx context.Context, email string) bool {
+	return slices.Contains(s.emailDomains(ctx), email[strings.LastIndexByte(email, '@')+1:])
 }
 
 // regCodeEntry is the in-process fallback for one pending verification code.
@@ -108,16 +133,18 @@ func (s *Server) linuxdoConfigured() bool {
 // it can hide what is not configured. The Turnstile site key is public by
 // design — it is embedded in every page that renders the widget.
 func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
-	brand := s.branding(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"company_name":         brand.name,
-		"company_icon":         brand.icon,
-		"registration_enabled": s.registrationOpen(r.Context()),
-		"turnstile_site_key":   s.config.TurnstileSiteKey,
-		"linuxdo_enabled":      s.linuxdoConfigured(),
-		"email_domains":        allowedEmailDomains,
-		"version":              version.Version,
-	})
+	view := s.siteView(r.Context())
+	view["registration_enabled"] = s.registrationOpen(r.Context())
+	view["turnstile_site_key"] = s.config.TurnstileSiteKey
+	view["linuxdo_enabled"] = s.linuxdoConfigured()
+	if sso, err := s.ssoSettings(r.Context()); err != nil {
+		s.logger.Warn("oauth settings lookup failed", "error", err)
+	} else if s.ssoReady(sso) {
+		view["oauth_name"] = sso.Name
+	}
+	view["email_domains"] = s.emailDomains(r.Context())
+	view["version"] = version.Version
+	writeJSON(w, http.StatusOK, view)
 }
 
 // verifyTurnstile checks a Cloudflare Turnstile response token. An empty
@@ -450,7 +477,7 @@ func (s *Server) sendRegisterCode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid email address")
 		return
 	}
-	if !emailDomainAllowed(email) {
+	if !s.emailDomainAllowed(r.Context(), email) {
 		writeError(w, http.StatusBadRequest, "email domain not supported")
 		return
 	}
@@ -517,7 +544,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid email address")
 		return
 	}
-	if !emailDomainAllowed(email) {
+	if !s.emailDomainAllowed(r.Context(), email) {
 		writeError(w, http.StatusBadRequest, "email domain not supported")
 		return
 	}
@@ -552,7 +579,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	user := domain.User{ID: identity.NewID("user"), Username: username, Role: domain.RoleUser, PasswordHash: hash, Email: email, AutoPurgeDays: domain.DefaultAutoPurgeDays, CreatedAt: now, LastActiveAt: now}
+	user := domain.User{ID: identity.NewID("user"), Username: username, Role: domain.RoleUser, PasswordHash: hash, Email: email, AutoPurgeDays: s.defaultAutoPurgeDays(r.Context()), CreatedAt: now, LastActiveAt: now}
 	if err := s.store.CreateUser(r.Context(), user); err != nil {
 		writeError(w, http.StatusConflict, "username or email already taken")
 		return

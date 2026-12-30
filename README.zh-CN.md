@@ -95,7 +95,7 @@ BCE 内置控制台（`go:embed` 嵌入，支持中英双语与明暗主题）�
 ### 核心能力一览
 
 - **检索与缓存** – RRF 三路融合、交叉编码器重排、无状态 `path_prefix`/`exclude_paths` 路径过滤、输出尾 `<more_candidates>` 截断候选线索、并发相同请求自动合并（single-flight），配置 Redis 后支持同快照结果缓存。
-- **索引与生命周期** – tree-sitter AST 结构分块（8 种语言方法级 grammar，正则与滑窗兜底）、按模型 ID 隔离向量且换模型自动补嵌、闲置项目自动清理（默认 60 天，用户可在账户设置中调整或关闭）。
+- **索引与生命周期** – tree-sitter AST 结构分块（8 种语言方法级 grammar，正则与滑窗兜底）、按模型 ID 隔离向量且换模型自动补嵌、闲置项目自动清理（默认 60 天；管理员可在「配额与限流」中设置新账号的默认值，用户可在账户设置中调整或关闭）。
 - **接入与安全** – 兼容 ace-tool-rs 类客户端（`/blobs/missing`、`/batch-upload`、`/checkpoint-blobs`、`/agents/codebase-retrieval`、`/prompt-enhancer`），个人令牌（`bce_`）与受限访问令牌（`bcek_`）仅存 SHA-256，支持每用户 RPM / 日配额 / 存储上限、可选邮箱验证码注册（Turnstile、域名白名单）与 LinuxDo OAuth、Argon2id 密码、CSRF、RBAC 与审计日志。
 - **技术栈与生态** – Go 1.26（CGO，tree-sitter）+ 嵌入式 React 17 控制台 · PostgreSQL 16 + pgvector，或 SQLite（实验性）（可选 Redis） · 多架构镜像（`amd64` / `arm64`，端口 `18181`） · 配套生态：[bce-tool](https://github.com/linqiu919/bce-tool-rs)（MCP / CLI）、[dsh-bce](https://github.com/linqiu919/dsh-bce)（DeepSeek Harness 一键提示增强插件）。
 
@@ -316,6 +316,10 @@ npx -y bce-tool --base-url https://bce.example.com --token "$BCE_TOKEN" \
 | `SMTP_FROM` | 同 `SMTP_USERNAME` | 发件人地址 |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | 空 | Cloudflare Turnstile 注册人机校验 |
 | `LINUXDO_CLIENT_ID` / `LINUXDO_CLIENT_SECRET` | 空 | LinuxDo Connect OAuth 登录（需同时配置 `BCE_PUBLIC_URL`） |
+
+接入自有的 OAuth2 / OpenID Connect 授权系统时，配置 `BCE_PUBLIC_URL`，在授权系统中登记回调地址 `{BCE_PUBLIC_URL}/api/v1/auth/oauth/callback`，然后在管理后台「系统设置 › 登录认证」中填写。
+
+模型服务因账户余额不足拒绝请求时，BCE 可以发送通知：在「系统设置 › 推送通知」中添加渠道即可，支持 Bark、PushPlus、Server酱、Telegram、企业微信、钉钉、飞书和自定义 Webhook。未添加渠道时不发送。
 
 **远程 Git（云端项目）**
 

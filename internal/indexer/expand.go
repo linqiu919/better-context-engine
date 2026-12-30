@@ -82,7 +82,7 @@ Rules for terms:
 func (s *Service) startTermExpand(ctx context.Context, query string) <-chan queryExpansion {
 	ch := make(chan queryExpansion, 1)
 	go func() {
-		if ctx.Err() != nil || skipQueryLLM(ctx) {
+		if ctx.Err() != nil || skipQueryLLM(ctx) || !s.queryHelperOn(ctx, "query_expansion") {
 			ch <- queryExpansion{}
 			return
 		}

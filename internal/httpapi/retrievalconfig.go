@@ -58,8 +58,10 @@ var configFields = []configField{
 	{"reranker_model", "ranking", levelEvaluated, []string{"reranker"}, true, "Rerank model name."},
 	{"reranker_top_k", "ranking", levelEvaluated, nil, true, "Candidates sent to the reranker, 1-200."},
 	{"rrf_weights", "ranking", levelEvaluated, nil, true, "Fusion weights {\"lexical\":1,\"structural\":1,\"semantic\":1}: non-negative, at least one positive."},
-	{"vector_coarse_mode", "ranking", levelEvaluated, nil, true, "1-bit vector preselection: on, shadow or off."},
+	{"vector_coarse_mode", "ranking", levelEvaluated, nil, true, "1-bit vector preselection: on or off."},
 	{"vector_coarse_n", "ranking", levelEvaluated, nil, true, fmt.Sprintf("Chunks that get an exact vector score after preselection, %d-%d.", indexer.MinVectorCoarseN, indexer.MaxVectorCoarseN)},
+	{"query_expansion", "ranking", levelEvaluated, nil, true, "Whether queries in Chinese and similar scripts get English search terms and a restatement from the chat model."},
+	{"query_decompose", "ranking", levelEvaluated, nil, true, "Whether the chat model splits broad questions into sub-queries."},
 
 	{"embedding_provider", "endpoints", levelConfirm, []string{"embedding"}, true, "Label of the embedding service."},
 	{"embedding_url", "endpoints", levelConfirm, []string{"embedding", "reranker"}, true, "Embedding service URL, also used by the reranker unless reranker_separate is on."},
@@ -243,6 +245,8 @@ func (s *Server) retrievalSettingsFrom(values map[string]string) domain.Retrieva
 		EmbeddingDimensionsField: indexer.NormalizeEmbeddingDimensionsField(values["embedding_dimensions_field"]),
 		VectorCoarseMode:         indexer.NormalizeVectorCoarseMode(values["vector_coarse_mode"]),
 		VectorCoarseN:            indexer.VectorCoarseNValue(values["vector_coarse_n"]),
+		QueryExpansion:           getBool("query_expansion", true),
+		QueryDecompose:           getBool("query_decompose", true),
 		RerankerEnabled:          getBool("reranker_enabled", true),
 		RerankerModel:            get("reranker_model", s.config.RerankerModel),
 		RerankerTopK:             getInt("reranker_top_k", s.config.RerankerTopK),
@@ -279,6 +283,8 @@ func retrievalValues(rs domain.RetrievalSettings) map[string]string {
 		"embedding_dimensions_field": rs.EmbeddingDimensionsField,
 		"vector_coarse_mode":         rs.VectorCoarseMode,
 		"vector_coarse_n":            strconv.Itoa(rs.VectorCoarseN),
+		"query_expansion":            strconv.FormatBool(rs.QueryExpansion),
+		"query_decompose":            strconv.FormatBool(rs.QueryDecompose),
 		"reranker_enabled":           strconv.FormatBool(rs.RerankerEnabled),
 		"reranker_model":             rs.RerankerModel,
 		"reranker_top_k":             strconv.Itoa(rs.RerankerTopK),
@@ -333,6 +339,8 @@ type retrievalPatch struct {
 // patch that omits them keeps the current values.
 func newRetrievalPatch(current domain.RetrievalSettings) retrievalPatch {
 	var p retrievalPatch
+	p.QueryExpansion = current.QueryExpansion
+	p.QueryDecompose = current.QueryDecompose
 	p.RerankerEnabled = current.RerankerEnabled
 	p.RerankerSeparate = current.RerankerSeparate
 	p.RRFWeights = current.RRFWeights
@@ -367,6 +375,8 @@ func (p retrievalPatch) apply(current domain.RetrievalSettings) (domain.Retrieva
 	setTrimmed(&current.EmbeddingDimensionsField, p.EmbeddingDimensionsField)
 	setTrimmed(&current.VectorCoarseMode, p.VectorCoarseMode)
 	setInt(&current.VectorCoarseN, p.VectorCoarseN)
+	current.QueryExpansion = p.QueryExpansion
+	current.QueryDecompose = p.QueryDecompose
 	current.RerankerEnabled = p.RerankerEnabled
 	current.RerankerSeparate = p.RerankerSeparate
 	setTrimmed(&current.RerankerURL, p.RerankerURL)
@@ -413,7 +423,7 @@ func validateRetrievalSettings(rs domain.RetrievalSettings) error {
 		return badConfig("embedding dimensions field must be dimensions or output_dimension")
 	}
 	if !slices.Contains(indexer.VectorCoarseModes, rs.VectorCoarseMode) {
-		return badConfig("vector coarse mode must be on, shadow or off")
+		return badConfig("vector coarse mode must be on or off")
 	}
 	if rs.VectorCoarseN < indexer.MinVectorCoarseN || rs.VectorCoarseN > indexer.MaxVectorCoarseN {
 		return badConfig("vector coarse candidates must be between %d and %d", indexer.MinVectorCoarseN, indexer.MaxVectorCoarseN)
@@ -594,7 +604,8 @@ func (s *Server) ensureConfigBaseline(ctx context.Context, st configState) error
 	if err != nil {
 		return err
 	}
-	if len(applied) > 0 && len(configDiff(applied[0].Snapshot, st.values)) == 0 {
+	// Fields added since that revision are not in its snapshot; they are no change.
+	if len(applied) > 0 && len(snapshotValues(st, applied[0].Snapshot, configFieldNames())) == 0 {
 		return nil
 	}
 	now := time.Now()

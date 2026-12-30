@@ -46,6 +46,7 @@ type EnhanceConfig struct {
 	// Reasoning is the prompt-enhance thinking policy (enhancer_reasoning_*
 	// settings); every other enhancer-side call keeps reasoningOff.
 	Reasoning Reasoning
+	balance   balanceHook
 }
 
 // DefaultReasoningTokens is the prompt-enhance thinking headroom when
@@ -110,6 +111,7 @@ func (s *Service) enhanceConfig(ctx context.Context) EnhanceConfig {
 		QueryOverrides:    values["query_overrides"],
 		Providers:         ParseProviderList(values["enhancer_providers"]),
 		Reasoning:         Reasoning{Effort: strings.TrimSpace(values["enhancer_reasoning_effort"]), Headroom: ReasoningTokensValue(values["enhancer_reasoning_tokens"])},
+		balance:           s.balanceHook(ctx),
 	}
 	// Same credential resolution as the embedding/rerank paths: dedicated
 	// key(s) win, the legacy shared model_api_key is only a fallback.
@@ -222,6 +224,12 @@ func withoutQueryLLM(ctx context.Context) context.Context {
 func skipQueryLLM(ctx context.Context) bool {
 	skip, _ := ctx.Value(skipQueryLLMKey{}).(bool)
 	return skip
+}
+
+// queryHelperOn reads an administrator's switch for one of those helpers,
+// query_expansion or query_decompose; both are on until turned off.
+func (s *Service) queryHelperOn(ctx context.Context, key string) bool {
+	return s.cachedSettings(ctx)[key] != "false"
 }
 
 // EnhancePrompt rewrites a raw user prompt via the configured chat model,

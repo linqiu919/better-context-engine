@@ -7,6 +7,7 @@ import (
 	"errors"
 	"image/png"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -21,8 +22,8 @@ import (
 // every signed-in user sees the latest one as a popup until they dismiss it.
 // A dismissal remembers the announcement ID, so the popup returns only when a
 // newer announcement is published, or when an edit asks to show it again.
-// System settings (company name and icon, registration switch, cloud project
-// switch) live here too — they share the admin settings page.
+// System settings (company name and icon, links, registration switch, cloud
+// project switch) live here too — they share the admin settings page.
 
 const (
 	announcementTitleMax   = 200
@@ -39,16 +40,47 @@ const (
 	companyIconPrefix = "data:image/png;base64,"
 )
 
-type branding struct{ name, icon string }
+// siteLinks are the addresses the top bar and the footer link to, by setting
+// key. The value applies until an administrator saves another one; an address
+// saved as empty hides its entry.
+var siteLinks = map[string]string{
+	"docs_url":      "https://bce-doc.wxnext.top",
+	"ecosystem_url": "https://github.com/linqiu919/dsh-bce",
+	"github_url":    "https://github.com/linqiu919/better-context-engine",
+}
 
-// branding is the operator's own name and icon, shown next to the BCE mark on
-// the public pages and in the console; both are empty until configured.
-func (s *Server) branding(ctx context.Context) branding {
+// siteView is what every visitor's page needs to draw its frame: the
+// operator's own name and icon, the links, and which of the MCP and Agent
+// Skill pages the top bar shows.
+func (s *Server) siteView(ctx context.Context) map[string]any {
 	values, err := s.store.GetSettings(ctx)
 	if err != nil {
-		s.logger.Warn("company name lookup failed", "error", err)
+		s.logger.Warn("site settings lookup failed", "error", err)
 	}
-	return branding{name: values[companyNameKey], icon: values[companyIconKey]}
+	view := map[string]any{
+		"company_name": values[companyNameKey],
+		"company_icon": values[companyIconKey],
+		"nav_mcp":      values["nav_mcp"] != "false",
+		"nav_skill":    values["nav_skill"] != "false",
+	}
+	for key, def := range siteLinks {
+		if v, saved := values[key]; saved {
+			def = v
+		}
+		view[key] = def
+	}
+	return view
+}
+
+// webURL normalizes an address an administrator entered. Only absolute http(s)
+// addresses pass: these end up in links and server-side requests.
+func webURL(raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || len(raw) > 2048 || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return "", false
+	}
+	return u.String(), true
 }
 
 // validCompanyIcon accepts a PNG data URL only: the icon is served to
@@ -66,19 +98,17 @@ func validCompanyIcon(icon string) bool {
 	return err == nil && img.Width <= companyIconMaxPx && img.Height <= companyIconMaxPx
 }
 
-// getSystemSettings backs the "System settings" page: the effective
-// company name and icon, the registration switch plus whether SMTP is configured (without SMTP the email
+// getSystemSettings backs the "System settings" page: the site view, the
+// registration switch plus whether SMTP is configured (without SMTP the email
 // signup entry stays hidden even when the switch is on), and the switch that
 // allows creating CI projects.
 func (s *Server) getSystemSettings(w http.ResponseWriter, r *http.Request) {
-	brand := s.branding(r.Context())
-	writeJSON(w, http.StatusOK, map[string]any{
-		"company_name":         brand.name,
-		"company_icon":         brand.icon,
-		"registration_enabled": s.registrationEnabled(r.Context()),
-		"smtp_configured":      s.smtpConfigured(),
-		"ci_projects_enabled":  s.ciProjectsEnabled(r.Context()),
-	})
+	view := s.siteView(r.Context())
+	view["registration_enabled"] = s.registrationEnabled(r.Context())
+	view["smtp_configured"] = s.smtpConfigured()
+	view["ci_projects_enabled"] = s.ciProjectsEnabled(r.Context())
+	view[emailDomainsKey] = strings.Join(s.emailDomains(r.Context()), ", ")
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +118,14 @@ func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		// An empty string clears the name or the icon.
 		CompanyName *string `json:"company_name"`
 		CompanyIcon *string `json:"company_icon"`
+		// An empty address hides its entry.
+		DocsURL      *string `json:"docs_url"`
+		EcosystemURL *string `json:"ecosystem_url"`
+		GitHubURL    *string `json:"github_url"`
+		NavMCP       *bool   `json:"nav_mcp"`
+		NavSkill     *bool   `json:"nav_skill"`
+		// An empty list restores the default one.
+		EmailDomains *string `json:"signup_email_domains"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -108,12 +146,40 @@ func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		brand[companyIconKey], audited["company_icon"] = *req.CompanyIcon, *req.CompanyIcon != ""
 	}
+	for key, v := range map[string]*string{"docs_url": req.DocsURL, "ecosystem_url": req.EcosystemURL, "github_url": req.GitHubURL} {
+		if v == nil {
+			continue
+		}
+		link := strings.TrimSpace(*v)
+		if link != "" {
+			var ok bool
+			if link, ok = webURL(link); !ok {
+				writeError(w, http.StatusBadRequest, "links must be complete http:// or https:// addresses")
+				return
+			}
+		}
+		brand[key], audited[key] = link, link
+	}
+	for key, v := range map[string]*bool{"nav_mcp": req.NavMCP, "nav_skill": req.NavSkill} {
+		if v != nil {
+			brand[key], audited[key] = strconv.FormatBool(*v), *v
+		}
+	}
+	if req.EmailDomains != nil {
+		domains, ok := parseEmailDomains(*req.EmailDomains)
+		if !ok {
+			writeError(w, http.StatusBadRequest, "email domains must look like example.com, at most 50")
+			return
+		}
+		list := strings.Join(domains, ", ")
+		brand[emailDomainsKey], audited[emailDomainsKey] = list, list
+	}
 	if len(brand) > 0 {
 		if err := s.store.SetSettings(r.Context(), brand); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.audit(r.Context(), currentUser(r), "system_settings.update", "system", "company", "success", audited)
+		s.audit(r.Context(), currentUser(r), "system_settings.update", "system", "site", "success", audited)
 	}
 	if req.RegistrationEnabled != nil {
 		if err := s.store.SetSettings(r.Context(), map[string]string{"registration_enabled": strconv.FormatBool(*req.RegistrationEnabled)}); err != nil {
