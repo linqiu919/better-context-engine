@@ -31,7 +31,7 @@ export function OAuthPanels({value,stored,changed,onChange}:{value:OAuthDraft;st
   const text=(key:TextKey,label:string,placeholder:string,hint?:string,plain?:boolean)=><SettingRow label={t(label)} hint={hint&&t(hint)} changed={changed(key)}>
     <input className={`setting-input${plain?' plain':''}`} aria-label={t(label)} spellCheck={false} autoComplete="off" maxLength={key==='name'?40:undefined} placeholder={placeholder} value={value[key]} onChange={e=>onChange({[key]:e.target.value})}/>
   </SettingRow>
-  const toggle=(key:'enabled'|'auto_create',label:string,hint:string,disabled=false)=><SettingRow inline label={t(label)} hint={t(hint)} changed={changed(key)}>
+  const toggle=(key:'enabled'|'auto_create'|'trust_email',label:string,hint:string,disabled=false)=><SettingRow inline label={t(label)} hint={t(hint)} changed={changed(key)}>
     <Toggle label={t(label)} checked={value[key]} disabled={disabled} onChange={next=>onChange({[key]:next})}/>
   </SettingRow>
   const moved=stored.client_secret_set&&!!stored.token_url&&!sameOrigin(stored.token_url,value.token_url)
@@ -54,6 +54,7 @@ export function OAuthPanels({value,stored,changed,onChange}:{value:OAuthDraft;st
         <Segmented large value={value.auth_style} label={t('Client authentication')} onChange={v=>onChange({auth_style:v})} options={[['basic','HTTP Basic'],['post',t('Request body')]] as const}/>
       </SettingRow>
       {toggle('auto_create','Create accounts automatically','Opens an account at the first login. When off, only existing accounts with the same verified email can log in.')}
+      {toggle('trust_email','Trust emails from this service','Matches existing accounts by email even when the service does not return email_verified as true. Enable it only if users cannot set their own email there; otherwise someone could sign in to another account, including an administrator’s.')}
     </Panel>
     <Panel title={t('Service addresses and fields')} icon={Server} sub={t('Authorization code flow with PKCE; works with OpenID Connect services.')} flush>
       {text('authorize_url','Authorization URL','https://sso.example.com/oauth2/authorize')}
@@ -62,7 +63,7 @@ export function OAuthPanels({value,stored,changed,onChange}:{value:OAuthDraft;st
       {text('scopes','Scope','openid profile email','Separated by spaces.')}
       {text('id_field','User ID field','sub','A unique value that never changes. Use dots for nested fields, e.g. data.id.')}
       {text('username_field','Username field','preferred_username','Used to name new accounts.')}
-      {text('email_field','Email field','email','Used only when the service returns email_verified as true.')}
+      {text('email_field','Email field','email','Used only when the service returns email_verified as true or its emails are trusted.')}
     </Panel>
   </>
 }
