@@ -55,7 +55,8 @@ func (s *Server) redactRetrievalSettings(cfg domain.RetrievalSettings) domain.Re
 	cfg.EmbeddingAPIKeys = s.maskedAPIKeys(cfg.EmbeddingAPIKey)
 	cfg.RerankerAPIKeys = s.maskedAPIKeys(cfg.RerankerAPIKey)
 	cfg.EnhancerAPIKeys = s.maskedAPIKeys(cfg.EnhancerAPIKey)
-	cfg.EmbeddingAPIKey, cfg.RerankerAPIKey, cfg.EnhancerAPIKey = "", "", ""
+	cfg.OrganizerAPIKeys = s.maskedAPIKeys(cfg.OrganizerAPIKey)
+	cfg.EmbeddingAPIKey, cfg.RerankerAPIKey, cfg.EnhancerAPIKey, cfg.OrganizerAPIKey = "", "", "", ""
 	return cfg
 }
 
@@ -67,6 +68,8 @@ func apiKeyField(rs *domain.RetrievalSettings, name string) *string {
 		return &rs.RerankerAPIKey
 	case "enhancer_api_key":
 		return &rs.EnhancerAPIKey
+	case "organizer_api_key":
+		return &rs.OrganizerAPIKey
 	}
 	return nil
 }
@@ -126,6 +129,7 @@ func (s *Server) withKeyEdits(ctx context.Context, form *domain.RetrievalSetting
 		"embedding_api_key": {st.settings.EmbeddingURL, form.EmbeddingURL},
 		"reranker_api_key":  {st.settings.RerankerURL, form.RerankerURL},
 		"enhancer_api_key":  {st.settings.EnhancerURL, form.EnhancerURL},
+		"organizer_api_key": {st.settings.OrganizerURL, form.OrganizerURL},
 	}
 	for name, edit := range edits {
 		values[name] = *apiKeyField(&edited, name)
@@ -154,7 +158,7 @@ func (s *Server) exposesSharedKey(rs domain.RetrievalSettings, raw map[string]st
 	case "enhancer_api_key":
 		target, def = rs.EnhancerURL, s.config.EnhancerURL
 	default:
-		return false // a separate reranker never falls back to the shared key
+		return false // the others never fall back to the shared key
 	}
 	return len(indexer.SplitAPIKeys(*apiKeyField(&rs, name))) == 0 &&
 		len(indexer.SplitAPIKeys(raw["model_api_key"]+"\n"+s.config.ModelAPIKey)) > 0 &&
@@ -173,6 +177,7 @@ func (s *Server) settleKeys(st configState, to *domain.RetrievalSettings, req re
 		{"embedding_api_key", from.EmbeddingURL, to.EmbeddingURL, req.EmbeddingAPIKey},
 		{"reranker_api_key", from.RerankerURL, to.RerankerURL, req.RerankerAPIKey},
 		{"enhancer_api_key", from.EnhancerURL, to.EnhancerURL, req.EnhancerAPIKey},
+		{"organizer_api_key", from.OrganizerURL, to.OrganizerURL, req.OrganizerAPIKey},
 	} {
 		field := apiKeyField(to, svc.name)
 		moved := svc.to != "" && svc.from != svc.to && !indexer.SameServiceOrigin(svc.from, svc.to)

@@ -365,8 +365,17 @@ func (t ruleTarget) resolve(w http.ResponseWriter, a ruleAccess) (domain.DevRule
 	return rule, true
 }
 
-// cleanRule trims what an author entered and checks that it is a usable rule.
 func cleanRule(w http.ResponseWriter, v *domain.RuleSettings) bool {
+	problem := tidyRule(v)
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
+	}
+	return problem == ""
+}
+
+// tidyRule trims what an author entered and returns what keeps it from being a
+// usable rule, empty when nothing does.
+func tidyRule(v *domain.RuleSettings) (problem string) {
 	list := func(in []string) []string {
 		var out []string
 		for _, item := range in {
@@ -386,7 +395,6 @@ func cleanRule(w http.ResponseWriter, v *domain.RuleSettings) bool {
 		v.Topics = nil
 	}
 	long := func(text string, limit int) bool { return utf8.RuneCountInString(text) > limit }
-	problem := ""
 	switch {
 	case v.Title == "" || long(v.Title, ruleTitleMax):
 		problem = fmt.Sprintf("the title must be 1-%d characters", ruleTitleMax)
@@ -405,10 +413,7 @@ func cleanRule(w http.ResponseWriter, v *domain.RuleSettings) bool {
 	case slices.ContainsFunc(v.Topics, func(t string) bool { return long(t, ruleTopicChars) }):
 		problem = fmt.Sprintf("a task description must not be longer than %d characters", ruleTopicChars)
 	}
-	if problem != "" {
-		writeError(w, http.StatusBadRequest, problem)
-	}
-	return problem == ""
+	return problem
 }
 
 func validRuleStatus(w http.ResponseWriter, status string) bool {
@@ -1164,6 +1169,9 @@ func (s *Server) features(w http.ResponseWriter, r *http.Request) {
 	out := []string{"rules", "save_rule"}
 	if !currentUser(r).MemoryOff {
 		out = append(out, "memory")
+		if _, ok := s.indexer.OrganizerModel(r.Context()); ok {
+			out = append(out, "memory_organize")
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"features": out})
 }

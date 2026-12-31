@@ -359,6 +359,7 @@ type Store interface {
 	TeamStore
 	RuleStore
 	ProjectMemoryStore
+	MemoryReviewStore
 
 	// Announcements are admin-published console notices, newest first.
 	// LatestAnnouncement returns ErrNotFound when none exist. A dismissal
@@ -489,6 +490,27 @@ type ProjectMemoryStore interface {
 	// ArchiveStaleMemories archives the active personal memories only agents
 	// have confirmed, and none of them since before.
 	ArchiveStaleMemories(ctx context.Context, before time.Time) (int64, error)
+}
+
+// MemoryReviewStore keeps what a model suggested to tidy up project memories.
+type MemoryReviewStore interface {
+	// StartMemoryReview is ErrConflict while another one is running for the same
+	// owner and project. One without progress since dead counts as failed.
+	StartMemoryReview(ctx context.Context, r domain.MemoryReview, dead time.Time) error
+	// SaveMemoryReview stores progress and outcome.
+	SaveMemoryReview(context.Context, domain.MemoryReview) error
+	// MemoryReviews returns the newest first, with their counts.
+	MemoryReviews(ctx context.Context, f domain.MemoryFilter, limit int) ([]domain.MemoryReview, error)
+	// CountMemoryReviews counts those a person started that are running or asked
+	// the model something.
+	CountMemoryReviews(ctx context.Context, startedBy string, since time.Time) (int, error)
+	// AddMemorySuggestions makes pending ones about the same memories stale.
+	AddMemorySuggestions(context.Context, []domain.MemorySuggestion) error
+	MemorySuggestions(context.Context, domain.SuggestionFilter) ([]domain.MemorySuggestion, error)
+	// ApplyMemoryBatch does all of it or nothing. It is ErrConflict when the
+	// suggestion or a memory is not as expected any more.
+	ApplyMemoryBatch(context.Context, domain.MemoryBatch) error
+	DeleteMemoryReviews(ctx context.Context, before time.Time) error
 }
 
 var (

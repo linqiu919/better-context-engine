@@ -43,6 +43,7 @@ func (r *callRecord) content() *domain.ModelCallContent {
 	default:
 		var answer any
 		if !r.cut && isJSON(r.answer) && json.Unmarshal(r.answer, &answer) == nil {
+			dropThoughts(answer)
 			out.Response = jsonText(mapStrings(answer, code.answer, clean))
 		} else if r.fullCode || len(r.code) == 0 {
 			out.Response = hide.text(string(r.answer))
@@ -103,6 +104,27 @@ func mapStrings(v any, field func(name string, v any) (any, bool), text func(str
 		}
 	}
 	return v
+}
+
+// dropThoughts empties what the model thought before it answered: long, often
+// signed, and not part of the answer.
+func dropThoughts(v any) {
+	switch v := v.(type) {
+	case []any:
+		for _, item := range v {
+			dropThoughts(item)
+		}
+	case map[string]any:
+		for _, name := range []string{"thinking", "signature", "reasoning", "reasoning_content", "reasoning_details", "thoughtSignature"} {
+			delete(v, name)
+		}
+		if thought, _ := v["thought"].(bool); thought {
+			delete(v, "text")
+		}
+		for _, member := range v {
+			dropThoughts(member)
+		}
+	}
 }
 
 // codeFilter replaces the code in a request, and lists it.

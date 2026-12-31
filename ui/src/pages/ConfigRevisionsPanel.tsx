@@ -132,7 +132,7 @@ function DetailModal({revision,label,source,stable,onClose,onRestore}:{revision:
   </div></div>
 }
 
-const KEY_LABEL:Record<string,string>={embedding_api_key:'Embedding API key',reranker_api_key:'Reranker API key',enhancer_api_key:'Enhancer API key'}
+const KEY_LABEL:Record<string,string>={embedding_api_key:'Embedding API key',reranker_api_key:'Reranker API key',enhancer_api_key:'Enhancer API key',organizer_api_key:'Organizing API key'}
 
 // DecisionModal confirms one decision. When a service moves to another address
 // its key has to be typed again: the server never sends a stored key to an

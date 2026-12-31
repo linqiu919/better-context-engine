@@ -17,7 +17,7 @@ import (
 // large, encrypted and kept for a shorter time than the calls.
 
 const (
-	modelCallColumns = `id,operation_id,attempt,kind,purpose,model,host,user_id,project,shared_with,items,dimensions,input_tokens,output_tokens,duration_ms,status,http_status,error,created_at`
+	modelCallColumns = `id,operation_id,attempt,kind,purpose,model,host,user_id,project,shared_with,items,dimensions,input_tokens,output_tokens,duration_ms,status,http_status,error,created_at,reasoning_tokens`
 	modelCallSelect  = `SELECT ` + modelCallColumns + `,EXISTS(SELECT 1 FROM model_call_bodies b WHERE b.call_id=model_calls.id) FROM model_calls`
 
 	// memoryModelCalls is how many calls the in-memory store keeps.
@@ -31,14 +31,14 @@ func modelCallAAD(id string) string { return "model_call:" + id }
 
 func modelCallArgs(c domain.ModelCall) []any {
 	return []any{c.ID, c.OperationID, c.Attempt, c.Kind, c.Purpose, c.Model, c.Host, c.UserID, c.Project, strings.Join(c.SharedWith, ","),
-		c.Items, c.Dimensions, c.InputTokens, c.OutputTokens, c.DurationMS, c.Status, c.HTTPStatus, c.Error, c.CreatedAt}
+		c.Items, c.Dimensions, c.InputTokens, c.OutputTokens, c.DurationMS, c.Status, c.HTTPStatus, c.Error, c.CreatedAt, c.ReasoningTokens}
 }
 
 func scanModelCall(row scanner) (domain.ModelCall, error) {
 	var c domain.ModelCall
 	var shared string
 	err := row.Scan(&c.ID, &c.OperationID, &c.Attempt, &c.Kind, &c.Purpose, &c.Model, &c.Host, &c.UserID, &c.Project, &shared,
-		&c.Items, &c.Dimensions, &c.InputTokens, &c.OutputTokens, &c.DurationMS, &c.Status, &c.HTTPStatus, &c.Error, &c.CreatedAt, &c.HasContent)
+		&c.Items, &c.Dimensions, &c.InputTokens, &c.OutputTokens, &c.DurationMS, &c.Status, &c.HTTPStatus, &c.Error, &c.CreatedAt, &c.ReasoningTokens, &c.HasContent)
 	if shared != "" {
 		c.SharedWith = strings.Split(shared, ",")
 	}
@@ -123,7 +123,7 @@ func (p *Postgres) RecordModelCalls(ctx context.Context, calls []domain.ModelCal
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, c := range calls {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO model_calls(`+modelCallColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) ON CONFLICT DO NOTHING`, modelCallArgs(c)...); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO model_calls(`+modelCallColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT DO NOTHING`, modelCallArgs(c)...); err != nil {
 			return err
 		}
 		if c.Content == nil {
@@ -230,7 +230,7 @@ func (s *SQLite) RecordModelCalls(ctx context.Context, calls []domain.ModelCall)
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for i, c := range calls {
-			if _, err := sqliteExec(ctx, tx, `INSERT INTO model_calls(`+modelCallColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) ON CONFLICT DO NOTHING`, modelCallArgs(c)...); err != nil {
+			if _, err := sqliteExec(ctx, tx, `INSERT INTO model_calls(`+modelCallColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) ON CONFLICT DO NOTHING`, modelCallArgs(c)...); err != nil {
 				return err
 			}
 			if sealed[i] == nil {

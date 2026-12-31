@@ -185,7 +185,7 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
           {shown.view==='projects'?<ProjectsPage key={list.data.space} list={list} rules={rules.data} memories={known} team={team} onNavigate={navigate}/>
           :shown.view==='project'?<ProjectPage key={shown.name} name={shown.name} tab={shown.tab} list={list} rules={rules} memories={memories} teams={teams} team={team} refresh={refresh} onNavigate={navigate}/>
           :shown.view==='rules'?<RulesPage key={list.data.space} rules={rules} team={team} refresh={refresh} onNavigate={navigate}/>
-          :shown.view==='memory'?<MemoryPage key={list.data.space} memories={memories} team={team} onNavigate={navigate}/>
+          :shown.view==='memory'?<MemoryPage key={list.data.space} memories={memories} team={team} onRules={rules.reload} onNavigate={navigate}/>
           :shown.view==='rule-import'?<RuleImportPage key={path} rules={rules} team={team} project={shown.project} file={shown.file} onNavigate={navigate} onDirty={onDirty}/>
           :team?<TeamOverviewPage key={team.id} team={team} list={list.data} refresh={refresh} onNavigate={navigate}/>
           :<OverviewPage refresh={refresh} list={list.data} missingCalls={auth.model_calls_missing} onNavigate={navigate}/>}

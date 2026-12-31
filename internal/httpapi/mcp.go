@@ -292,7 +292,7 @@ func (m *mcpSession) revision(ctx context.Context, id int64) (domain.ConfigRevis
 
 type mcpTestIn struct {
 	Changes map[string]any `json:"changes,omitempty" jsonschema:"field values to try without saving, by the names config_get gives"`
-	Checks  []string       `json:"checks,omitempty" jsonschema:"model paths to call: embedding, reranker, enhancer, expansion, decompose, summary; by default those the changes affect, or all"`
+	Checks  []string       `json:"checks,omitempty" jsonschema:"model paths to call: embedding, reranker, enhancer, expansion, decompose, summary, organizer; by default those the changes affect, or all"`
 	Query   string         `json:"query,omitempty" jsonschema:"search question for expansion and decompose; a built-in one by default"`
 	Prompt  string         `json:"prompt,omitempty" jsonschema:"prompt for the enhancer to rewrite; a built-in one by default"`
 }

@@ -10,6 +10,7 @@ import { Empty } from '../components/Empty'
 import { GitSyncModal, WebhookRevealModal } from '../components/GitSyncModal'
 import { LoadError } from '../components/LoadError'
 import { MemoryBoard } from '../components/MemoryBoard'
+import { MemoryActions } from '../components/OrganizeMemories'
 import { MoveProject } from '../components/MoveProject'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
@@ -20,6 +21,7 @@ import { RowActions, type RowAction } from '../components/RowMenu'
 import { RulesBoard } from '../components/RulesBoard'
 import { SettingRow, Toggle } from '../components/SettingRow'
 import { Tabs } from '../components/Tabs'
+import { useMemoryBoard } from '../hooks/useMemoryBoard'
 import { useLeaving } from '../hooks/useLeaving'
 import { useResource, waiting, type Resource } from '../hooks/useResource'
 import { bytes, formatRecent, projectLabel } from '../lib/format'
@@ -43,7 +45,7 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
   const project=list.data.projects.find(p=>p.name===name)
   const idleDays=useMemo(()=>new Map(idleBranches(list.data.rows).map(b=>[b.project,b.days])),[list.data])
   const overview=useResource(()=>team?Promise.resolve(null):api<Overview>('/api/v1/overview?scope=me'),[refresh,team?.id])
-  const [writing,setWriting]=useState(false)
+  const [writing,setWriting]=useState(false),board=useMemoryBoard(memoryList)
   const ruleProject=useMemo(()=>project&&ruleList.data?projectOf(ruleList.data,name,project.rows):undefined,[project,ruleList.data,name])
   const rules=useMemo(()=>ruleList.data?rulesOfProject(ruleList.data,ruleProject):[],[ruleList.data,ruleProject])
   const memoryProject=useMemo(()=>project&&memoryList.data?projectOf(memoryList.data,name,project.rows):undefined,[project,memoryList.data,name])
@@ -101,13 +103,13 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
   return <>
     <PageHeader title={name} status={status&&<StatusText status={status}/>}
       actions={tab==='rules'?<><Button auto scale={.7} onClick={()=>onNavigate(importPath(ruleProject?.id))}>{t('Import')}</Button><Button auto scale={.7} type="secondary" onClick={()=>setWriting(true)}>{t('New rule')}</Button></>
-        :tab==='memory'?<Button auto scale={.7} type="secondary" disabled={!memoryProject} onClick={()=>setWriting(true)}>{t('Add memory')}</Button>
+        :tab==='memory'?<MemoryActions list={memoryList.data} memories={memories} board={board} disabled={!memoryProject}/>
         :<Button auto scale={.7} onClick={()=>cloud?setGuide(cloud):window.open('#mcp','_blank','noopener')}>{t('How to connect')}</Button>}
       tabs={<Tabs value={tab} label={name} onChange={next=>onNavigate(projectPath(name,next))} items={[{key:'',label:t('Code')},{key:'search',label:t('Retrieval test')},{key:'rules',label:`${t('Rules')} ${activeCount(rules)}`},{key:'memory',label:`${t('Memories')} ${kept(memories).length}`,note:memories.some(isTodo)?t('Some need a look'):undefined},...canManage?[{key:'settings' as const,label:t('Settings')}]:[]]}/>}/>
     {error&&<p className="form-error">{error}</p>}
     {tab==='search'?<SearchPanel key={name} projects={rows}/>
     :tab==='rules'?ruleList.data?<RulesBoard key={name} list={ruleList.data} rules={rules} project={ruleProject} teamID={team?.id} creating={writing} onCreating={setWriting} onChanged={ruleList.reload}/>:<LoadError error={ruleList.error} onRetry={ruleList.reload}/>
-    :tab==='memory'?memoryList.data?<MemoryBoard key={name} list={memoryList.data} memories={memories} project={memoryProject} teamID={team?.id} creating={writing} onCreating={setWriting} onChanged={memoryList.reload} onNavigate={onNavigate}/>:<LoadError error={memoryList.error} onRetry={memoryList.reload}/>
+    :tab==='memory'?memoryList.data?<MemoryBoard key={name} list={memoryList.data} memories={memories} project={memoryProject} teamID={team?.id} board={board} onChanged={memoryList.reload} onRules={ruleList.reload} onNavigate={onNavigate}/>:<LoadError error={memoryList.error} onRetry={memoryList.reload}/>
     :tab==='settings'?<>
       <Panel title={t('Protection')} sub={rows.some(p=>!isManaged(p))?t('Protected branches cannot be deleted by agents. You can still delete them here.'):undefined} flush>
         {rows.filter(p=>!isManaged(p)).map(p=><SettingRow key={rowKey(p)} inline label={label(p)} hint={p.branch_protected?t('Protected by default'):undefined}>

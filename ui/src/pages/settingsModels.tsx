@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Select } from '@geist-ui/core'
-import { Box, CheckInCircle, ChevronRight, List, MessageSquare, X, XCircle } from '../icons'
+import { Box, CheckInCircle, ChevronRight, List, MessageSquare, Sparkles, X, XCircle } from '../icons'
 import { api, jsonBody } from '../api'
 import type { ModelTestResult, RetrievalSettings } from '../types'
 import { useI18n } from '../i18n'
@@ -16,6 +16,11 @@ const OVERRIDES:[OverrideKey,string,string,string][]=[
   ['query_overrides','Search helper parameter overrides','Query expansion and question splitting requests.','{"reasoning":{"effort":"low"},"max_tokens":1024}'],
   ['summary_overrides','Summary parameter overrides','Code summary requests.','{"enable_thinking":false}'],
 ]
+const FORMATS=[['openai','OpenAI'],['claude','Claude'],['gemini','Gemini']] as const
+const FORMAT_URL={openai:'https://api.openai.com/v1',claude:'https://api.anthropic.com',gemini:'https://generativelanguage.googleapis.com'}
+// How much a model thinks. minimal is only what a service may turn low into.
+const EFFORT:Record<string,string>={'':'Automatic',auto:'Automatic',off:'Off',minimal:'Minimal',low:'Low',medium:'Medium',high:'High',xhigh:'Highest'}
+const EFFORTS=['','off','low','medium','high','xhigh'] as const
 const PROVIDERS=[['openai-compatible','OpenAI-compatible'],['ollama','Ollama']] as const
 
 function validOverrides(raw:string){
@@ -28,8 +33,9 @@ function validOverrides(raw:string){
 }
 export const invalidOverrides=(settings:RetrievalSettings)=>OVERRIDES.some(([key])=>!validOverrides(settings[key]))
 
-// ModelPanels edits the three model connections: embedding, reranking (which
-// may borrow the embedding service) and the language models.
+// ModelPanels edits the model connections: embedding, reranking (which may borrow
+// the embedding service), the language models and the one that organizes
+// memories (which may borrow the language model).
 export function ModelPanels({settings,stored,keyEdits,dirty,update,onKeyEdit}:{settings:RetrievalSettings;stored:RetrievalSettings;keyEdits:KeyEdits;dirty:Set<string>;update:Update;onKeyEdit:(name:ApiKeyName,edit:KeyEdit)=>void}){
   const {t}=useI18n()
   const popupHost=useRef<HTMLDivElement>(null)
@@ -37,18 +43,19 @@ export function ModelPanels({settings,stored,keyEdits,dirty,update,onKeyEdit}:{s
   const embedding=useModelTest('semantic',settings,keyEdits,'embedding')
   const reranker=useModelTest('semantic',settings,keyEdits,'reranker')
   const language=useModelTest('language',settings,keyEdits)
+  const organizer=useModelTest('organizer',settings,keyEdits)
 
-  type TextKey='embedding_url'|'embedding_model'|'reranker_url'|'reranker_model'|'enhancer_url'|'enhancer_model'|'summary_model'
+  type TextKey='embedding_url'|'embedding_model'|'reranker_url'|'reranker_model'|'enhancer_url'|'enhancer_model'|'summary_model'|'organizer_url'|'organizer_model'
   const text=(key:TextKey,label:string,placeholder:string,hint?:string,after?:React.ReactNode)=><SettingRow label={label} hint={hint} changed={dirty.has(key)}>
     <input className="setting-input" aria-label={label} spellCheck={false} value={settings[key]} placeholder={placeholder} onChange={e=>update(key,e.target.value)}/>{after}
   </SettingRow>
-  const number=(key:'embedding_dimensions'|'reranker_top_k'|'summary_budget'|'enhancer_reasoning_tokens',value:number|'',label:string,min:number,max:number,extra:{hint?:string;placeholder?:string;after?:React.ReactNode}={})=><SettingRow label={label} hint={extra.hint} changed={dirty.has(key)}>
+  const number=(key:'embedding_dimensions'|'reranker_top_k'|'summary_budget'|'enhancer_reasoning_tokens'|'organizer_output_tokens'|'organizer_daily_limit',value:number|'',label:string,min:number,max:number,extra:{hint?:string;placeholder?:string;after?:React.ReactNode}={})=><SettingRow label={label} hint={extra.hint} changed={dirty.has(key)}>
     <input className="setting-input short" type="number" aria-label={label} min={min} max={max} value={value} placeholder={extra.placeholder} onChange={e=>update(key,Number(e.target.value)||0)}/>{extra.after}
   </SettingRow>
   const provider=(key:'embedding_provider'|'enhancer_provider')=><SettingRow label={t('Provider')} changed={dirty.has(key)}>
     <Segmented large value={settings[key]} options={PROVIDERS} label={t('Provider')} onChange={v=>update(key,v)}/>
   </SettingRow>
-  const keys=(name:ApiKeyName,url:'embedding_url'|'reranker_url'|'enhancer_url',note?:string)=><ApiKeysField stored={settings[`${name}s`]} edit={keyEdits[name]} changed={dirty.has(name)} note={note}
+  const keys=(name:ApiKeyName,url:'embedding_url'|'reranker_url'|'enhancer_url'|'organizer_url',note?:string)=><ApiKeysField stored={settings[`${name}s`]} edit={keyEdits[name]} changed={dirty.has(name)} note={note}
     moved={!!settings[url].trim()&&!sameOrigin(stored[url],settings[url])} onChange={edit=>onKeyEdit(name,edit)}/>
   const reembeds=(key:string)=>dirty.has(key)&&<small className="setting-hint warn">{t('Saving re-embeds every project, which takes time and incurs API usage.')}</small>
   const openRouter=settings.enhancer_url.includes('openrouter')
@@ -129,6 +136,30 @@ export function ModelPanels({settings,stored,keyEdits,dirty,update,onKeyEdit}:{s
         </div>
       </More>
     </Panel>
+
+    <Panel title={t('AI organizing')} icon={Sparkles} sub={t('Organizes memories and splits imported documents into rules.')} flush
+      actions={<>{settings.organizer_enabled&&<TestButton test={organizer}/>}<Toggle label={t('Enable AI organizing')} checked={settings.organizer_enabled} onChange={v=>update('organizer_enabled',v)}/></>}>
+      {settings.organizer_enabled&&<>
+        <TestDetails test={organizer}/>
+        <SettingRow label={t('Connection')} changed={dirty.has('organizer_separate')}>
+          <Segmented large value={settings.organizer_separate?'separate':'shared'} label={t('Connection')} onChange={v=>update('organizer_separate',v==='separate')}
+            options={[['shared',t('Use the language model')],['separate',t('Separate service')]] as const}/>
+        </SettingRow>
+        {settings.organizer_separate&&<>
+          <SettingRow label={t('Interface')} changed={dirty.has('organizer_format')}>
+            <Segmented large value={settings.organizer_format} options={FORMATS} label={t('Interface')} onChange={v=>update('organizer_format',v)}/>
+          </SettingRow>
+          {text('organizer_url',t('Service URL'),FORMAT_URL[settings.organizer_format])}
+          {keys('organizer_api_key','organizer_url',t('Keys of the language model are never sent to this address.'))}
+        </>}
+        {text('organizer_model',t('Model'),settings.organizer_separate?'':settings.enhancer_model,settings.organizer_separate?undefined:t('Leave blank to use the enhancer model.'))}
+        <SettingRow label={t('Thinking effort')} hint={t('What a model does not offer becomes the nearest effort it does.')} changed={dirty.has('organizer_effort')}>
+          <Segmented large value={settings.organizer_effort} options={EFFORTS.map(v=>[v,t(EFFORT[v])] as const)} label={t('Thinking effort')} onChange={v=>update('organizer_effort',v)}/>
+        </SettingRow>
+        {number('organizer_output_tokens',settings.organizer_output_tokens||'',t('Longest answer (tokens)'),1000,16000,{hint:t('Without the thinking, for which room is added.')})}
+        {number('organizer_daily_limit',settings.organizer_daily_limit||'',t('Runs per person and day'),1,100,{hint:t('Not counted towards searches and enhancements.')})}
+      </>}
+    </Panel>
   </div>
 }
 
@@ -171,7 +202,7 @@ function ProviderTagsRow({value,changed,onChange}:{value:string[];changed:boolea
 // one model's check; when the server stopped before reaching it, the checks it
 // did return explain why.
 type ModelTestState={busy:boolean;error:string;checks:ModelTestResult['checks'];run:()=>void}
-function useModelTest(target:'semantic'|'language',settings:RetrievalSettings,keyEdits:KeyEdits,only?:string):ModelTestState{
+function useModelTest(target:'semantic'|'language'|'organizer',settings:RetrievalSettings,keyEdits:KeyEdits,only?:string):ModelTestState{
   const {t}=useI18n()
   const [busy,setBusy]=useState(false)
   const [checks,setChecks]=useState<ModelTestResult['checks']>([])
@@ -193,9 +224,9 @@ function useModelTest(target:'semantic'|'language',settings:RetrievalSettings,ke
 }
 function TestButton({test,disabled}:{test:ModelTestState;disabled?:boolean}){
   const {t}=useI18n()
-  const {checks}=test,passed=checks.length>0&&checks.every(c=>c.ok)
+  const {checks}=test,passed=checks.length>0&&checks.every(c=>c.ok),effort=checks.find(c=>c.effort)?.effort
   return <>
-    {passed&&<span className="test-passed" role="status">{t('Connected · {n} ms',{n:Math.max(...checks.map(c=>c.ms))})}</span>}
+    {passed&&<span className="test-passed" role="status">{t('Connected · {n} ms',{n:Math.max(...checks.map(c=>c.ms))})}{effort&&` · ${t('Thinking: {effort}',{effort:t(EFFORT[effort]||effort)})}`}</span>}
     <Button auto scale={.7} loading={test.busy} disabled={disabled} title={t('Tests the values in this card before saving.')} onClick={test.run}>{t('Test connection')}</Button>
   </>
 }
@@ -204,7 +235,7 @@ function TestButton({test,disabled}:{test:ModelTestState;disabled?:boolean}){
 function TestDetails({test}:{test:ModelTestState}){
   const {t}=useI18n()
   const {checks,error}=test
-  const label:Record<string,string>={embedding:t('Embedding model'),reranker:t('Reranker model'),enhancer:t('Enhancer model'),expansion:t('Query expansion'),decompose:t('Question splitting'),summary:t('Summary model')}
+  const label:Record<string,string>={embedding:t('Embedding model'),reranker:t('Reranker model'),enhancer:t('Enhancer model'),expansion:t('Query expansion'),decompose:t('Question splitting'),summary:t('Summary model'),organizer:t('Organizing model')}
   if(!error&&(!checks.length||checks.length===1&&checks[0].ok))return null
   return <div className="mc-test">
     {error&&<p className="form-error" role="alert">{error}</p>}

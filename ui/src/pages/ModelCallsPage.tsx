@@ -21,7 +21,7 @@ import { ModelLogModal, SETTINGS_PATH } from './ModelLogModal'
 const PURPOSES:Record<string,string>={
   query_embedding:'Embed the question',code_embedding:'Embed code',rerank:'Rerank results',expand:'Expand search terms',
   decompose:'Split the question',summary:'Summarize code',enhance:'Enhance prompt',model_test:'Test model',
-  rule_match:'Match rules to the task',rule_import:'Split a document into rules',memory_match:'Match memories to the task',
+  rule_match:'Match rules to the task',rule_import:'Split a document into rules',memory_match:'Match memories to the task',memory_organize:'Organize memories',
 }
 const KINDS=[['','All types'],['embedding','Embedding model'],['rerank','Reranker model'],['llm','Language model']] as const
 const RESULTS=[['','All results'],['failed','Not successful'],['rate_limited','rate_limited'],['timeout','timeout']] as const
@@ -143,7 +143,7 @@ function CallDrawer({call,mine,onClose,onOperation}:{call:ModelCall;mine?:boolea
   }
   const more=detail.data,ready=mine||!!more
   const usage=call.input_tokens||call.output_tokens
-    ?t(call.output_tokens?'{in} tokens in, {out} out':'{in} tokens in',{in:call.input_tokens.toLocaleString('en'),out:call.output_tokens.toLocaleString('en')}):t('Not reported by the service')
+    ?t(call.reasoning_tokens?'{in} tokens in, {out} out, {thinking} of them thinking':call.output_tokens?'{in} tokens in, {out} out':'{in} tokens in',{in:call.input_tokens.toLocaleString('en'),out:call.output_tokens.toLocaleString('en'),thinking:(call.reasoning_tokens||0).toLocaleString('en')}):t('Not reported by the service')
   const rows:[string,React.ReactNode][]=[
     [t('Time'),formatFull(call.created_at,language)],
     [t('Model'),call.model],

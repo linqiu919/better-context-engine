@@ -182,6 +182,7 @@ func sqliteAdd(ctx context.Context, tx *sql.Tx) error {
 		{"announcements", "updated_at", `ALTER TABLE announcements ADD COLUMN updated_at INTEGER`},
 		{"users", "oauth_id", `ALTER TABLE users ADD COLUMN oauth_id TEXT NOT NULL DEFAULT ''`},
 		{"users", "memory_off", `ALTER TABLE users ADD COLUMN memory_off INTEGER NOT NULL DEFAULT 0`},
+		{"model_calls", "reasoning_tokens", `ALTER TABLE model_calls ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0`},
 		{"teams", "share_review", `ALTER TABLE teams ADD COLUMN share_review INTEGER NOT NULL DEFAULT 0`},
 		{"user_ace_projects", "protected", `ALTER TABLE user_ace_projects ADD COLUMN protected INTEGER NOT NULL DEFAULT 0`},
 		{"user_ace_projects", "repo_key", `ALTER TABLE user_ace_projects ADD COLUMN repo_key TEXT NOT NULL DEFAULT ''`},
@@ -433,6 +434,13 @@ CREATE TABLE IF NOT EXISTS project_memory_versions (memory_id TEXT NOT NULL REFE
 CREATE TABLE IF NOT EXISTS project_memory_uses (memory_id TEXT NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, day TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(memory_id,day));
 CREATE TABLE IF NOT EXISTS project_memory_flags (memory_id TEXT NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, user_id TEXT NOT NULL, verdict TEXT NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(memory_id,user_id));
 CREATE TABLE IF NOT EXISTS project_memory_vectors (memory_id TEXT PRIMARY KEY REFERENCES project_memories(id) ON DELETE CASCADE, model TEXT NOT NULL, vec BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS memory_reviews (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, user_id TEXT NOT NULL, project_key TEXT NOT NULL, project TEXT NOT NULL, started_by TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, model TEXT NOT NULL, error TEXT NOT NULL, total INTEGER NOT NULL, done INTEGER NOT NULL, failed INTEGER NOT NULL, seen TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS memory_reviews_owner_idx ON memory_reviews(team_id,user_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS memory_reviews_starter_idx ON memory_reviews(started_by,created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS memory_reviews_running_unique ON memory_reviews(team_id,user_id,project_key) WHERE status='running';
+CREATE TABLE IF NOT EXISTS memory_suggestions (id TEXT PRIMARY KEY, review_id TEXT NOT NULL REFERENCES memory_reviews(id) ON DELETE CASCADE, team_id TEXT NOT NULL, user_id TEXT NOT NULL, project_key TEXT NOT NULL, action TEXT NOT NULL, memories TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, decided_by TEXT NOT NULL, decided_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS memory_suggestions_owner_idx ON memory_suggestions(team_id,user_id,status);
+CREATE INDEX IF NOT EXISTS memory_suggestions_review_idx ON memory_suggestions(review_id);
 `
 
 // sqliteSchema keeps Postgres' table and column names. In blobs and the vector

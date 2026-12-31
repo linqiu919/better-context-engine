@@ -357,7 +357,7 @@ func modelCallCSV(w http.ResponseWriter) (write func(modelCallView) error, finis
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	out := csv.NewWriter(w)
 	// Without a byte order mark Excel misreads names that are not ASCII.
-	header := []string{"\ufefftime", "id", "operation_id", "attempt", "kind", "purpose", "model", "host", "username", "project", "shared_with", "items", "dimensions", "input_tokens", "output_tokens", "duration_ms", "status", "http_status", "error"}
+	header := []string{"\ufefftime", "id", "operation_id", "attempt", "kind", "purpose", "model", "host", "username", "project", "shared_with", "items", "dimensions", "input_tokens", "output_tokens", "reasoning_tokens", "duration_ms", "status", "http_status", "error"}
 	started := false
 	start := func() {
 		if !started {
@@ -372,7 +372,7 @@ func modelCallCSV(w http.ResponseWriter) (write func(modelCallView) error, finis
 			username = "background"
 		}
 		row := []string{c.CreatedAt.UTC().Format(time.RFC3339Nano), c.ID, c.OperationID, strconv.Itoa(c.Attempt), c.Kind, c.Purpose, c.Model, c.Host, username, c.Project, strings.Join(c.SharedWith, " "),
-			strconv.Itoa(c.Items), strconv.Itoa(c.Dimensions), strconv.Itoa(c.InputTokens), strconv.Itoa(c.OutputTokens), strconv.FormatInt(c.DurationMS, 10), c.Status, strconv.Itoa(c.HTTPStatus), c.Error}
+			strconv.Itoa(c.Items), strconv.Itoa(c.Dimensions), strconv.Itoa(c.InputTokens), strconv.Itoa(c.OutputTokens), strconv.Itoa(c.ReasoningTokens), strconv.FormatInt(c.DurationMS, 10), c.Status, strconv.Itoa(c.HTTPStatus), c.Error}
 		for i, cell := range row {
 			// Spreadsheets run cells that begin like a formula.
 			if cell != "" && strings.ContainsRune("=+-@\t\r", rune(cell[0])) {

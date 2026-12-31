@@ -403,8 +403,10 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		checks = append(s.indexer.TestLanguageModels(ctx, req.Settings), s.indexer.TestQueryHelpers(ctx, req.Settings)...)
+	case "organizer":
+		checks = s.indexer.TestOrganizer(ctx, req.Settings)
 	default:
-		writeError(w, 400, "target must be semantic or language")
+		writeError(w, 400, "target must be semantic, language or organizer")
 		return
 	}
 	ok := true
@@ -451,6 +453,7 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	values["embedding_api_key"] = current.EmbeddingAPIKey
 	values["reranker_api_key"] = current.RerankerAPIKey
 	values["enhancer_api_key"] = current.EnhancerAPIKey
+	values["organizer_api_key"] = current.OrganizerAPIKey
 	p, err := s.propose(st, values)
 	if err != nil {
 		writeConfigError(w, err)

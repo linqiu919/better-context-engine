@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -41,6 +42,7 @@ const (
 	purposeRuleMatch  = "rule_match"
 	purposeRuleImport = "rule_import"
 	purposeMemory     = "memory_match"
+	purposeOrganize   = "memory_organize"
 	purposeTest       = "model_test"
 )
 
@@ -219,6 +221,8 @@ type callMeta struct {
 	attempt, items       int
 	// dims is the width of the vectors in the decoded answer.
 	dims func() int
+	// auth puts the API key into the headers, nil for a Bearer token.
+	auth func(http.Header, string)
 }
 
 // callRecord is one request on its way to the log.
@@ -305,9 +309,9 @@ func (r *callRecord) finish(status int, err error) {
 	}
 	r.call.DurationMS = time.Since(r.started).Milliseconds()
 	r.call.HTTPStatus = status
-	r.call.InputTokens, r.call.OutputTokens = tokenUsage(r.tail)
+	r.call.InputTokens, r.call.OutputTokens, r.call.ReasoningTokens = tokenUsage(r.tail)
 	if r.call.InputTokens == 0 && r.call.OutputTokens == 0 {
-		r.call.InputTokens, r.call.OutputTokens = tokenUsage(r.head)
+		r.call.InputTokens, r.call.OutputTokens, r.call.ReasoningTokens = tokenUsage(r.head)
 	}
 	r.call.Status, r.call.Error = callOutcome(err)
 	if err == nil && r.dims != nil {
@@ -346,24 +350,30 @@ func callOutcome(err error) (status, message string) {
 	return status, message
 }
 
-var tokenRE = regexp.MustCompile(`"(prompt_tokens|input_tokens|prompt_eval_count|completion_tokens|output_tokens|eval_count|total_tokens)"\s*:\s*(\d+)`)
+var tokenRE = regexp.MustCompile(`"(prompt_tokens|input_tokens|prompt_eval_count|completion_tokens|output_tokens|eval_count|total_tokens|reasoning_tokens|thinking_tokens|promptTokenCount|candidatesTokenCount|thoughtsTokenCount|totalTokenCount)"\s*:\s*(\d+)`)
 
 // tokenUsage reads the token counts every provider dialect puts next to its
-// result. Embedding and rerank services often report only a total.
-func tokenUsage(answer []byte) (input, output int) {
-	total := 0
+// result. Embedding and rerank services often report only a total. reasoning
+// is the part of output spent on thinking, which Gemini counts next to it.
+func tokenUsage(answer []byte) (input, output, reasoning int) {
+	total, apart := 0, 0
 	for _, m := range tokenRE.FindAllSubmatch(answer, -1) {
 		n, _ := strconv.Atoi(string(m[2]))
 		switch string(m[1]) {
-		case "prompt_tokens", "input_tokens", "prompt_eval_count":
+		case "prompt_tokens", "input_tokens", "prompt_eval_count", "promptTokenCount":
 			input = n
-		case "total_tokens":
+		case "total_tokens", "totalTokenCount":
 			total = n
+		case "reasoning_tokens", "thinking_tokens":
+			reasoning = n
+		case "thoughtsTokenCount":
+			reasoning, apart = n, n
 		default:
 			output = n
 		}
 	}
-	return cmp.Or(input, max(0, total-output)), output
+	output += apart
+	return cmp.Or(input, max(0, total-output)), output, reasoning
 }
 
 // ---- writing ----

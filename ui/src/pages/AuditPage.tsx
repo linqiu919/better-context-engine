@@ -32,6 +32,7 @@ const TEAM_ACTIONS:Record<string,string>={
   'managed_project.team_add':'Moved a project into the team','managed_project.team_remove':'Moved a project out of the team',
   'rule.create':'Added a rule','rule.update':'Changed a rule','rule.status':'Published or turned off a rule','rule.delete':'Deleted a rule','rule.import':'Imported rules',
   'memory.create':'Added a memory','memory.update':'Changed a memory','memory.status':'Confirmed or archived a memory','memory.share':'Shared a memory','memory.share_decline':'Did not share a memory','memory.delete':'Deleted a memory',
+  'memory.organize':'Had memories organized','memory.suggestion_apply':'Followed a suggestion about memories','memory.suggestion_ignore':'Skipped a suggestion about memories','memory.suggestion_undo':'Undid a suggestion about memories',
   'api_token.create':'Created a token','api_token.revoke':'Revoked a token',
 }
 

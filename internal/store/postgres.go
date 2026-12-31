@@ -2716,6 +2716,7 @@ CREATE INDEX IF NOT EXISTS managed_project_git_due_idx ON managed_project_git(sy
 CREATE TABLE IF NOT EXISTS managed_project_git_runs (id text PRIMARY KEY, project_id text NOT NULL REFERENCES managed_projects(id) ON DELETE CASCADE, trigger text NOT NULL DEFAULT '', status text NOT NULL, branch text NOT NULL DEFAULT '', commit_sha text NOT NULL DEFAULT '', files int NOT NULL DEFAULT 0, uploaded int NOT NULL DEFAULT 0, duration_ms bigint NOT NULL DEFAULT 0, error text NOT NULL DEFAULT '', started_at timestamptz NOT NULL, finished_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS managed_project_git_runs_proj_idx ON managed_project_git_runs(project_id, started_at DESC);
 CREATE TABLE IF NOT EXISTS model_calls (id text PRIMARY KEY, operation_id text NOT NULL, attempt int NOT NULL, kind text NOT NULL, purpose text NOT NULL, model text NOT NULL, host text NOT NULL, user_id text NOT NULL, project text NOT NULL, shared_with text NOT NULL, items int NOT NULL, dimensions int NOT NULL, input_tokens int NOT NULL, output_tokens int NOT NULL, duration_ms bigint NOT NULL, status text NOT NULL, http_status int NOT NULL, error text NOT NULL, created_at timestamptz NOT NULL);
+ALTER TABLE model_calls ADD COLUMN IF NOT EXISTS reasoning_tokens int NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS model_calls_created_idx ON model_calls(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS model_calls_user_idx ON model_calls(user_id, created_at DESC) WHERE user_id <> '';
 CREATE INDEX IF NOT EXISTS model_calls_operation_idx ON model_calls(operation_id);
@@ -2747,6 +2748,13 @@ CREATE TABLE IF NOT EXISTS project_memory_versions (memory_id text NOT NULL REFE
 CREATE TABLE IF NOT EXISTS project_memory_uses (memory_id text NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, day text NOT NULL, uses bigint NOT NULL DEFAULT 0, PRIMARY KEY(memory_id,day));
 CREATE TABLE IF NOT EXISTS project_memory_flags (memory_id text NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, user_id text NOT NULL, verdict text NOT NULL, note text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY(memory_id,user_id));
 CREATE TABLE IF NOT EXISTS project_memory_vectors (memory_id text PRIMARY KEY REFERENCES project_memories(id) ON DELETE CASCADE, model text NOT NULL, vec bytea NOT NULL);
+CREATE TABLE IF NOT EXISTS memory_reviews (id text PRIMARY KEY, team_id text NOT NULL, user_id text NOT NULL, project_key text NOT NULL, project text NOT NULL, started_by text NOT NULL, source text NOT NULL, status text NOT NULL, model text NOT NULL, error text NOT NULL, total int NOT NULL, done int NOT NULL, failed int NOT NULL, seen text NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS memory_reviews_owner_idx ON memory_reviews(team_id,user_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS memory_reviews_starter_idx ON memory_reviews(started_by,created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS memory_reviews_running_unique ON memory_reviews(team_id,user_id,project_key) WHERE status='running';
+CREATE TABLE IF NOT EXISTS memory_suggestions (id text PRIMARY KEY, review_id text NOT NULL REFERENCES memory_reviews(id) ON DELETE CASCADE, team_id text NOT NULL, user_id text NOT NULL, project_key text NOT NULL, action text NOT NULL, memories text NOT NULL, content text NOT NULL, status text NOT NULL, decided_by text NOT NULL, decided_at timestamptz NOT NULL, created_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS memory_suggestions_owner_idx ON memory_suggestions(team_id,user_id,status);
+CREATE INDEX IF NOT EXISTS memory_suggestions_review_idx ON memory_suggestions(review_id);
 ALTER TABLE managed_projects ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS managed_projects_team_unique ON managed_projects(team_id,name,branch) WHERE team_id <> '';
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';

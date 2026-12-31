@@ -17,7 +17,7 @@ var secretSettings = []string{"embedding_api_key", "reranker_api_key", "enhancer
 
 // sealedSettings are always written encrypted: no release ever read them as
 // plaintext.
-var sealedSettings = []string{"oauth_client_secret", "notify_channels"}
+var sealedSettings = []string{"oauth_client_secret", "notify_channels", "organizer_api_key"}
 
 func settingAAD(key string) string { return "system_setting:" + key }
 

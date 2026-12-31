@@ -571,6 +571,23 @@ type RetrievalSettings struct {
 	// tokens is the max_tokens headroom added while the model thinks.
 	EnhancerReasoningEffort string `json:"enhancer_reasoning_effort"`
 	EnhancerReasoningTokens int    `json:"enhancer_reasoning_tokens"`
+	// The model that organizes memories and splits documents into rules. It is
+	// the language model unless OrganizerSeparate gives it a service of its
+	// own, which then speaks OrganizerFormat (openai, claude or gemini) and
+	// never gets another service's key. An empty OrganizerModel is the
+	// enhancer model.
+	OrganizerEnabled  bool   `json:"organizer_enabled"`
+	OrganizerSeparate bool   `json:"organizer_separate"`
+	OrganizerFormat   string `json:"organizer_format"`
+	OrganizerURL      string `json:"organizer_url"`
+	OrganizerModel    string `json:"organizer_model"`
+	// OrganizerEffort is how much the model thinks: "" (its own choice), off,
+	// low, medium, high or xhigh. OrganizerOutputTokens bounds the answer
+	// without the thinking.
+	OrganizerEffort       string `json:"organizer_effort"`
+	OrganizerOutputTokens int    `json:"organizer_output_tokens"`
+	// OrganizerDailyLimit is how often one user may have memories organized.
+	OrganizerDailyLimit int `json:"organizer_daily_limit"`
 	// Per-provider dedicated keys; either may hold several keys
 	// (newline/comma-separated) that are round-robined per request to pool
 	// the accounts' separate rate limits. The legacy shared model_api_key
@@ -579,11 +596,13 @@ type RetrievalSettings struct {
 	EmbeddingAPIKey string `json:"embedding_api_key"`
 	EnhancerAPIKey  string `json:"enhancer_api_key"`
 	RerankerAPIKey  string `json:"reranker_api_key"`
+	OrganizerAPIKey string `json:"organizer_api_key"`
 	// The stored keys as the console lists them; the plaintext fields above
 	// are blank in every response.
 	EmbeddingAPIKeys []MaskedAPIKey `json:"embedding_api_keys,omitempty"`
 	RerankerAPIKeys  []MaskedAPIKey `json:"reranker_api_keys,omitempty"`
 	EnhancerAPIKeys  []MaskedAPIKey `json:"enhancer_api_keys,omitempty"`
+	OrganizerAPIKeys []MaskedAPIKey `json:"organizer_api_keys,omitempty"`
 	UpdatedAt        time.Time      `json:"updated_at"`
 }
 
@@ -867,14 +886,16 @@ type ModelCall struct {
 	Items      int      `json:"items"`
 	Dimensions int      `json:"dimensions,omitempty"`
 	// Tokens are what the provider reported, 0 when it did not.
-	InputTokens  int       `json:"input_tokens"`
-	OutputTokens int       `json:"output_tokens"`
-	DurationMS   int64     `json:"duration_ms"`
-	Status       string    `json:"status"`
-	HTTPStatus   int       `json:"http_status,omitempty"`
-	Error        string    `json:"error,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	HasContent   bool      `json:"has_content"`
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+	// ReasoningTokens are those of OutputTokens spent on thinking.
+	ReasoningTokens int       `json:"reasoning_tokens,omitempty"`
+	DurationMS      int64     `json:"duration_ms"`
+	Status          string    `json:"status"`
+	HTTPStatus      int       `json:"http_status,omitempty"`
+	Error           string    `json:"error,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	HasContent      bool      `json:"has_content"`
 	// Content is loaded and stored apart from the rest and encrypted at rest.
 	Content *ModelCallContent `json:"-"`
 }

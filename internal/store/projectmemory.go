@@ -89,55 +89,61 @@ func (s sharedSQL) MemoryByID(ctx context.Context, id string) (domain.ProjectMem
 }
 
 func (s sharedSQL) SaveMemory(ctx context.Context, m domain.ProjectMemory) error {
+	return s.tx(ctx, func(c sqlConn) error { return s.saveMemory(ctx, c, m) })
+}
+
+func (s sharedSQL) saveMemory(ctx context.Context, c sqlConn, m domain.ProjectMemory) error {
 	sealed, err := s.cipher.sealMemory(m.ID, m.MemoryContent)
 	if err != nil {
 		return err
 	}
-	return s.tx(ctx, func(c sqlConn) error {
-		if m.Version == 1 {
-			_, err = c.exec(ctx, `INSERT INTO project_memories(`+memoryColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-				m.ID, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Branch, m.Status, m.Source, m.Version, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy, m.CreatedBy, m.CreatedAt, m.UpdatedBy, m.UpdatedAt)
-		} else {
-			var n int64
-			n, err = c.exec(ctx, `UPDATE project_memories SET team_id=$3,user_id=$4,project_key=$5,project=$6,branch=$7,status=$8,version=$9,share_team=$10,share_state=$11,content=$12,confirmed_at=$13,confirmed_by=$14,updated_by=$15,updated_at=$16 WHERE id=$1 AND version=$2`,
-				m.ID, m.Version-1, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Branch, m.Status, m.Version, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy, m.UpdatedBy, m.UpdatedAt)
-			err = orMissing(ErrConflict, n, err)
-		}
-		if err != nil {
-			return mapSQLError(err)
-		}
-		if _, err := c.exec(ctx, `INSERT INTO project_memory_versions(memory_id,version,content,changed_by,created_at) VALUES($1,$2,$3,$4,$5)`, m.ID, m.Version, sealed, m.UpdatedBy, m.UpdatedAt); err != nil {
-			return mapSQLError(err)
-		}
-		if _, err := c.exec(ctx, `DELETE FROM project_memory_vectors WHERE memory_id=$1`, m.ID); err != nil {
-			return err
-		}
-		_, err := c.exec(ctx, `DELETE FROM project_memory_flags WHERE memory_id=$1`, m.ID)
+	if m.Version == 1 {
+		_, err = c.exec(ctx, `INSERT INTO project_memories(`+memoryColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+			m.ID, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Branch, m.Status, m.Source, m.Version, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy, m.CreatedBy, m.CreatedAt, m.UpdatedBy, m.UpdatedAt)
+	} else {
+		var n int64
+		n, err = c.exec(ctx, `UPDATE project_memories SET team_id=$3,user_id=$4,project_key=$5,project=$6,branch=$7,status=$8,version=$9,share_team=$10,share_state=$11,content=$12,confirmed_at=$13,confirmed_by=$14,updated_by=$15,updated_at=$16 WHERE id=$1 AND version=$2`,
+			m.ID, m.Version-1, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Branch, m.Status, m.Version, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy, m.UpdatedBy, m.UpdatedAt)
+		err = orMissing(ErrConflict, n, err)
+	}
+	if err != nil {
+		return mapSQLError(err)
+	}
+	if _, err := c.exec(ctx, `INSERT INTO project_memory_versions(memory_id,version,content,changed_by,created_at) VALUES($1,$2,$3,$4,$5)`, m.ID, m.Version, sealed, m.UpdatedBy, m.UpdatedAt); err != nil {
+		return mapSQLError(err)
+	}
+	if _, err := c.exec(ctx, `DELETE FROM project_memory_vectors WHERE memory_id=$1`, m.ID); err != nil {
 		return err
-	})
+	}
+	_, err = c.exec(ctx, `DELETE FROM project_memory_flags WHERE memory_id=$1`, m.ID)
+	return err
 }
 
 func (s sharedSQL) SetMemoryState(ctx context.Context, m domain.ProjectMemory, settled bool) error {
+	return s.tx(ctx, func(c sqlConn) error { return s.setMemoryState(ctx, c, m, settled) })
+}
+
+func (s sharedSQL) setMemoryState(ctx context.Context, c sqlConn, m domain.ProjectMemory, settled bool) error {
 	sealed, err := s.cipher.sealMemory(m.ID, m.MemoryContent)
 	if err != nil {
 		return err
 	}
-	return s.tx(ctx, func(c sqlConn) error {
-		n, err := c.exec(ctx, `UPDATE project_memories SET team_id=$3,user_id=$4,project_key=$5,project=$6,status=$7,share_team=$8,share_state=$9,content=$10,confirmed_at=$11,confirmed_by=$12 WHERE id=$1 AND version=$2`,
-			m.ID, m.Version, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Status, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy)
-		if err = orMissing(ErrConflict, n, err); err != nil || !settled {
-			return err
-		}
-		_, err = c.exec(ctx, `DELETE FROM project_memory_flags WHERE memory_id=$1`, m.ID)
+	n, err := c.exec(ctx, `UPDATE project_memories SET team_id=$3,user_id=$4,project_key=$5,project=$6,status=$7,share_team=$8,share_state=$9,content=$10,confirmed_at=$11,confirmed_by=$12 WHERE id=$1 AND version=$2`,
+		m.ID, m.Version, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Status, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy)
+	if err = orMissing(ErrConflict, n, err); err != nil || !settled {
 		return err
-	})
+	}
+	_, err = c.exec(ctx, `DELETE FROM project_memory_flags WHERE memory_id=$1`, m.ID)
+	return err
 }
 
 // deleteTeamMemories drops what a deleted team leaves behind. What waited to be
 // shared with it stays its owner's.
 func deleteTeamMemories(ctx context.Context, c sqlConn, teamID string) error {
-	if _, err := c.exec(ctx, `DELETE FROM project_memories WHERE team_id=$1`, teamID); err != nil {
-		return err
+	for _, table := range []string{"project_memories", "memory_reviews"} {
+		if _, err := c.exec(ctx, `DELETE FROM `+table+` WHERE team_id=$1`, teamID); err != nil {
+			return err
+		}
 	}
 	_, err := c.exec(ctx, `UPDATE project_memories SET share_team='',share_state='' WHERE share_team=$1`, teamID)
 	return err
@@ -179,11 +185,13 @@ func (s sharedSQL) FlagMemory(ctx context.Context, f domain.MemoryFlag) error {
 	if err != nil {
 		return err
 	}
-	return s.tx(ctx, func(c sqlConn) error {
-		n, err := c.exec(ctx, `INSERT INTO project_memory_flags(memory_id,user_id,verdict,note,created_at) SELECT id,$2,$3,$4,$5 FROM project_memories WHERE id=$1
-			ON CONFLICT(memory_id,user_id) DO UPDATE SET verdict=excluded.verdict,note=excluded.note,created_at=excluded.created_at`, f.MemoryID, f.UserID, f.Verdict, note, f.CreatedAt)
-		return orMissing(ErrNotFound, n, err)
-	})
+	return s.tx(ctx, func(c sqlConn) error { return s.flagMemory(ctx, c, f, note) })
+}
+
+func (s sharedSQL) flagMemory(ctx context.Context, c sqlConn, f domain.MemoryFlag, note string) error {
+	n, err := c.exec(ctx, `INSERT INTO project_memory_flags(memory_id,user_id,verdict,note,created_at) SELECT id,$2,$3,$4,$5 FROM project_memories WHERE id=$1
+		ON CONFLICT(memory_id,user_id) DO UPDATE SET verdict=excluded.verdict,note=excluded.note,created_at=excluded.created_at`, f.MemoryID, f.UserID, f.Verdict, note, f.CreatedAt)
+	return orMissing(ErrNotFound, n, err)
 }
 
 func (s sharedSQL) MemoryFlags(ctx context.Context, ids []string) ([]domain.MemoryFlag, error) {
@@ -317,10 +325,21 @@ func (m *Memory) MemoryByID(_ context.Context, id string) (domain.ProjectMemory,
 func (m *Memory) SaveMemory(_ context.Context, v domain.ProjectMemory) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	n, ok := m.notes[v.ID]
-	if ok != (v.Version > 1) || ok && n.memory.Version != v.Version-1 {
+	if !m.canSave(v) {
 		return ErrConflict
 	}
+	m.saveNote(v)
+	return nil
+}
+
+func (m *Memory) canSave(v domain.ProjectMemory) bool {
+	n, ok := m.notes[v.ID]
+	return ok == (v.Version > 1) && (!ok || n.memory.Version == v.Version-1)
+}
+
+// saveNote stores a version that canSave; callers hold m.mu.
+func (m *Memory) saveNote(v domain.ProjectMemory) {
+	n, ok := m.notes[v.ID]
 	if !ok {
 		n = &memoryNote{uses: map[string]int64{}}
 		m.notes[v.ID] = n
@@ -328,7 +347,6 @@ func (m *Memory) SaveMemory(_ context.Context, v domain.ProjectMemory) error {
 	v.Uses = 0
 	n.memory, n.flags, n.vec = v, map[string]domain.MemoryFlag{}, nil
 	n.versions = append(n.versions, domain.MemoryVersion{MemoryContent: v.MemoryContent, Version: v.Version, ChangedBy: v.UpdatedBy, CreatedAt: v.UpdatedAt})
-	return nil
 }
 
 func (m *Memory) SetMemoryState(_ context.Context, v domain.ProjectMemory, settled bool) error {
@@ -348,6 +366,11 @@ func (m *Memory) SetMemoryState(_ context.Context, v domain.ProjectMemory, settl
 
 // deleteTeamMemories is the counterpart of the SQL one; callers hold m.mu.
 func (m *Memory) deleteTeamMemories(teamID string) {
+	for id, r := range m.reviews {
+		if r.TeamID == teamID {
+			m.dropReview(id)
+		}
+	}
 	for id, n := range m.notes {
 		if n.memory.TeamID == teamID {
 			delete(m.notes, id)

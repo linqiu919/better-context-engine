@@ -91,28 +91,35 @@ func (s sharedSQL) SaveRules(ctx context.Context, rules []domain.DevRule, source
 			}
 		}
 		for _, r := range rules {
-			sealed, err := s.cipher.sealRule(r.ID, r.RuleSettings)
-			if err != nil {
+			if err := s.saveRule(ctx, c, r); err != nil {
 				return err
-			}
-			if r.Version == 1 {
-				_, err = c.exec(ctx, `INSERT INTO dev_rules(`+ruleColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-					r.ID, r.Scope, r.TeamID, r.UserID, r.ProjectKey, r.Project, r.Status, r.Version, r.SourceID, sealed, r.CreatedAt, r.UpdatedAt, r.UpdatedBy)
-			} else {
-				var n int64
-				n, err = c.exec(ctx, `UPDATE dev_rules SET status=$3,version=$4,source_id=$5,content=$6,updated_at=$7,updated_by=$8 WHERE id=$1 AND version=$2`,
-					r.ID, r.Version-1, r.Status, r.Version, r.SourceID, sealed, r.UpdatedAt, r.UpdatedBy)
-				err = orMissing(ErrConflict, n, err)
-			}
-			if err != nil {
-				return mapSQLError(err)
-			}
-			if _, err := c.exec(ctx, `INSERT INTO dev_rule_versions(rule_id,version,content,changed_by,created_at) VALUES($1,$2,$3,$4,$5)`, r.ID, r.Version, sealed, r.UpdatedBy, r.UpdatedAt); err != nil {
-				return mapSQLError(err)
 			}
 		}
 		return nil
 	})
+}
+
+func (s sharedSQL) saveRule(ctx context.Context, c sqlConn, r domain.DevRule) error {
+	sealed, err := s.cipher.sealRule(r.ID, r.RuleSettings)
+	if err != nil {
+		return err
+	}
+	if r.Version == 1 {
+		_, err = c.exec(ctx, `INSERT INTO dev_rules(`+ruleColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			r.ID, r.Scope, r.TeamID, r.UserID, r.ProjectKey, r.Project, r.Status, r.Version, r.SourceID, sealed, r.CreatedAt, r.UpdatedAt, r.UpdatedBy)
+	} else {
+		var n int64
+		n, err = c.exec(ctx, `UPDATE dev_rules SET status=$3,version=$4,source_id=$5,content=$6,updated_at=$7,updated_by=$8 WHERE id=$1 AND version=$2`,
+			r.ID, r.Version-1, r.Status, r.Version, r.SourceID, sealed, r.UpdatedAt, r.UpdatedBy)
+		err = orMissing(ErrConflict, n, err)
+	}
+	if err != nil {
+		return mapSQLError(err)
+	}
+	if _, err := c.exec(ctx, `INSERT INTO dev_rule_versions(rule_id,version,content,changed_by,created_at) VALUES($1,$2,$3,$4,$5)`, r.ID, r.Version, sealed, r.UpdatedBy, r.UpdatedAt); err != nil {
+		return mapSQLError(err)
+	}
+	return nil
 }
 
 func (s sharedSQL) SetRuleStatus(ctx context.Context, id, status string) error {

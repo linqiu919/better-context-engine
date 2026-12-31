@@ -21,7 +21,7 @@ import { invalidOverrides, ModelPanels } from './settingsModels'
 import { ConfigRevisionsPanel, REVISIONS_PATH } from './ConfigRevisionsPanel'
 import { DEFAULT_RRF_DRAFT, isDefaultRRFWeights, rrfWeightsToDraft, validateRRFWeights, type RRFWeightDraft, type RRFWeightKey } from '../lib/rrfWeights'
 
-type FieldKey=keyof SiteDraft|`oauth_${Exclude<keyof OAuthDraft,'client_secret_set'|'redirect_uri'>}`|Exclude<keyof RetrievalSettings,'version'|'updated_at'|'rrf_weights'|'embedding_api_keys'|'reranker_api_keys'|'enhancer_api_keys'>|`rrf_${RRFWeightKey}`
+type FieldKey=keyof SiteDraft|`oauth_${Exclude<keyof OAuthDraft,'client_secret_set'|'redirect_uri'>}`|Exclude<keyof RetrievalSettings,'version'|'updated_at'|'rrf_weights'|'embedding_api_keys'|'reranker_api_keys'|'enhancer_api_keys'|'organizer_api_keys'>|`rrf_${RRFWeightKey}`
 // Every field the save bar covers: where it lives and what the bar calls it.
 const FIELDS:Record<FieldKey,[Tab,string]>={
   company_name:['general','Company name'],
@@ -69,6 +69,15 @@ const FIELDS:Record<FieldKey,[Tab,string]>={
   enhancer_overrides:['models','Enhancer parameter overrides'],
   query_overrides:['models','Search helper parameter overrides'],
   summary_overrides:['models','Summary parameter overrides'],
+  organizer_enabled:['models','AI organizing switch'],
+  organizer_separate:['models','Organizing connection'],
+  organizer_format:['models','Organizing interface'],
+  organizer_url:['models','Organizing service URL'],
+  organizer_api_key:['models','Organizing API key'],
+  organizer_model:['models','Organizing model'],
+  organizer_effort:['models','Thinking effort'],
+  organizer_output_tokens:['models','Longest answer'],
+  organizer_daily_limit:['models','Runs per person and day'],
   rrf_lexical:['tuning','Lexical weight'],
   rrf_structural:['tuning','Structural weight'],
   rrf_semantic:['tuning','Semantic weight'],
@@ -80,7 +89,7 @@ const FIELDS:Record<FieldKey,[Tab,string]>={
 const KEYS=Object.keys(FIELDS) as FieldKey[]
 // The fields stored with the site settings rather than with the login service.
 const isSiteField=(key:FieldKey):key is keyof SiteDraft=>FIELDS[key][0]==='general'||key==='signup_email_domains'
-const API_KEYS=['embedding_api_key','reranker_api_key','enhancer_api_key'] as const
+const API_KEYS=['embedding_api_key','reranker_api_key','enhancer_api_key','organizer_api_key'] as const
 const RRF_PATHS=[['lexical','var(--c3)','BM25 lexical'],['structural','var(--c2)','Code structure'],['semantic','var(--c1)','Vector semantic']] as const
 const NAMES_SHOWN=3
 
@@ -122,7 +131,7 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
     if(key==='oauth_client_secret')return !!oauthDraft.client_secret
     if(FIELDS[key][0]==='auth'){const field=key.slice(6) as keyof OAuthSettings;return !!oauth.data&&field in oauthDraft&&oauthDraft[field]!==oauth.data[field]}
     if(key==='rrf_lexical'||key==='rrf_structural'||key==='rrf_semantic'){const path=key.slice(4) as RRFWeightKey;return rrf.invalidKeys[path]||Number(weights[path])!==Number(storedWeights[path])}
-    if(key==='embedding_api_key'||key==='reranker_api_key'||key==='enhancer_api_key')return key in changedKeys
+    if((API_KEYS as readonly string[]).includes(key))return key in changedKeys
     return !!settings&&!!stored&&JSON.stringify(settings[key as keyof RetrievalSettings])!==JSON.stringify(stored[key as keyof RetrievalSettings])
   }
   const dirtyKeys=KEYS.filter(isDirty),dirty=new Set<string>(dirtyKeys)
@@ -158,6 +167,9 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
     if(!settings)return null
     if(invalidOverrides(settings))return ['models','Enter a JSON object of up to 4096 bytes or leave blank.']
     if(settings.reranker_enabled&&settings.reranker_separate&&!settings.reranker_url.trim())return ['models','A separate reranker needs its own service URL.']
+    if(settings.organizer_enabled&&settings.organizer_separate&&(!settings.organizer_url.trim()||!settings.organizer_model.trim()))return ['models','an organizing model of its own needs a service URL and a model']
+    if(settings.organizer_output_tokens<1000||settings.organizer_output_tokens>16000)return ['models','the longest answer of the organizing model must be between 1000 and 16000 tokens']
+    if(settings.organizer_daily_limit<1||settings.organizer_daily_limit>100)return ['models','organizing must be allowed 1 to 100 times a day']
     if(settings.vector_coarse_mode!=='off'&&coarseOutOfRange(settings))return ['tuning','Coarse candidates (N) must be between 200 and 20000.']
     if(!rrf.ok)return ['tuning',rrf.error]
     return null

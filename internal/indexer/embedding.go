@@ -713,7 +713,8 @@ func ParseProviderList(raw string) []string {
 
 // postJSON is the shared HTTP client for all model backends (embedding,
 // reranker, enhancer). A non-empty apiKey is sent as a Bearer token so cloud
-// platforms (SiliconFlow, OpenAI, ...) work; local servers ignore the header.
+// platforms (SiliconFlow, OpenAI, ...) work, or as call.auth puts it; local
+// servers ignore the header.
 // Every request it sends goes to the call log, described by call.
 func postJSON(ctx context.Context, call callMeta, url, apiKey string, input, output any) error {
 	return postJSONWithClient(ctx, httpClientFrom(ctx), call, url, apiKey, input, output)
@@ -729,7 +730,9 @@ func postJSONWithClient(ctx context.Context, client *http.Client, call callMeta,
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
+	if call.auth != nil {
+		call.auth(req.Header, apiKey)
+	} else if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
 	record, status := call.begin(ctx, url, apiKey, raw), 0

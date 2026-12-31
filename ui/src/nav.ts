@@ -40,7 +40,7 @@ export const platformSections:Section[]=[
   {key:'projects',label:'All projects',finds:['Vector coverage','Storage','Owner']},
   {key:'login',label:'Login & signup',finds:['Allow self-service signup','Allowed email domains','OAuth2 login','LinuxDo']},
   {key:'health',label:'Operations',tabs:[['','Performance'],['usage','Usage']],finds:['Latency','Cache hit rate','Per-user usage']},
-  {key:'models',label:'Model services',finds:['Embedding model','Reranker model','Enhancer model','Summary model','Language model provider']},
+  {key:'models',label:'Model services',finds:['Embedding model','Reranker model','Enhancer model','Summary model','Language model provider','Organizing model','Thinking effort']},
   {key:'retrieval',label:'Search & quotas',tabs:[['','Search tuning'],['quota','Quotas']],finds:['RRF fusion weights','Retrieval strategy','Default quotas','Rate limits (per minute)']},
   {key:'notify',label:'Notifications & announcements',tabs:[['','Notifications'],['announcements','Announcements']],finds:['Notification channels','Publish announcement']},
   {key:'audit',label:'Audit',tabs:[['','Activity'],['calls','Model calls'],['config','Change history']],finds:['Audit log','Model calls','Log settings','Change history']},

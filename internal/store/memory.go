@@ -53,6 +53,8 @@ type Memory struct {
 	rules          map[string]*memoryRule
 	ruleSources    map[string]domain.RuleSource
 	notes          map[string]*memoryNote
+	reviews        map[string]*domain.MemoryReview
+	suggestions    map[string]*domain.MemorySuggestion
 	repoKeys       map[string]string                       // userID + "\x00" + bceKey -> BCEProjectRef.RepoKey
 }
 
@@ -68,7 +70,7 @@ func NewMemory() *Memory {
 		announces: map[string]domain.Announcement{}, annDismiss: map[string]string{},
 		apiTokens: map[string]domain.APIToken{}, passkeys: map[string]domain.Passkey{}, managed: map[string]domain.ManagedProject{},
 		managedGit: map[string]domain.ManagedProjectGit{}, managedGitRuns: map[string][]domain.ManagedGitSyncRun{},
-		gitLease: map[string]time.Time{}, teams: map[string]*memoryTeam{}, rules: map[string]*memoryRule{}, ruleSources: map[string]domain.RuleSource{}, notes: map[string]*memoryNote{}, repoKeys: map[string]string{},
+		gitLease: map[string]time.Time{}, teams: map[string]*memoryTeam{}, rules: map[string]*memoryRule{}, ruleSources: map[string]domain.RuleSource{}, notes: map[string]*memoryNote{}, reviews: map[string]*domain.MemoryReview{}, suggestions: map[string]*domain.MemorySuggestion{}, repoKeys: map[string]string{},
 	}
 }
 

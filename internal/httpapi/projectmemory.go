@@ -22,10 +22,7 @@ import (
 // memoryagent.go.
 
 const (
-	memoryTitleMax  = 80
-	memoryBodyMax   = 500
-	memoryReasonMax = 300
-	maxMemories     = 300 // per project of a person or a team
+	maxMemories = 300 // per project of a person or a team
 
 	// memoryStaleDays is after how long personal memories are archived that
 	// only agents have ever confirmed.
@@ -35,8 +32,6 @@ const (
 	memorySnapshots = 3
 	memoryPreview   = 12
 )
-
-var memoryKinds = []string{domain.MemoryDecision, domain.MemoryConvention, domain.MemoryPitfall, domain.MemoryProcess}
 
 // ---- access ----
 
@@ -266,22 +261,7 @@ func anchorPaths(anchors []domain.MemoryAnchor) []string {
 
 // cleanMemory trims what an author entered and checks it.
 func cleanMemory(w http.ResponseWriter, v *domain.MemoryContent) bool {
-	v.Title = strings.Join(strings.Fields(v.Title), " ")
-	v.Body, v.Reason = strings.TrimSpace(v.Body), strings.TrimSpace(v.Reason)
-	long := func(text string, limit int) bool { return utf8.RuneCountInString(text) > limit }
-	problem := ""
-	switch {
-	case !slices.Contains(memoryKinds, v.Kind):
-		problem = "kind must be decision, convention, pitfall or process"
-	case v.Title == "" || long(v.Title, memoryTitleMax):
-		problem = fmt.Sprintf("the title must be 1-%d characters", memoryTitleMax)
-	case long(v.Body, memoryBodyMax):
-		problem = fmt.Sprintf("the memory must not be longer than %d characters", memoryBodyMax)
-	case v.Reason == "" || long(v.Reason, memoryReasonMax):
-		problem = fmt.Sprintf("say why in 1-%d characters", memoryReasonMax)
-	case indexer.HasSecret(v.Title + "\n" + v.Body + "\n" + v.Reason):
-		problem = "this looks like it contains a password or key; memories must not hold any"
-	}
+	problem := indexer.TidyMemory(v)
 	if problem != "" {
 		writeError(w, http.StatusBadRequest, problem)
 	}
@@ -424,8 +404,11 @@ func (s *Server) listMemories(w http.ResponseWriter, r *http.Request) {
 			for i, t := range a.teams {
 				teams[i] = teamRef{t.ID, t.Name, a.mayEdit(false, t.ID, "")}
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"memories": out, "projects": a.projects, "teams": teams, "off": a.user.MemoryOff})
-			return
+			var organize organizeState
+			if organize, err = s.organizeState(r.Context(), a, memories); err == nil {
+				writeJSON(w, http.StatusOK, map[string]any{"memories": out, "projects": a.projects, "teams": teams, "off": a.user.MemoryOff, "organize": organize})
+				return
+			}
 		}
 	}
 	writeError(w, 500, err.Error())
@@ -767,8 +750,8 @@ func validVerdict(w http.ResponseWriter, verdict string, note *string) bool {
 	switch {
 	case verdict != domain.MemoryCorrect && verdict != domain.MemoryWrong:
 		writeError(w, http.StatusBadRequest, "verdict must be correct or outdated")
-	case utf8.RuneCountInString(*note) > memoryReasonMax:
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("the note must not be longer than %d characters", memoryReasonMax))
+	case utf8.RuneCountInString(*note) > indexer.MemoryReasonMax:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("the note must not be longer than %d characters", indexer.MemoryReasonMax))
 	default:
 		return true
 	}
