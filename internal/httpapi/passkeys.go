@@ -199,6 +199,9 @@ func (s *Server) passkeyLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "this passkey cannot sign in")
 		return
 	}
+	if s.refuseOtherLogin(w, r, user) {
+		return
+	}
 	raw, session, err := s.auth.StartSession(ctx, user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to start the session, please retry")

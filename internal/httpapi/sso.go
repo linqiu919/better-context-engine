@@ -52,6 +52,12 @@ type ssoSettings struct {
 	// TrustEmail uses the service's email addresses without its word that they
 	// are verified; many company services never say so.
 	TrustEmail bool `json:"trust_email"`
+	// Only leaves this as the one way to sign in. Administrators keep their
+	// password and passkeys, for when the service is down.
+	Only bool `json:"only"`
+	// Team is the ID of the team whose member someone becomes at the first
+	// sign-in, empty for none.
+	Team string `json:"team"`
 
 	secret string
 	// path is where the login starts and, with /callback, where the service
@@ -84,6 +90,8 @@ func (s *Server) ssoSettings(ctx context.Context) (ssoSettings, error) {
 		EmailField:    get("email_field", "email"),
 		AutoCreate:    get("auto_create", "true") == "true",
 		TrustEmail:    get("trust_email", "false") == "true",
+		Only:          get("only", "false") == "true",
+		Team:          get("team", ""),
 		secret:        get("client_secret", ""),
 		path:          ssoPath,
 	}
@@ -100,7 +108,70 @@ func (s *Server) ssoReady(c ssoSettings) bool {
 	return c.Enabled && c.secret != "" && s.config.PublicURL != ""
 }
 
-func (s *Server) writeSSOSettings(w http.ResponseWriter, c ssoSettings) {
+// ssoOnly gives the login service when it is the only way to sign in.
+func (s *Server) ssoOnly(ctx context.Context) (ssoSettings, bool) {
+	c, err := s.ssoSettings(ctx)
+	if err != nil {
+		s.logger.Warn("oauth settings lookup failed", "error", err)
+	}
+	return c, err == nil && c.Only && s.ssoReady(c)
+}
+
+// refuseOtherLogin answers a sign-in by password or passkey when the account
+// has to use the login service.
+func (s *Server) refuseOtherLogin(w http.ResponseWriter, r *http.Request, user domain.User) bool {
+	if user.Role == domain.RoleAdmin {
+		return false
+	}
+	if _, only := s.ssoOnly(r.Context()); !only {
+		return false
+	}
+	s.audit(r.Context(), domain.User{}, "auth.login", "user", user.Username, "denied", map[string]any{"ip": s.clientIP(r), "reason": "oauth only"})
+	writeError(w, http.StatusForbidden, "this account has to use the login service; only administrators can sign in with a password or passkey")
+	return true
+}
+
+// joinFirstTeam puts someone who signed in for the first time into the team
+// chosen for that. The sign-in never fails over it.
+func (s *Server) joinFirstTeam(ctx context.Context, c ssoSettings, user domain.User) {
+	values, err := s.store.GetSettings(ctx)
+	if err != nil || c.Team == "" || values[usageModeKey] != usageTeam {
+		return
+	}
+	t, err := s.store.TeamByID(ctx, c.Team, user.ID)
+	if err == nil && t.Role == "" {
+		err = s.store.SetTeamMember(ctx, t.ID, user.ID, domain.TeamMember)
+	} else if err == nil {
+		return
+	}
+	if err != nil {
+		s.logger.Warn("adding a new account to the team failed", "team", c.Team, "user", user.ID, "error", err)
+		return
+	}
+	s.auditIn(ctx, t.ID, user, "team.member_join", "user", user.ID, "success", map[string]any{"name": user.Username, "role": domain.TeamMember, "provider": "oauth"})
+}
+
+func (s *Server) writeSSOSettings(w http.ResponseWriter, r *http.Request, c ssoSettings) {
+	users, err := s.store.ListUsers(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	unlinked := 0
+	for _, u := range users {
+		linked := u.OAuthID != ""
+		if linuxdoService(c) {
+			linked = u.LinuxDoID != 0
+		}
+		if !linked && !u.Disabled && u.Role != domain.RoleAdmin {
+			unlinked++
+		}
+	}
+	if c.Team != "" {
+		if _, err := s.store.TeamByID(r.Context(), c.Team, ""); errors.Is(err, store.ErrNotFound) {
+			c.Team = "" // dissolved
+		}
+	}
 	redirect := ""
 	if s.config.PublicURL != "" {
 		redirect = s.config.PublicURL + c.path + "/callback"
@@ -110,7 +181,10 @@ func (s *Server) writeSSOSettings(w http.ResponseWriter, c ssoSettings) {
 		// The secret itself is never returned.
 		SecretSet   bool   `json:"client_secret_set"`
 		RedirectURI string `json:"redirect_uri"`
-	}{c, c.secret != "", redirect})
+		// Unlinked counts the accounts that have never used the service, which
+		// Only locks out until they do.
+		Unlinked int `json:"unlinked"`
+	}{c, c.secret != "", redirect, unlinked})
 }
 
 func (s *Server) getSSOSettings(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +193,7 @@ func (s *Server) getSSOSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.writeSSOSettings(w, c)
+	s.writeSSOSettings(w, r, c)
 }
 
 // updateSSOSettings saves the fields sent and keeps the others. The secret is
@@ -188,6 +262,12 @@ func (s *Server) updateSSOSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if c.Team != old.Team && c.Team != "" {
+		if _, err := s.store.TeamByID(r.Context(), c.Team, ""); err != nil {
+			writeStoreError(w, err, "team not found", "")
+			return
+		}
+	}
 	values := map[string]string{
 		"oauth_enabled":        strconv.FormatBool(c.Enabled),
 		"oauth_name":           c.Name,
@@ -203,6 +283,8 @@ func (s *Server) updateSSOSettings(w http.ResponseWriter, r *http.Request) {
 		"oauth_email_field":    c.EmailField,
 		"oauth_auto_create":    strconv.FormatBool(c.AutoCreate),
 		"oauth_trust_email":    strconv.FormatBool(c.TrustEmail),
+		"oauth_only":           strconv.FormatBool(c.Only),
+		"oauth_team":           c.Team,
 	}
 	if err := s.store.SetSettings(r.Context(), values); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -210,7 +292,7 @@ func (s *Server) updateSSOSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), currentUser(r), "system_settings.update", "system", "oauth", "success", map[string]any{
 		"enabled": c.Enabled, "client_id": c.ClientID, "authorize_url": c.AuthorizeURL, "token_url": c.TokenURL,
-		"userinfo_url": c.UserInfoURL, "auto_create": c.AutoCreate, "trust_email": c.TrustEmail, "secret_changed": c.secret != old.secret,
+		"userinfo_url": c.UserInfoURL, "auto_create": c.AutoCreate, "trust_email": c.TrustEmail, "only": c.Only, "team": c.Team, "secret_changed": c.secret != old.secret,
 	})
 	s.getSSOSettings(w, r)
 }
@@ -288,6 +370,7 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 			fail(failure, err)
 			return
 		}
+		s.joinFirstTeam(ctx, c, user)
 	} else if err != nil {
 		fail("account_lookup_failed", err)
 		return

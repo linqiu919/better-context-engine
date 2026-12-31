@@ -83,6 +83,31 @@ func (s *Server) missingBlobs(ctx context.Context, names []string) ([]string, er
 	return missing, nil
 }
 
+// unpublishable returns the names (in request order) the caller cannot publish:
+// not stored, or stored but neither held nor sent lately by the caller. Which
+// files others have is not told.
+func (s *Server) unpublishable(r *http.Request, names []string) ([]string, error) {
+	// ExistingBlobNames also refreshes created_at on old blobs: the write
+	// barrier that keeps orphan GC from sweeping them before the snapshot
+	// references them.
+	existing, err := s.store.ExistingBlobNames(r.Context(), names)
+	if err != nil {
+		return nil, err
+	}
+	held, err := s.heldBlobNames(r, names)
+	if err != nil {
+		return nil, err
+	}
+	s.addRecentUploads(r.Context(), currentUser(r).ID, names, held)
+	missing := []string{}
+	for _, name := range names {
+		if !existing[name] || !held[name] {
+			missing = append(missing, name)
+		}
+	}
+	return missing, nil
+}
+
 func writeMissingBlobs(w http.ResponseWriter, missing []string) {
 	writeJSON(w, http.StatusConflict, map[string]any{"error": "upload the missing blobs, then publish again", "code": errMissingBlobs, "missing": missing})
 }
@@ -153,10 +178,7 @@ func (s *Server) publishManagedProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("rate limit exceeded: at most %d publish requests per minute, please retry later", maxPublishPerMinute))
 		return
 	}
-	// ExistingBlobNames also refreshes created_at on old blobs: the write
-	// barrier that keeps orphan GC from sweeping them before the snapshot
-	// below references them.
-	missing, err := s.missingBlobs(ctx, req.BlobNames)
+	missing, err := s.unpublishable(r, req.BlobNames)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return

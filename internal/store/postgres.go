@@ -1764,7 +1764,6 @@ const (
 	// Metrics/audit TTL cleanup bounds table growth on long-running instances.
 	telemetryDeleteBatch = 5000
 	metricsRetention     = 30 * 24 * time.Hour
-	auditRetention       = 180 * 24 * time.Hour
 	// orphanBatchPause spaces the batches out so the cascade deletes
 	// (snapshot_blobs, chunks, chunk_postings) never monopolize the 2-core
 	// host's IO while searches are running.
@@ -1775,7 +1774,7 @@ const (
 // cleanup: checkpoint snapshots no project row or user checkpoint points at,
 // then blobs no snapshot or repository file references (chunks, postings and
 // chunk vectors follow via FK cascade), then hash_vectors no chunk uses any
-// more, plus TTL retention cleanup for metrics (30d) and audit_events (180d).
+// more, plus TTL retention cleanup for metrics (30d) and audit_events (AuditDays).
 // Runs on bgDB so nightly sweeps never contend with the online connection pool.
 func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (OrphanCounts, error) {
 	var out OrphanCounts
@@ -1861,7 +1860,11 @@ func (p *Postgres) CollectOrphans(ctx context.Context, grace time.Duration) (Orp
 			return out, err
 		}
 	}
-	auditCutoff := time.Now().Add(-auditRetention)
+	values, err := p.GetSettings(ctx)
+	if err != nil {
+		return out, err
+	}
+	auditCutoff := time.Now().AddDate(0, 0, -AuditDays(values))
 	for {
 		res, err := p.bgDB.ExecContext(ctx, `DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE created_at < $1 LIMIT $2)`, auditCutoff, telemetryDeleteBatch)
 		if err != nil {
@@ -2678,7 +2681,6 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS rpm_upload integer NOT NULL DEFAULT 0
 ALTER TABLE users ADD COLUMN IF NOT EXISTS rpm_enhance integer NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_id text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS memory_off boolean NOT NULL DEFAULT false;
-ALTER TABLE teams ADD COLUMN IF NOT EXISTS share_review boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS users_linuxdo_id_unique ON users(linuxdo_id) WHERE linuxdo_id <> 0;
 CREATE UNIQUE INDEX IF NOT EXISTS users_oauth_id_unique ON users(oauth_id) WHERE oauth_id <> '';
@@ -2723,6 +2725,7 @@ CREATE INDEX IF NOT EXISTS model_calls_operation_idx ON model_calls(operation_id
 CREATE TABLE IF NOT EXISTS model_call_bodies (call_id text PRIMARY KEY REFERENCES model_calls(id) ON DELETE CASCADE, content text NOT NULL, created_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS model_call_bodies_created_idx ON model_call_bodies(created_at);
 CREATE TABLE IF NOT EXISTS teams (id text PRIMARY KEY, org_id text NOT NULL DEFAULT 'org_default', name text NOT NULL, storage_limit_mb int NOT NULL DEFAULT 0, created_at timestamptz NOT NULL);
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS share_review boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS team_members (team_id text NOT NULL REFERENCES teams(id) ON DELETE CASCADE, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, role text NOT NULL, joined_at timestamptz NOT NULL, PRIMARY KEY(team_id,user_id));
 CREATE INDEX IF NOT EXISTS team_members_user_idx ON team_members(user_id);
 CREATE UNIQUE INDEX IF NOT EXISTS team_members_owner_unique ON team_members(team_id) WHERE role='owner';

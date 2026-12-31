@@ -70,7 +70,7 @@ type Immediate={settings:SystemSettings;onChange:(settings:SystemSettings)=>void
 export function UsageModePanel({settings,onChange,onSaved}:Immediate&{onSaved:()=>void}){
   const {t}=useI18n()
   const [error,setError]=useState('')
-  const save=async(change:Partial<Pick<SystemSettings,'usage_mode'|'team_create_open'>>)=>{
+  const save=async(change:Partial<Pick<SystemSettings,'usage_mode'|'team_create_open'|'org_rules_open'>>)=>{
     onChange({...settings,...change});setError('')
     try{onChange(await api<SystemSettings>('/api/v1/admin/settings/system',{method:'PATCH',...jsonBody(change)}));onSaved()}
     catch(e){setError(t((e as Error).message));onChange(settings)}
@@ -79,9 +79,12 @@ export function UsageModePanel({settings,onChange,onSaved}:Immediate&{onSaved:()
     <SettingRow inline label={t('You can change this at any time; your data is not affected.')} hint={error&&<em className="bad" role="alert">{error}</em>}>
       <Segmented large value={settings.usage_mode} label={t('How BCE is used')} onChange={mode=>{if(mode!==settings.usage_mode)void save({usage_mode:mode})}} options={[['personal',t('Personal')],['team',t('Team or company')]] as const}/>
     </SettingRow>
-    {settings.usage_mode==='team'&&<SettingRow inline label={t('Let everyone create teams')} hint={t('Otherwise only administrators can. Team members share cloud projects and repositories.')}>
+    {settings.usage_mode==='team'&&<><SettingRow inline label={t('Let everyone create teams')} hint={t('Otherwise only administrators can. Team members share cloud projects and repositories.')}>
       <Toggle label={t('Let everyone create teams')} checked={settings.team_create_open} onChange={on=>void save({team_create_open:on})}/>
-    </SettingRow>}
+    </SettingRow>
+    <SettingRow inline label={t('Company rules apply to every account')} hint={t('Otherwise only to the members of teams. Keep this off when the accounts belong to people outside the company.')}>
+      <Toggle label={t('Company rules apply to every account')} checked={settings.org_rules_open} onChange={on=>void save({org_rules_open:on})}/>
+    </SettingRow></>}
   </Panel>
 }
 

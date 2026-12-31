@@ -342,8 +342,7 @@ type Store interface {
 	// ResetQuotaUsage zeroes the user's counters for the current day.
 	ResetQuotaUsage(context.Context, string) error
 	CreateAudit(context.Context, domain.AuditEvent) error
-	// ListAudit returns up to limit events, newest first, after skipping offset.
-	ListAudit(ctx context.Context, limit, offset int) ([]domain.AuditEvent, error)
+	ListAudit(context.Context, domain.AuditFilter) ([]domain.AuditEvent, error)
 	// RecordModelCalls stores calls with their content, all or none; a call
 	// already stored is left alone, so a batch can be retried.
 	RecordModelCalls(context.Context, []domain.ModelCall) error
@@ -438,7 +437,6 @@ type TeamStore interface {
 
 	RecordTeamUsage(ctx context.Context, teamID, userID, endpoint string) error
 	TeamUsage(ctx context.Context, teamID string, days int) ([]domain.TeamUsageRow, error)
-	ListTeamAudit(ctx context.Context, teamID string, limit, offset int) ([]domain.AuditEvent, error)
 }
 
 // RuleStore persists development rules. Unknown rules are ErrNotFound.

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -477,23 +476,4 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	}
 	s.audit(ctx, user, "retrieval_settings.update", "system", "retrieval", "success", meta)
 	writeJSON(w, 200, s.redactRetrievalSettings(p.to.versioned()))
-}
-
-const auditPageSize = 250
-
-// auditLog returns one batch of audit events, newest first, starting at offset.
-func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
-	offset, err := strconv.Atoi(cmp.Or(r.URL.Query().Get("offset"), "0"))
-	if err != nil || offset < 0 {
-		writeError(w, 400, "offset must be a non-negative number")
-		return
-	}
-	// One extra row tells whether older events remain.
-	events, err := s.store.ListAudit(r.Context(), auditPageSize+1, offset)
-	if err != nil {
-		writeError(w, 500, err.Error())
-		return
-	}
-	more := len(events) > auditPageSize
-	writeJSON(w, 200, map[string]any{"events": events[:min(len(events), auditPageSize)], "more": more})
 }

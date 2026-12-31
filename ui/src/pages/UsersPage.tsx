@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { Key, Mail, Pause, Play, Sliders, UserPlus } from '../icons'
+import { Key, LogOut, Mail, Pause, Play, Sliders, UserPlus } from '../icons'
 import { api, jsonBody } from '../api'
-import type { QuotaSettings, Role, User } from '../types'
+import type { Handover, QuotaSettings, Role, User } from '../types'
 import { useI18n } from '../i18n'
 import { Avatar } from '../components/Avatar'
 import { PageHeader } from '../components/PageHeader'
@@ -11,6 +11,7 @@ import { Status } from '../components/Status'
 import { Empty } from '../components/Empty'
 import { Pagination } from '../components/Pagination'
 import { ConfirmModal } from '../components/ConfirmModal'
+import { DisableModal, handoverPath } from '../components/HandoverModal'
 import { usePaged } from '../hooks/usePaged'
 import { useFitRows } from '../hooks/useFitRows'
 import { bytes, formatDate } from '../lib/format'
@@ -76,13 +77,16 @@ export function UsersPage(){
   // One enable/disable at a time per row; a failure is shown, not swallowed.
   const [toggling,setToggling]=useState<string|null>(null)
   const [toggleError,setToggleError]=useState('')
-  const toggle=async(user:User)=>{
+  const [leaving,setLeaving]=useState<{user:User;has:Handover}|null>(null)
+  const act=async(user:User,run:()=>Promise<void>)=>{
     if(toggling)return
     setToggling(user.id);setToggleError('')
-    try{await api(`/api/v1/admin/users/${user.id}`,{method:'PATCH',...jsonBody({disabled:!user.disabled})});load()}
+    try{await run()}
     catch(e){setToggleError(`${user.username}: ${t((e as Error).message)}`)}
     finally{setToggling(null)}
   }
+  const enable=(user:User)=>act(user,async()=>{await api(`/api/v1/admin/users/${user.id}`,{method:'PATCH',...jsonBody({disabled:false})});load()})
+  const handOver=(user:User)=>act(user,async()=>setLeaving({user,has:await api<Handover>(handoverPath(user.id))}))
   const [editingEmail,setEditingEmail]=useState<User|null>(null)
   const [editingQuota,setEditingQuota]=useState<User|null>(null)
   const [pendingReset,setPendingReset]=useState<User|null>(null)
@@ -145,7 +149,8 @@ export function UsersPage(){
               ...(user.role==='admin'?[]:[
                 ...(limits?[{label:t('Quota'),icon:<Sliders/>,onAction:()=>setEditingQuota(user)}]:[]),
                 {label:t('Reset'),icon:<Key/>,onAction:()=>{setPendingReset(user);setResetError('')}},
-                {label:t(user.disabled?'Enable':'Disable'),icon:user.disabled?<Play/>:<Pause/>,disabled:!!toggling,onAction:()=>void toggle(user)},
+                {label:t(user.disabled?'Enable':'Disable'),icon:user.disabled?<Play/>:<Pause/>,disabled:!!toggling,onAction:()=>void(user.disabled?enable(user):handOver(user))},
+                ...(user.disabled?[{label:t('Handover'),icon:<LogOut/>,disabled:!!toggling,onAction:()=>void handOver(user)}]:[]),
               ]),
             ]}/></td>
           </tr>
@@ -155,6 +160,7 @@ export function UsersPage(){
     </div>
     <Pagination total={userPager.total} page={userPager.page} onChange={userPager.setPage} size={userPager.size}/>
     {creating&&<CreateUserModal onClose={()=>setCreating(false)} onCreated={()=>{setCreating(false);setQuery('');load()}}/>}
+    {leaving&&<DisableModal user={leaving.user} users={users} start={leaving.has} onChanged={load} onClose={()=>setLeaving(null)}/>}
     {editingEmail&&<UserEmailModal user={editingEmail} onClose={()=>setEditingEmail(null)} onSaved={()=>{setEditingEmail(null);load()}}/>}
     {editingQuota&&limits&&<UserQuotaModal user={editingQuota} defaults={limits} onClose={()=>setEditingQuota(null)} onSaved={()=>{setEditingQuota(null);load()}}/>}
     {pendingReset&&<ConfirmModal title={t('Reset quota')} target={pendingReset.username} text={t("Reset today's counters for this user?")} confirmLabel={t('Reset')} busy={resetting} error={resetError} onCancel={()=>setPendingReset(null)} onConfirm={confirmReset}/>}

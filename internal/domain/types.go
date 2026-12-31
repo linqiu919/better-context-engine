@@ -321,6 +321,23 @@ type AuditEvent struct {
 	CreatedAt time.Time      `json:"created_at"`
 }
 
+// AuditFilter selects events, newest first. The zero value selects all.
+type AuditFilter struct {
+	TeamID string
+	// Actions are the beginnings of the names of the actions.
+	Actions []string
+	Result  string
+	Failed  bool // every result but success
+	// Query is part of the actor's name or of the details, or the exact ID of
+	// what the action was about.
+	Query      string
+	Since      time.Time
+	Until      time.Time
+	BeforeTime time.Time // with BeforeID, the last event already read
+	BeforeID   string
+	Limit      int
+}
+
 // Overview aggregates the caller's BCE projects: counts and storage come from
 // user_ace_projects snapshots, health from embedding coverage, latency from
 // recorded search metrics.

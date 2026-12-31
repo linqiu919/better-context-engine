@@ -2,11 +2,8 @@ package httpapi
 
 import (
 	"context"
-	"encoding/csv"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -88,28 +85,11 @@ func modelCallFilter(w http.ResponseWriter, r *http.Request) (domain.ModelCallFi
 	if f.Status != "" && !slices.Contains(statuses, f.Status) {
 		return bad("status must be one of " + strings.Join(statuses, ", "))
 	}
-	for name, at := range map[string]*time.Time{"since": &f.Since, "until": &f.Until} {
-		if raw := q.Get(name); raw != "" {
-			t, err := time.Parse(time.RFC3339, raw)
-			if err != nil {
-				return bad(name + " must be an RFC 3339 time")
-			}
-			*at = t
-		}
-	}
-	if raw := q.Get("cursor"); raw != "" {
-		at, id, ok := strings.Cut(raw, "~")
-		micros, err := strconv.ParseInt(at, 10, 64)
-		if !ok || err != nil || id == "" {
-			return bad("invalid cursor")
-		}
-		f.BeforeTime, f.BeforeID = time.UnixMicro(micros).UTC(), id
+	var message string
+	if f.Since, f.Until, f.BeforeTime, f.BeforeID, message = logRange(r); message != "" {
+		return bad(message)
 	}
 	return f, true
-}
-
-func modelCallCursor(c domain.ModelCall) string {
-	return strconv.FormatInt(c.CreatedAt.UnixMicro(), 10) + "~" + c.ID
 }
 
 // matchUsers adds the users whose name contains the search text.
@@ -140,7 +120,7 @@ func (s *Server) listModelCalls(ctx context.Context, f domain.ModelCallFilter, p
 	next := ""
 	if len(calls) > page {
 		calls = calls[:page]
-		next = modelCallCursor(calls[page-1])
+		next = logCursor(calls[page-1].CreatedAt, calls[page-1].ID)
 	}
 	for i := range calls {
 		calls[i].HasContent = calls[i].HasContent && now.Sub(calls[i].CreatedAt) < keepContents
@@ -314,7 +294,7 @@ func (s *Server) exportModelCalls(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="model-calls-%s.%s"`, time.Now().Format("20060102-150405"), format))
 	write, finish := modelCallCSV(w)
 	if format == "json" {
-		write, finish = modelCallJSON(w)
+		write, finish = exportJSON[modelCallView](w)
 	}
 	for {
 		for _, c := range calls {
@@ -335,56 +315,15 @@ func (s *Server) exportModelCalls(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func modelCallJSON(w http.ResponseWriter) (write func(modelCallView) error, finish func()) {
-	w.Header().Set("Content-Type", "application/json")
-	enc, separator := json.NewEncoder(w), "["
-	write = func(c modelCallView) error {
-		if _, err := io.WriteString(w, separator); err != nil {
-			return err
-		}
-		separator = ","
-		return enc.Encode(c)
-	}
-	return write, func() {
-		if separator == "[" {
-			_, _ = io.WriteString(w, separator)
-		}
-		_, _ = io.WriteString(w, "]\n")
-	}
-}
-
 func modelCallCSV(w http.ResponseWriter) (write func(modelCallView) error, finish func()) {
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	out := csv.NewWriter(w)
-	// Without a byte order mark Excel misreads names that are not ASCII.
-	header := []string{"\ufefftime", "id", "operation_id", "attempt", "kind", "purpose", "model", "host", "username", "project", "shared_with", "items", "dimensions", "input_tokens", "output_tokens", "reasoning_tokens", "duration_ms", "status", "http_status", "error"}
-	started := false
-	start := func() {
-		if !started {
-			started = true
-			_ = out.Write(header)
-		}
-	}
-	write = func(c modelCallView) error {
-		start()
+	return exportCSV(w, []string{"time", "id", "operation_id", "attempt", "kind", "purpose", "model", "host", "username", "project", "shared_with", "items", "dimensions", "input_tokens", "output_tokens", "reasoning_tokens", "duration_ms", "status", "http_status", "error"}, func(c modelCallView) []string {
 		username := c.Username
 		if c.UserID == "" {
 			username = "background"
 		}
-		row := []string{c.CreatedAt.UTC().Format(time.RFC3339Nano), c.ID, c.OperationID, strconv.Itoa(c.Attempt), c.Kind, c.Purpose, c.Model, c.Host, username, c.Project, strings.Join(c.SharedWith, " "),
+		return []string{c.CreatedAt.UTC().Format(time.RFC3339Nano), c.ID, c.OperationID, strconv.Itoa(c.Attempt), c.Kind, c.Purpose, c.Model, c.Host, username, c.Project, strings.Join(c.SharedWith, " "),
 			strconv.Itoa(c.Items), strconv.Itoa(c.Dimensions), strconv.Itoa(c.InputTokens), strconv.Itoa(c.OutputTokens), strconv.Itoa(c.ReasoningTokens), strconv.FormatInt(c.DurationMS, 10), c.Status, strconv.Itoa(c.HTTPStatus), c.Error}
-		for i, cell := range row {
-			// Spreadsheets run cells that begin like a formula.
-			if cell != "" && strings.ContainsRune("=+-@\t\r", rune(cell[0])) {
-				row[i] = "'" + cell
-			}
-		}
-		return out.Write(row)
-	}
-	return write, func() {
-		start()
-		out.Flush()
-	}
+	})
 }
 
 // missingModelCalls is how many calls could not be stored.

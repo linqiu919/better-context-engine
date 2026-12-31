@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -120,12 +121,65 @@ func scanAudit(row scanner) (domain.AuditEvent, error) {
 	return a, err
 }
 
-func (s sharedSQL) ListAudit(ctx context.Context, limit, offset int) ([]domain.AuditEvent, error) {
-	return sqlList(ctx, s.conn(), auditSelect+` ORDER BY created_at DESC,id DESC LIMIT $1 OFFSET $2`, []any{limit, offset}, scanAudit)
+const (
+	// AuditDaysKey is the setting for how many days events are kept.
+	AuditDaysKey = "audit_days"
+	AuditMinDays = 30
+	AuditMaxDays = 3650
+	auditDays    = 180
+)
+
+func AuditDays(values map[string]string) int {
+	if n, err := strconv.Atoi(values[AuditDaysKey]); err == nil && n >= AuditMinDays {
+		return n
+	}
+	return auditDays
 }
 
-func (s sharedSQL) ListTeamAudit(ctx context.Context, teamID string, limit, offset int) ([]domain.AuditEvent, error) {
-	return sqlList(ctx, s.conn(), auditSelect+` WHERE team_id=$1 AND team_id<>'' ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3`, []any{teamID, limit, offset}, scanAudit)
+func likePart(s string) string {
+	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(s)) + "%"
+}
+
+func (s sharedSQL) ListAudit(ctx context.Context, f domain.AuditFilter) ([]domain.AuditEvent, error) {
+	where, args := []string{}, []any{}
+	arg := func(v any) string {
+		args = append(args, v)
+		return "$" + strconv.Itoa(len(args))
+	}
+	if f.TeamID != "" {
+		where = append(where, `team_id=`+arg(f.TeamID)+` AND team_id<>''`)
+	}
+	if len(f.Actions) > 0 {
+		match := make([]string, len(f.Actions))
+		for i, prefix := range f.Actions {
+			match[i] = `substr(action,1,` + strconv.Itoa(len(prefix)) + `)=` + arg(prefix)
+		}
+		where = append(where, `(`+strings.Join(match, ` OR `)+`)`)
+	}
+	if f.Result != "" {
+		where = append(where, `result=`+arg(f.Result))
+	}
+	if f.Failed {
+		where = append(where, `result<>'success'`)
+	}
+	if f.Query != "" {
+		part := arg(likePart(f.Query))
+		where = append(where, `(lower(actor) LIKE `+part+` ESCAPE '\' OR lower(CAST(metadata AS text)) LIKE `+part+` ESCAPE '\' OR target_id=`+arg(f.Query)+`)`)
+	}
+	if !f.Since.IsZero() {
+		where = append(where, `created_at>=`+arg(f.Since))
+	}
+	if !f.Until.IsZero() {
+		where = append(where, `created_at<`+arg(f.Until))
+	}
+	if f.BeforeID != "" {
+		where = append(where, `(created_at,id)<(`+arg(f.BeforeTime)+`,`+arg(f.BeforeID)+`)`)
+	}
+	query := auditSelect
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, ` AND `)
+	}
+	return sqlList(ctx, s.conn(), query+` ORDER BY created_at DESC,id DESC LIMIT `+arg(f.Limit), args, scanAudit)
 }
 
 // ---- teams and members ----
@@ -773,32 +827,24 @@ func (m *Memory) TeamUsage(_ context.Context, teamID string, days int) ([]domain
 	return out, nil
 }
 
-func (m *Memory) ListAudit(_ context.Context, limit, offset int) ([]domain.AuditEvent, error) {
-	return m.listAudit("", limit, offset), nil
-}
-
-func (m *Memory) ListTeamAudit(_ context.Context, teamID string, limit, offset int) ([]domain.AuditEvent, error) {
-	if teamID == "" {
-		return []domain.AuditEvent{}, nil
-	}
-	return m.listAudit(teamID, limit, offset), nil
-}
-
-func (m *Memory) listAudit(teamID string, limit, offset int) []domain.AuditEvent {
+func (m *Memory) ListAudit(_ context.Context, f domain.AuditFilter) ([]domain.AuditEvent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	query := strings.ToLower(f.Query)
 	out := []domain.AuditEvent{}
 	for _, e := range m.audit {
-		if teamID == "" || e.TeamID == teamID {
-			out = append(out, e)
+		raw, _ := json.Marshal(e.Metadata)
+		if f.TeamID != "" && e.TeamID != f.TeamID || f.Result != "" && e.Result != f.Result || f.Failed && e.Result == "success" ||
+			!f.Since.IsZero() && e.CreatedAt.Before(f.Since) || !f.Until.IsZero() && !e.CreatedAt.Before(f.Until) ||
+			f.BeforeID != "" && cmp.Or(e.CreatedAt.Compare(f.BeforeTime), strings.Compare(e.ID, f.BeforeID)) >= 0 ||
+			len(f.Actions) > 0 && !slices.ContainsFunc(f.Actions, func(p string) bool { return strings.HasPrefix(e.Action, p) }) ||
+			query != "" && e.TargetID != f.Query && !strings.Contains(strings.ToLower(e.Actor), query) && !strings.Contains(strings.ToLower(string(raw)), query) {
+			continue
 		}
+		out = append(out, e)
 	}
 	slices.SortFunc(out, func(a, b domain.AuditEvent) int {
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(b.ID, a.ID))
 	})
-	out = out[min(offset, len(out)):]
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out
+	return out[:min(f.Limit, len(out))], nil
 }

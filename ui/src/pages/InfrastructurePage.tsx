@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { Filter, GitMerge } from '../icons'
 import { api, jsonBody } from '../api'
-import type { ConfigRevisions, NotifySettings, OAuthSettings, RetrievalSettings, SystemSettings } from '../types'
+import type { ConfigRevisions, NotifySettings, OAuthSettings, RetrievalSettings, SystemSettings, Team } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
@@ -21,7 +21,7 @@ import { invalidOverrides, ModelPanels } from './settingsModels'
 import { ConfigRevisionsPanel, REVISIONS_PATH } from './ConfigRevisionsPanel'
 import { DEFAULT_RRF_DRAFT, isDefaultRRFWeights, rrfWeightsToDraft, validateRRFWeights, type RRFWeightDraft, type RRFWeightKey } from '../lib/rrfWeights'
 
-type FieldKey=keyof SiteDraft|`oauth_${Exclude<keyof OAuthDraft,'client_secret_set'|'redirect_uri'>}`|Exclude<keyof RetrievalSettings,'version'|'updated_at'|'rrf_weights'|'embedding_api_keys'|'reranker_api_keys'|'enhancer_api_keys'|'organizer_api_keys'>|`rrf_${RRFWeightKey}`
+type FieldKey=keyof SiteDraft|`oauth_${Exclude<keyof OAuthDraft,'client_secret_set'|'redirect_uri'|'unlinked'>}`|Exclude<keyof RetrievalSettings,'version'|'updated_at'|'rrf_weights'|'embedding_api_keys'|'reranker_api_keys'|'enhancer_api_keys'|'organizer_api_keys'>|`rrf_${RRFWeightKey}`
 // Every field the save bar covers: where it lives and what the bar calls it.
 const FIELDS:Record<FieldKey,[Tab,string]>={
   company_name:['general','Company name'],
@@ -37,6 +37,8 @@ const FIELDS:Record<FieldKey,[Tab,string]>={
   oauth_auth_style:['auth','Client authentication'],
   oauth_auto_create:['auth','Create accounts automatically'],
   oauth_trust_email:['auth','Trust emails from this service'],
+  oauth_only:['auth','Only allow this login'],
+  oauth_team:['auth','Team for new accounts'],
   oauth_authorize_url:['auth','Authorization URL'],
   oauth_token_url:['auth','Token URL'],
   oauth_userinfo_url:['auth','User info URL'],
@@ -104,6 +106,7 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
   const system=useResource(()=>api<SystemSettings>('/api/v1/admin/settings/system'),[])
   const applySystem=(next:SystemSettings)=>{system.setData(next);setSite(next)}
   const oauth=useResource(()=>api<OAuthSettings>('/api/v1/admin/settings/oauth'),[])
+  const teams=useResource(()=>api<{teams:Team[]}>('/api/v1/teams?all=1').then(v=>v.teams),[])
   const notify=useResource(()=>api<NotifySettings>(NOTIFY_PATH),[])
   const revisions=useResource(()=>api<ConfigRevisions>(REVISIONS_PATH),[])
   const pending=revisions.data?.pending||[]
@@ -205,7 +208,7 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
     finally{setBusy(false)}
   }
 
-  if(waiting(loaded,system,oauth,notify,revisions))return <Loading/>
+  if(waiting(loaded,system,oauth,teams,notify,revisions))return <Loading/>
   if(!settings||!stored)return <LoadError error={loaded.error} onRetry={loaded.reload}/>
   const comma=language==='zh'?'、':', '
   const label=(name:string)=>name==='rrf_weights'?t('RRF fusion weights'):name in FIELDS?t(FIELDS[name as FieldKey][1]):name
@@ -229,7 +232,7 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
       </>)}
       {tab==='auth'&&system.data&&<><SwitchesPanel group="signup" settings={system.data} onChange={applySystem}/><SignupPanel {...site}/></>}
       {tab==='auth'&&(!oauth.data?<LoadError error={oauth.error} onRetry={oauth.reload}/>
-        :<OAuthPanels value={{...oauth.data,client_secret:'',...oauthDraft}} stored={oauth.data} changed={key=>dirty.has(`oauth_${key}`)} onChange={patch=>{setOAuthDraft(current=>({...current,...patch}));edited()}}/>)}
+        :<OAuthPanels value={{...oauth.data,client_secret:'',...oauthDraft}} stored={oauth.data} teams={system.data?.usage_mode==='team'?teams.data||[]:[]} changed={key=>dirty.has(`oauth_${key}`)} onChange={patch=>{setOAuthDraft(current=>({...current,...patch}));edited()}}/>)}
       {tab==='models'&&<ModelPanels settings={settings} stored={stored} keyEdits={keyEdits} dirty={dirty} update={update} onKeyEdit={(name,edit)=>{setKeyEdits(current=>({...current,[name]:edit}));edited()}}/>}
       {tab==='tuning'&&<>
         <Panel title={t('RRF fusion weights')} icon={GitMerge} sub={t('A higher weight ranks that path’s results higher. Applies to new searches without reindexing.')} flush

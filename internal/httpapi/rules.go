@@ -92,15 +92,24 @@ func repoRuleKeys(repo domain.TeamRepo) []string {
 	return append(keys, nameRuleKey(repo.Name))
 }
 
+// orgRulesOpenKey makes the company's rules apply to every account. Without it
+// they are for the members of teams: on a public deployment the other accounts
+// belong to strangers.
+const orgRulesOpenKey = "org_rules_open"
+
+func orgRules(values map[string]string, user domain.User, inTeam bool) bool {
+	return values[usageModeKey] == usageTeam && (inTeam || user.Role == domain.RoleAdmin || values[orgRulesOpenKey] == "true")
+}
+
 // ruleTeams gives the caller's teams, none while the deployment is used by one
-// person. inTeams tells which of the two it is.
-func (s *Server) ruleTeams(ctx context.Context, user domain.User) (teams []domain.Team, inTeams bool, err error) {
+// person, and tells whether the company's rules are for the caller (org).
+func (s *Server) ruleTeams(ctx context.Context, user domain.User) (teams []domain.Team, org bool, err error) {
 	values, err := s.store.GetSettings(ctx)
 	if err != nil || values[usageModeKey] != usageTeam {
 		return nil, false, err
 	}
 	teams, err = s.store.ListTeams(ctx, user.ID, false)
-	return teams, true, err
+	return teams, orgRules(values, user, len(teams) > 0), err
 }
 
 // ruleProjects lists the projects of the caller and the caller's teams. A
@@ -193,14 +202,14 @@ func branchRank(ref domain.BCEProjectRef) int {
 type ruleAccess struct {
 	user     domain.User
 	teams    []domain.Team
-	inTeams  bool
+	org      bool // whether the company's rules are for them
 	projects []*ruleProject
 }
 
 func (s *Server) ruleAccess(w http.ResponseWriter, r *http.Request, projects bool) (ruleAccess, bool) {
 	a := ruleAccess{user: currentUser(r)}
 	var err error
-	if a.teams, a.inTeams, err = s.ruleTeams(r.Context(), a.user); err == nil && projects {
+	if a.teams, a.org, err = s.ruleTeams(r.Context(), a.user); err == nil && projects {
 		a.projects, err = s.ruleProjects(r.Context(), a.user, a.teams)
 	}
 	if err != nil {
@@ -230,7 +239,7 @@ func (a ruleAccess) project(id string) *ruleProject {
 // mayEdit decides about the rules of the company (org), a team or a person.
 func (a ruleAccess) mayEdit(org bool, teamID, userID string) bool {
 	if org {
-		return a.inTeams && a.user.Role == domain.RoleAdmin
+		return a.org && a.user.Role == domain.RoleAdmin
 	}
 	if teamID != "" {
 		return slices.ContainsFunc(a.teams, func(t domain.Team) bool { return t.ID == teamID && slices.Contains(teamManagers, t.Role) })
@@ -244,7 +253,7 @@ func (a ruleAccess) canEdit(r domain.DevRule) bool {
 
 // visibleRules leaves out the drafts and disabled rules others work on.
 func (s *Server) visibleRules(ctx context.Context, a ruleAccess) ([]domain.DevRule, error) {
-	rules, err := s.store.ListRules(ctx, domain.RuleFilter{Org: a.inTeams, TeamIDs: a.teamIDs(), UserID: a.user.ID})
+	rules, err := s.store.ListRules(ctx, domain.RuleFilter{Org: a.org, TeamIDs: a.teamIDs(), UserID: a.user.ID})
 	return slices.DeleteFunc(rules, func(r domain.DevRule) bool { return r.Status != domain.RuleActive && !a.canEdit(r) }), err
 }
 
@@ -283,7 +292,7 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 	for i, t := range a.teams {
 		teams[i] = teamRef{t.ID, t.Name, slices.Contains(teamManagers, t.Role)}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rules": out, "projects": a.projects, "teams": teams, "org": a.inTeams, "can_edit_org": a.mayEdit(true, "", "")})
+	writeJSON(w, http.StatusOK, map[string]any{"rules": out, "projects": a.projects, "teams": teams, "org": a.org, "can_edit_org": a.mayEdit(true, "", "")})
 }
 
 // rule loads the rule in the path; only those who can see it learn it exists.
@@ -299,7 +308,7 @@ func (s *Server) rule(w http.ResponseWriter, r *http.Request, id string, edit bo
 	}
 	canEdit := err == nil && a.canEdit(rule)
 	visible := canEdit || err == nil && rule.Status == domain.RuleActive &&
-		(rule.Scope == domain.RuleOrg && a.inTeams || rule.TeamID != "" && slices.Contains(a.teamIDs(), rule.TeamID))
+		(rule.Scope == domain.RuleOrg && a.org || rule.TeamID != "" && slices.Contains(a.teamIDs(), rule.TeamID))
 	switch {
 	case !visible:
 		writeError(w, http.StatusNotFound, "rule not found")
@@ -867,7 +876,7 @@ func (s *Server) ruleSources(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sources, err := s.store.RuleSources(r.Context(), a.teamIDs(), a.user.ID, a.inTeams)
+	sources, err := s.store.RuleSources(r.Context(), a.teamIDs(), a.user.ID, a.org)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -909,11 +918,11 @@ func ruleApplies(r domain.DevRule, teamID string, keys []string) bool {
 // rulesFor gives the rules in force for a request about a cloud project or,
 // without one, about a workspace.
 func (s *Server) rulesFor(ctx context.Context, user domain.User, project domain.ManagedProject, repoKey, workspace string) ([]domain.DevRule, error) {
-	inTeams, teamID, keys, err := s.requestKeys(ctx, user, project, repoKey, workspace)
+	org, teamID, keys, err := s.requestKeys(ctx, user, project, repoKey, workspace)
 	if err != nil {
 		return nil, err
 	}
-	filter := domain.RuleFilter{Org: inTeams, UserID: user.ID, ActiveOnly: true}
+	filter := domain.RuleFilter{Org: org, UserID: user.ID, ActiveOnly: true}
 	if teamID != "" {
 		filter.TeamIDs = []string{teamID}
 	}
@@ -922,13 +931,15 @@ func (s *Server) rulesFor(ctx context.Context, user domain.User, project domain.
 }
 
 // requestKeys tells which project a request is about: the keys it is known by
-// and the team it belongs to, if any.
-func (s *Server) requestKeys(ctx context.Context, user domain.User, project domain.ManagedProject, repoKey, workspace string) (inTeams bool, teamID string, keys []string, err error) {
+// and the team it belongs to, if any. org tells whether the company's rules
+// apply to it.
+func (s *Server) requestKeys(ctx context.Context, user domain.User, project domain.ManagedProject, repoKey, workspace string) (org bool, teamID string, keys []string, err error) {
 	values, err := s.store.GetSettings(ctx)
 	if err != nil {
 		return false, "", nil, err
 	}
-	inTeams, teamID = values[usageModeKey] == usageTeam, project.TeamID
+	inTeams := values[usageModeKey] == usageTeam
+	teamID = project.TeamID
 	if project.ID != "" {
 		keys = append(keys, cloudRuleKey(project), nameRuleKey(project.Name))
 	} else {
@@ -936,7 +947,7 @@ func (s *Server) requestKeys(ctx context.Context, user domain.User, project doma
 			keys = append(keys, repoKey)
 			if inTeams {
 				if teamID, err = s.store.TeamForRepo(ctx, user.ID, repoKey); err != nil {
-					return inTeams, "", nil, err
+					return false, "", nil, err
 				}
 			}
 		}
@@ -947,7 +958,7 @@ func (s *Server) requestKeys(ctx context.Context, user domain.User, project doma
 	if teamID != "" {
 		repos, err := s.store.ListTeamRepos(ctx, teamID)
 		if err != nil {
-			return inTeams, "", nil, err
+			return false, "", nil, err
 		}
 		known := slices.Clone(keys)
 		for _, repo := range repos {
@@ -960,7 +971,14 @@ func (s *Server) requestKeys(ctx context.Context, user domain.User, project doma
 	if workspace != "" && project.ID == "" {
 		keys = append(keys, nameRuleKey(workspace))
 	}
-	return inTeams, teamID, keys, nil
+	if org = orgRules(values, user, teamID != ""); inTeams && !org {
+		teams, err := s.store.ListTeams(ctx, user.ID, false)
+		if err != nil {
+			return false, "", nil, err
+		}
+		org = len(teams) > 0
+	}
+	return org, teamID, keys, nil
 }
 
 // pendingRules is the part of finding rules that does not depend on the search

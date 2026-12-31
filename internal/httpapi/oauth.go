@@ -166,6 +166,7 @@ func (s *Server) linuxdoAccount(ctx context.Context, c ssoSettings, info map[str
 		return user, "account_create_failed", err
 	}
 	s.audit(ctx, user, "auth.register", "user", user.ID, "success", map[string]any{"provider": "linuxdo", "linuxdo_id": profile.ID})
+	s.joinFirstTeam(ctx, c, user)
 	return user, "", nil
 }
 

@@ -1,5 +1,5 @@
 import { AtSign, Check, Copy, LogIn, Server } from '../icons'
-import type { OAuthSettings } from '../types'
+import type { OAuthSettings, Team } from '../types'
 import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'
 import { Segmented } from '../components/Segmented'
@@ -25,18 +25,18 @@ type TextKey='name'|'client_id'|'authorize_url'|'token_url'|'userinfo_url'|'scop
 
 // OAuthPanels edits the sign-in with LinuxDo or the company's own service; it is
 // saved with the rest of the page.
-export function OAuthPanels({value,stored,changed,onChange}:{value:OAuthDraft;stored:OAuthSettings;changed:(field:keyof OAuthDraft)=>boolean;onChange:(patch:Partial<OAuthDraft>)=>void}){
+export function OAuthPanels({value,stored,teams,changed,onChange}:{value:OAuthDraft;stored:OAuthSettings;teams:Team[];changed:(field:keyof OAuthDraft)=>boolean;onChange:(patch:Partial<OAuthDraft>)=>void}){
   const {t}=useI18n()
   const [copied,copy]=useCopy()
   const text=(key:TextKey,label:string,placeholder:string,hint?:string,plain?:boolean)=><SettingRow label={t(label)} hint={hint&&t(hint)} changed={changed(key)}>
     <input className={`setting-input${plain?' plain':''}`} aria-label={t(label)} spellCheck={false} autoComplete="off" maxLength={key==='name'?40:undefined} placeholder={placeholder} value={value[key]} onChange={e=>onChange({[key]:e.target.value})}/>
   </SettingRow>
-  const toggle=(key:'enabled'|'auto_create'|'trust_email',label:string,hint:string,disabled=false)=><SettingRow inline label={t(label)} hint={t(hint)} changed={changed(key)}>
+  const toggle=(key:'enabled'|'auto_create'|'trust_email'|'only',label:string,hint:string,disabled=false,warning='')=><SettingRow inline label={t(label)} hint={<>{t(hint)}{warning&&<em className="warn">{warning}</em>}</>} changed={changed(key)}>
     <Toggle label={t(label)} checked={value[key]} disabled={disabled} onChange={next=>onChange({[key]:next})}/>
   </SettingRow>
   const moved=stored.client_secret_set&&!!stored.token_url&&!sameOrigin(stored.token_url,value.token_url)
   return <>
-    <Panel title={t('OAuth2 login')} icon={LogIn} sub={t('Connects LinuxDo or the company’s own authorization service; username and password login stays available.')} flush>
+    <Panel title={t('OAuth2 login')} icon={LogIn} sub={t('Connects LinuxDo or the company’s own authorization service.')} flush>
       {toggle('enabled','Enable OAuth2 login','Shows a sign-in button on the login page.',!value.enabled&&!value.redirect_uri)}
       {text('name','Login name',t('e.g. Company SSO'),'Shown on the sign-in button.',true)}
       <SettingRow label={t('Callback URL')} hint={t('Register this address with the authorization service.')}>
@@ -54,7 +54,12 @@ export function OAuthPanels({value,stored,changed,onChange}:{value:OAuthDraft;st
         <Segmented large value={value.auth_style} label={t('Client authentication')} onChange={v=>onChange({auth_style:v})} options={[['basic','HTTP Basic'],['post',t('Request body')]] as const}/>
       </SettingRow>
       {toggle('auto_create','Create accounts automatically','Opens an account at the first login. When off, only existing accounts with the same verified email can log in.')}
+      {teams.length>0&&<SettingRow label={t('Team for new accounts')} hint={t('Joined as a member at the first login with this service.')} changed={changed('team')}>
+        <select className="files-select" aria-label={t('Team for new accounts')} value={value.team} onChange={e=>onChange({team:e.target.value})}><option value="">{t('None')}</option>{teams.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select>
+      </SettingRow>}
       {toggle('trust_email','Trust emails from this service','Matches existing accounts by email even when the service does not return email_verified as true. Enable it only if users cannot set their own email there; otherwise someone could sign in to another account, including an administrator’s.')}
+      {toggle('only','Only allow this login','Turns off signup, and password and passkey login for everyone but administrators. People who are logged in and access tokens are not affected.',!value.enabled&&!value.only,
+        value.enabled&&stored.unlinked>0?t('{n} accounts have never used this service. They can only log in if it opens or finds an account for them.',{n:stored.unlinked}):'')}
     </Panel>
     <Panel title={t('Service addresses and fields')} icon={Server} sub={t('Authorization code flow with PKCE; works with OpenID Connect services.')} flush>
       {text('authorize_url','Authorization URL','https://sso.example.com/oauth2/authorize')}

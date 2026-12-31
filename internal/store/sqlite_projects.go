@@ -408,7 +408,11 @@ func (s *SQLite) CollectOrphans(ctx context.Context, grace time.Duration) (out O
 	if out.Metrics, err = s.deleteUntilDone(ctx, `DELETE FROM metrics WHERE id IN (SELECT id FROM metrics WHERE recorded_at<?1 LIMIT ?2)`, time.Now().Add(-metricsRetention), sqliteRowBatch); err != nil {
 		return out, err
 	}
-	if out.Audits, err = s.deleteUntilDone(ctx, `DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE created_at<?1 LIMIT ?2)`, time.Now().Add(-auditRetention), sqliteRowBatch); err != nil {
+	values, err := s.GetSettings(ctx)
+	if err != nil {
+		return out, err
+	}
+	if out.Audits, err = s.deleteUntilDone(ctx, `DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE created_at<?1 LIMIT ?2)`, time.Now().AddDate(0, 0, -AuditDays(values)), sqliteRowBatch); err != nil {
 		return out, err
 	}
 	return out, s.DeleteExpiredSessions(ctx)

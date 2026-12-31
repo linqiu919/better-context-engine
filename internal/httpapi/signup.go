@@ -116,8 +116,12 @@ func (s *Server) registrationEnabled(ctx context.Context) bool {
 }
 
 // registrationOpen requires both the switch and a working mail configuration;
-// the console hides the signup entry when this is false.
+// the console hides the signup entry when this is false. A new account of its
+// own could not sign in where the login service is the only way.
 func (s *Server) registrationOpen(ctx context.Context) bool {
+	if _, only := s.ssoOnly(ctx); only {
+		return false
+	}
 	return s.registrationEnabled(ctx) && s.smtpConfigured()
 }
 
@@ -137,6 +141,7 @@ func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
 	} else if s.ssoReady(sso) {
 		view["oauth_name"] = sso.Name
 		view["oauth_linuxdo"] = linuxdoService(sso)
+		view["oauth_only"] = sso.Only
 	}
 	view["passkey_origin"] = s.passkeyOrigin()
 	view["email_domains"] = s.emailDomains(r.Context())

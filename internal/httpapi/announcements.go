@@ -111,6 +111,7 @@ func (s *Server) getSystemSettings(w http.ResponseWriter, r *http.Request) {
 	values, _ := s.store.GetSettings(r.Context())
 	view[usageModeKey] = values[usageModeKey]
 	view[teamCreateOpenKey] = values[teamCreateOpenKey] == "true"
+	view[orgRulesOpenKey] = values[orgRulesOpenKey] == "true"
 	view[emailDomainsKey] = strings.Join(s.emailDomains(r.Context()), ", ")
 	writeJSON(w, http.StatusOK, view)
 }
@@ -124,6 +125,9 @@ func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		UsageMode *string `json:"usage_mode"`
 		// Whether everyone may create teams, not only administrators.
 		TeamCreateOpen *bool `json:"team_create_open"`
+		// Whether the company's rules are for every account, not only for
+		// the members of teams.
+		OrgRulesOpen *bool `json:"org_rules_open"`
 		// An empty string clears the name or the icon.
 		CompanyName *string `json:"company_name"`
 		CompanyIcon *string `json:"company_icon"`
@@ -169,7 +173,7 @@ func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		brand[key], audited[key] = link, link
 	}
-	for key, v := range map[string]*bool{"nav_mcp": req.NavMCP, "nav_skill": req.NavSkill, updateCheckKey: req.UpdateCheckEnabled, teamCreateOpenKey: req.TeamCreateOpen} {
+	for key, v := range map[string]*bool{"nav_mcp": req.NavMCP, "nav_skill": req.NavSkill, updateCheckKey: req.UpdateCheckEnabled, teamCreateOpenKey: req.TeamCreateOpen, orgRulesOpenKey: req.OrgRulesOpen} {
 		if v != nil {
 			brand[key], audited[key] = strconv.FormatBool(*v), *v
 		}

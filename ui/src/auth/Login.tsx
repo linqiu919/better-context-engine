@@ -31,6 +31,9 @@ const OAUTH_ERRORS:Record<string,string>={
 export function Login({invited,onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{invited:boolean;onLogin:(a:AuthState)=>void;onBack:()=>void;onRegister:()=>void;cfg:AuthConfig|null;dark:boolean;toggleTheme:()=>void}){
   const {t}=useI18n()
   const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState<false|'password'|'passkey'>(false)
+  // Where the login service is the only way in, administrators still have theirs.
+  const [asAdmin,setAsAdmin]=useState(false)
+  const only=!!cfg?.oauth_only&&!asAdmin
   const [tsToken,setTsToken]=useState(''),[tsReset,setTsReset]=useState(0)
   // A failed OAuth round trip lands back here with a fixed code in oauth_error;
   // surface only whitelisted reasons and clean the URL.
@@ -59,9 +62,17 @@ export function Login({invited,onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{
       onLogin(await api<AuthState>('/api/v1/auth/passkey',{method:'POST',...jsonBody({credential})}))
     }catch(e){setError((e as Error).message);setBusy(false)}
   }
+  const oauth=(primary:boolean)=><a className={`oauth-btn${primary?' primary':''}`} href="/api/v1/auth/oauth">{cfg!.oauth_linuxdo?<img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>:<Key size={16}/>}{t('Sign in with {name}',{name:cfg!.oauth_name!})}</a>
+  if(only)return <LoginShell onBack={onBack} dark={dark} toggleTheme={toggleTheme} onSubmit={e=>e.preventDefault()}>
+    <span className="login-fields-title">{t('Sign in')}</span>
+    <p className="login-hint">{t(invited?'Sign in to accept the team invitation.':'Sign in to continue.')}</p>
+    {error&&<p className="form-error" role="alert">{t(error)}</p>}
+    {oauth(true)}
+    <p className="login-alt"><button type="button" className="login-link" onClick={()=>{setAsAdmin(true);setError('')}}>{t('Sign in as an administrator')}</button></p>
+  </LoginShell>
   return <LoginShell onBack={onBack} dark={dark} toggleTheme={toggleTheme} onSubmit={submit}>
     <span className="login-fields-title">{t('Sign in')}</span>
-    <p className="login-hint">{t(invited?'Sign in to accept the team invitation.':'Sign in with your console account.')}</p>
+    <p className="login-hint">{t(asAdmin?'Only administrators can sign in with a password or passkey.':invited?'Sign in to accept the team invitation.':'Sign in with your console account.')}</p>
     <Input crossOrigin="" width="100%" autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)}>{t('Username')}</Input>
     <Input.Password crossOrigin="" width="100%" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}>{t('Password')}</Input.Password>
     {cfg?.turnstile_site_key&&<Turnstile siteKey={cfg.turnstile_site_key} dark={dark} onToken={tok=>{setTsToken(tok);if(tok&&error==='Human verification failed to load, please refresh and retry')setError('')}} onLoadError={()=>setError('Human verification failed to load, please refresh and retry')} resetSignal={tsReset}/>}
@@ -69,7 +80,7 @@ export function Login({invited,onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{
     <Button htmlType="submit" type="secondary" className="brand-btn" width="100%" loading={busy==='password'} disabled={busy==='passkey'||(!!cfg?.turnstile_site_key&&!tsToken)}>{t('Sign in')}</Button>
     {(cfg?.oauth_name||passkey)&&<div className="login-divider"><span>{t('or')}</span></div>}
     {passkey&&<button type="button" className="oauth-btn" disabled={!!busy} onClick={()=>void passkeySignIn()}><UserCheck size={16}/>{t('Sign in with a passkey')}</button>}
-    {cfg?.oauth_name&&<a className="oauth-btn" href="/api/v1/auth/oauth">{cfg.oauth_linuxdo?<img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>:<Key size={16}/>}{t('Sign in with {name}',{name:cfg.oauth_name})}</a>}
+    {cfg?.oauth_name&&oauth(false)}
     {cfg?.registration_enabled&&<p className="login-alt">{t('No account yet?')} <button type="button" className="login-link" onClick={onRegister}>{t('Create account')}</button></p>}
   </LoginShell>
 }

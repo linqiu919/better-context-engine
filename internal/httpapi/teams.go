@@ -34,6 +34,7 @@ const (
 	maxTeamInvites   = 50
 	teamInviteStays  = 7 * 24 * time.Hour
 	teamInvitePrefix = "bcei_"
+	teamUsageDays    = 30
 	teamUsageMaxDays = 90
 )
 
@@ -213,24 +214,33 @@ func (s *Server) moveManagedProject(w http.ResponseWriter, r *http.Request) {
 	} else if _, ok := s.teamByID(w, r, req.TeamID, teamManagers, false); !ok {
 		return
 	}
+	switch err := s.moveProject(ctx, user, project, target); {
+	case errors.Is(err, errNoRoom):
+		writeErrorCode(w, http.StatusRequestEntityTooLarge, errStorageLimit, err.Error())
+	case err != nil:
+		writeStoreError(w, err, "project not found", projectTaken)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}
+}
+
+const projectTaken = "a project with this name and branch is already there"
+
+var errNoRoom = errors.New("the project does not fit into the storage limit there")
+
+// moveProject gives the project the owner and team of target.
+func (s *Server) moveProject(ctx context.Context, by domain.User, project, target domain.ManagedProject) error {
 	s.deleteMu.Lock()
 	defer s.deleteMu.Unlock()
-	const taken = "a project with this name and branch is already there"
 	if err := s.store.MoveManagedProject(ctx, project.ID, target.OwnerID, target.TeamID); err != nil {
-		writeStoreError(w, err, "project not found", taken)
-		return
+		return err
 	}
 	over, _, err := s.overStorage(ctx, target)
 	if err != nil || over {
 		if rerr := s.store.MoveManagedProject(context.WithoutCancel(ctx), project.ID, project.OwnerID, project.TeamID); rerr != nil {
 			s.logger.Warn("project move rollback failed", "project", project.ID, "error", rerr)
 		}
-		if err != nil {
-			writeError(w, 500, err.Error())
-		} else {
-			writeErrorCode(w, http.StatusRequestEntityTooLarge, errStorageLimit, "the project does not fit into the storage limit there")
-		}
-		return
+		return cmp.Or(err, errNoRoom)
 	}
 	for _, p := range []domain.ManagedProject{project, target} {
 		s.dropStorageCache(ctx, p.Holder())
@@ -240,11 +250,11 @@ func (s *Server) moveManagedProject(w http.ResponseWriter, r *http.Request) {
 			if p.TeamID == project.TeamID {
 				action = "managed_project.team_remove"
 			}
-			s.auditIn(ctx, p.TeamID, user, action, "managed_project", project.ID, "success", map[string]any{"name": domain.BCEProjectLabel(project.Name, project.Branch)})
+			s.auditIn(ctx, p.TeamID, by, action, "managed_project", project.ID, "success", map[string]any{"name": domain.BCEProjectLabel(project.Name, project.Branch)})
 		}
 	}
-	s.events.Publish("project.published", map[string]any{"user_id": user.ID, "project_id": project.ID})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.events.Publish("project.published", map[string]any{"user_id": by.ID, "project_id": project.ID})
+	return nil
 }
 
 // ---- usage ----
@@ -287,7 +297,7 @@ func (s *Server) teamUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	days, _ := strconv.Atoi(r.URL.Query().Get("days"))
 	if days < 1 || days > teamUsageMaxDays {
-		days = 30
+		days = teamUsageDays
 	}
 	rows, err := s.store.TeamUsage(r.Context(), t.ID, days)
 	if err != nil {
@@ -312,21 +322,6 @@ func (s *Server) teamUsage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"usage": rows, "by_member": byMember})
 }
 
-func (s *Server) teamAudit(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.team(w, r, teamManagers, true)
-	if !ok {
-		return
-	}
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	events, err := s.store.ListTeamAudit(r.Context(), t.ID, auditPageSize+1, max(offset, 0))
-	if err != nil {
-		writeError(w, 500, err.Error())
-		return
-	}
-	more := len(events) > auditPageSize
-	writeJSON(w, http.StatusOK, map[string]any{"events": events[:min(len(events), auditPageSize)], "more": more})
-}
-
 // ---- teams ----
 
 type teamView struct {
@@ -334,6 +329,10 @@ type teamView struct {
 	StorageBytes int64 `json:"storage_bytes"`
 	// StorageLimit is the limit that applies, the team's own or the default.
 	StorageLimit int `json:"storage_limit"`
+	// Searches and Enhances are those of the last teamUsageDays days, counted
+	// for administrators of the deployment.
+	Searches int64 `json:"searches"`
+	Enhances int64 `json:"enhances"`
 }
 
 // listTeams gives the caller's teams, or with ?all=1 every team to an
@@ -353,6 +352,21 @@ func (s *Server) listTeams(w http.ResponseWriter, r *http.Request) {
 	out, def := make([]teamView, len(teams)), s.defaultTeamStorageMB(ctx)
 	for i, t := range teams {
 		out[i] = teamView{Team: t, StorageBytes: s.userStorageBytes(ctx, t.ID), StorageLimit: cmp.Or(t.StorageLimitMB, def)}
+		if !all {
+			continue
+		}
+		rows, err := s.store.TeamUsage(ctx, t.ID, teamUsageDays)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		for _, u := range rows {
+			if u.Endpoint == "enhance" {
+				out[i].Enhances += u.Count
+			} else {
+				out[i].Searches += u.Count
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"teams": out})
 }

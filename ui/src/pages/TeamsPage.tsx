@@ -51,12 +51,14 @@ export function TeamsPage({auth,onTeams}:{auth:AuthState;onTeams:()=>Promise<voi
     {!list.data.length?<Empty title={t('No teams yet.')} text={t('Members of a team share its cloud projects and repositories.')}/>
     :<div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Teams')}>
       <table className="data-table fixed-table card-table teams-table">
-        <thead><tr><th>{t('Name')}</th><th>{t('Owner')}</th><th className="num">{t('Members')}</th><th className="num">{t('Projects')}</th><th>{t('Storage')}</th><th/></tr></thead>
+        <thead><tr><th>{t('Name')}</th><th>{t('Owner')}</th><th className="num wide-only">{t('Members')}</th><th className="num wide-only">{t('Projects')}</th><th className="num wide-only">{t('Searches, 30 days')}</th><th className="num wide-only">{t('Enhancements, 30 days')}</th><th>{t('Storage')}</th><th/></tr></thead>
         <tbody>{pager.paged.map(v=><tr key={v.id}>
           <td className="c-main"><strong className="cut" title={v.name}>{v.name}</strong></td>
           <td className="c-side" title={v.owner_name}>{v.owner_name}</td>
           <td className="num wide-only">{v.members}</td>
           <td className="num wide-only">{v.projects}</td>
+          <td className="num wide-only">{v.searches.toLocaleString('en')}</td>
+          <td className="num wide-only">{v.enhances.toLocaleString('en')}</td>
           <td className="c-meta">{bytes(v.storage_bytes)} / {bytes(v.storage_limit*1048576)}</td>
           <td className="c-act"><RowActions items={[
             {label:t('Members'),icon:<Users/>,onAction:()=>setOpened(v.id)},

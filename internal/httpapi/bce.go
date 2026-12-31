@@ -267,6 +267,13 @@ func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "ingest_bytes", Value: rawBytes, Timestamp: now})
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "ingest_blobs", Value: float64(len(req.Blobs)), Timestamp: now})
 	}
+	fresh := []string{}
+	for _, name := range names {
+		if !held[name] {
+			fresh = append(fresh, name)
+		}
+	}
+	s.noteUploads(r.Context(), currentUser(r).ID, fresh)
 	s.indexer.EnsureEmbeddingsAsync(req.ProjectName, names)
 	// Restricted tokens push managed projects only; they never create the
 	// MCP placeholder row a project_name would otherwise announce.

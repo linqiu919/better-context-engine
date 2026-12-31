@@ -56,6 +56,7 @@ type Server struct {
 	loginFails     map[string]failEntry
 	regCodes       map[string]regCodeEntry
 	passkeyData    map[string]webauthn.SessionData
+	recentUploads  map[string]recentUploads // by user
 	redis          *redis.Client
 	cacheCipher    cipher.AEAD
 	redisDownUntil time.Time
@@ -146,6 +147,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 		loginFails:     map[string]failEntry{},
 		regCodes:       map[string]regCodeEntry{},
 		passkeyData:    map[string]webauthn.SessionData{},
+		recentUploads:  map[string]recentUploads{},
 		passkeys:       newPasskeys(cfg.PublicURL),
 		cacheCipher:    searchCacheCipher(cfg.EncryptionKey),
 		redis:          newRedisClient(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB),
@@ -243,6 +245,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("DELETE /api/v1/teams/{id}/api-tokens/{token}", s.revokeTeamAPIToken)
 	api.HandleFunc("GET /api/v1/teams/{id}/usage", s.teamUsage)
 	api.HandleFunc("GET /api/v1/teams/{id}/audit", s.teamAudit)
+	api.HandleFunc("GET /api/v1/teams/{id}/audit/export", s.exportTeamAudit)
 	api.HandleFunc("GET /api/v1/rules", s.listRules)
 	api.HandleFunc("POST /api/v1/rules", s.createRule)
 	api.HandleFunc("GET /api/v1/rules/files", s.ruleFiles)
@@ -300,6 +303,8 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/admin/users", s.adminOnly(s.adminCreateUser))
 	api.HandleFunc("PATCH /api/v1/admin/users/{id}", s.adminOnly(s.adminUpdateUser))
 	api.HandleFunc("POST /api/v1/admin/users/{id}/reset-quota", s.adminOnly(s.adminResetQuota))
+	api.HandleFunc("GET /api/v1/admin/users/{id}/handover", s.adminOnly(s.getHandover))
+	api.HandleFunc("POST /api/v1/admin/users/{id}/handover", s.adminOnly(s.handOver))
 	api.HandleFunc("GET /api/v1/admin/settings/quota", s.adminOnly(s.getQuotaSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/quota", s.adminOnly(s.updateQuotaSettings))
 	api.HandleFunc("GET /api/v1/admin/repositories", s.adminOnly(s.adminRepositories))
@@ -330,6 +335,9 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("PATCH /api/v1/admin/announcements/{id}", s.adminOnly(s.adminUpdateAnnouncement))
 	api.HandleFunc("DELETE /api/v1/admin/announcements/{id}", s.adminOnly(s.adminDeleteAnnouncement))
 	api.HandleFunc("GET /api/v1/admin/audit-log", s.adminOnly(s.auditLog))
+	api.HandleFunc("GET /api/v1/admin/audit-log/export", s.adminOnly(s.exportAudit))
+	api.HandleFunc("GET /api/v1/admin/settings/audit", s.adminOnly(s.getAuditSettings))
+	api.HandleFunc("PATCH /api/v1/admin/settings/audit", s.adminOnly(s.updateAuditSettings))
 	api.HandleFunc("GET /api/v1/admin/model-calls", s.adminOnly(s.modelCalls))
 	api.HandleFunc("GET /api/v1/admin/model-calls/export", s.adminOnly(s.exportModelCalls))
 	api.HandleFunc("GET /api/v1/admin/model-calls/{id}", s.adminOnly(s.modelCall))
@@ -506,6 +514,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clearLoginFailures(r.Context(), req.Username)
+	if s.refuseOtherLogin(w, r, user) {
+		_ = s.auth.Logout(r.Context(), raw)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
 	s.audit(r.Context(), user, "auth.login", "user", user.ID, "success", nil)
 	writeJSON(w, http.StatusOK, s.accountView(r.Context(), user, session))

@@ -169,7 +169,7 @@ func TestDeleteBranchIndex(t *testing.T) {
 		t.Fatalf("main lost its content: %q", text)
 	}
 
-	events, err := st.ListAudit(t.Context(), 50, 0)
+	events, err := st.ListAudit(t.Context(), domain.AuditFilter{Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
