@@ -50,6 +50,8 @@ type Memory struct {
 	gitLease       map[string]time.Time                    // project ID -> active worker lease
 	modelCalls     []domain.ModelCall                      // oldest first, see memoryModelCalls
 	teams          map[string]*memoryTeam
+	rules          map[string]*memoryRule
+	ruleSources    map[string]domain.RuleSource
 	repoKeys       map[string]string                       // userID + "\x00" + bceKey -> BCEProjectRef.RepoKey
 }
 
@@ -65,7 +67,7 @@ func NewMemory() *Memory {
 		announces: map[string]domain.Announcement{}, annDismiss: map[string]string{},
 		apiTokens: map[string]domain.APIToken{}, passkeys: map[string]domain.Passkey{}, managed: map[string]domain.ManagedProject{},
 		managedGit: map[string]domain.ManagedProjectGit{}, managedGitRuns: map[string][]domain.ManagedGitSyncRun{},
-		gitLease: map[string]time.Time{}, teams: map[string]*memoryTeam{}, repoKeys: map[string]string{},
+		gitLease: map[string]time.Time{}, teams: map[string]*memoryTeam{}, rules: map[string]*memoryRule{}, ruleSources: map[string]domain.RuleSource{}, repoKeys: map[string]string{},
 	}
 }
 

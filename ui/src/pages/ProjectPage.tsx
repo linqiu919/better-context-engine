@@ -2,9 +2,9 @@ import { useMemo, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { BookOpen, Clock, Folder, RefreshCw, Settings, Trash2 } from '../icons'
 import { api, jsonBody } from '../api'
-import type { Overview, ProjectRow, Team } from '../types'
+import type { Overview, ProjectRow, RuleList, Team } from '../types'
 import { useI18n } from '../i18n'
-import { isManager, projectPath, type ProjectTab } from '../nav'
+import { importPath, isManager, projectPath, type ProjectTab } from '../nav'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { Empty } from '../components/Empty'
 import { GitSyncModal, WebhookRevealModal } from '../components/GitSyncModal'
@@ -16,6 +16,7 @@ import { ProjectFilesDrawer } from '../components/ProjectFilesDrawer'
 import { ProjectGuideModal } from '../components/ProjectGuideModal'
 import { BranchMeta, RowStatus, SourceBadge, StatusText } from '../components/ProjectMeta'
 import { RowActions, type RowAction } from '../components/RowMenu'
+import { RulesBoard } from '../components/RulesBoard'
 import { SettingRow, Toggle } from '../components/SettingRow'
 import { Tabs } from '../components/Tabs'
 import { useLeaving } from '../hooks/useLeaving'
@@ -23,6 +24,7 @@ import { useResource, waiting, type Resource } from '../hooks/useResource'
 import { bytes, formatRecent, projectLabel } from '../lib/format'
 import { idleBranches } from '../lib/idleBranches'
 import { groupStatus, isManaged, rowApi, rowKey, withRows, type ProjectList } from '../lib/projects'
+import { activeCount, projectOf, rulesOfProject } from '../lib/rules'
 import { SearchPanel } from './SearchPanel'
 
 const DELETE_TEXT={
@@ -33,12 +35,15 @@ const DELETE_TEXT={
 
 // ProjectPage is one project: its indexed branches, a retrieval test and its
 // settings. team is the one whose space is open, teams are all of the user's.
-export function ProjectPage({name,tab:asked,list,teams,team,refresh,onNavigate}:{name:string;tab:ProjectTab;list:Resource<ProjectList>&{data:ProjectList};teams:Team[];team?:Team;refresh:number;onNavigate:(path:string)=>void}){
+export function ProjectPage({name,tab:asked,list,rules:ruleList,teams,team,refresh,onNavigate}:{name:string;tab:ProjectTab;list:Resource<ProjectList>&{data:ProjectList};rules:Resource<RuleList>;teams:Team[];team?:Team;refresh:number;onNavigate:(path:string)=>void}){
   const {t,language}=useI18n()
   const {canManage}=list.data,tab=asked==='settings'&&!canManage?'':asked
   const project=list.data.projects.find(p=>p.name===name)
   const idleDays=useMemo(()=>new Map(idleBranches(list.data.rows).map(b=>[b.project,b.days])),[list.data])
   const overview=useResource(()=>team?Promise.resolve(null):api<Overview>('/api/v1/overview?scope=me'),[refresh,team?.id])
+  const [writing,setWriting]=useState(false)
+  const ruleProject=useMemo(()=>project&&ruleList.data?projectOf(ruleList.data,name,project.rows):undefined,[project,ruleList.data,name])
+  const rules=useMemo(()=>ruleList.data?rulesOfProject(ruleList.data,ruleProject):[],[ruleList.data,ruleProject])
   const table=useLeaving<HTMLTableSectionElement>()
   const [files,setFiles]=useState<ProjectRow|null>(null)
   const [guide,setGuide]=useState<ProjectRow|null>(null)
@@ -91,10 +96,12 @@ export function ProjectPage({name,tab:asked,list,teams,team,refresh,onNavigate}:
   const searches=overview.data?.project_searches?.find(p=>p.name===name)?.count||0
   return <>
     <PageHeader title={name} status={status&&<StatusText status={status}/>}
-      actions={<Button auto scale={.7} onClick={()=>cloud?setGuide(cloud):window.open('#mcp','_blank','noopener')}>{t('How to connect')}</Button>}
-      tabs={<Tabs value={tab} label={name} onChange={next=>onNavigate(projectPath(name,next))} items={[{key:'',label:t('Code')},{key:'search',label:t('Retrieval test')},...canManage?[{key:'settings' as const,label:t('Settings')}]:[]]}/>}/>
+      actions={tab==='rules'?<><Button auto scale={.7} onClick={()=>onNavigate(importPath(ruleProject?.id))}>{t('Import')}</Button><Button auto scale={.7} type="secondary" onClick={()=>setWriting(true)}>{t('New rule')}</Button></>
+        :<Button auto scale={.7} onClick={()=>cloud?setGuide(cloud):window.open('#mcp','_blank','noopener')}>{t('How to connect')}</Button>}
+      tabs={<Tabs value={tab} label={name} onChange={next=>onNavigate(projectPath(name,next))} items={[{key:'',label:t('Code')},{key:'search',label:t('Retrieval test')},{key:'rules',label:`${t('Rules')} ${activeCount(rules)}`},...canManage?[{key:'settings' as const,label:t('Settings')}]:[]]}/>}/>
     {error&&<p className="form-error">{error}</p>}
     {tab==='search'?<SearchPanel key={name} projects={rows}/>
+    :tab==='rules'?ruleList.data?<RulesBoard key={name} list={ruleList.data} rules={rules} project={ruleProject} teamID={team?.id} creating={writing} onCreating={setWriting} onChanged={ruleList.reload}/>:<LoadError error={ruleList.error} onRetry={ruleList.reload}/>
     :tab==='settings'?<>
       <Panel title={t('Protection')} sub={rows.some(p=>!isManaged(p))?t('Protected branches cannot be deleted by agents. You can still delete them here.'):undefined} flush>
         {rows.filter(p=>!isManaged(p)).map(p=><SettingRow key={rowKey(p)} inline label={label(p)} hint={p.branch_protected?t('Protected by default'):undefined}>

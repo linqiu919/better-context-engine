@@ -172,6 +172,7 @@ type Service struct {
 
 	tfCache         tfLRU
 	queryEmbedCache queryLRU[[]float32]
+	ruleVectorCache queryLRU[[]float32]
 	expansions      expansionPool
 	enhancements    enhancePool
 

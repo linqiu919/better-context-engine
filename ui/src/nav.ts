@@ -57,8 +57,9 @@ export function openSections({user,team_mode}:AuthState,team?:Team):{personal:Se
 const allSections=[...personalSections,...teamSections,...platformSections]
 export const sectionOf=(key:SectionKey)=>allSections.find(s=>s.key===key)!
 
-export type ProjectTab=''|'search'|'settings'
-export type Route={view:'overview'}|{view:'projects'}|{view:'project';name:string;tab:ProjectTab}|{view:'settings';section:SectionKey;tab:string}
+const PROJECT_TABS=['search','rules','settings'] as const
+export type ProjectTab=''|typeof PROJECT_TABS[number]
+export type Route={view:'overview'}|{view:'projects'}|{view:'project';name:string;tab:ProjectTab}|{view:'rules'}|{view:'rule-import';project:string;file:string}|{view:'settings';section:SectionKey;tab:string}
 
 // Addresses from before 0.6.0, so bookmarks keep working.
 const MOVED:Record<string,string>={
@@ -69,11 +70,15 @@ const MOVED:Record<string,string>={
 // parsePath reads a console address (the hash without '#'); null means it is
 // not one.
 export function parsePath(path:string):Route|null{
-  const [view,first='',second='']=(MOVED[path]||path).split('/')
+  const [view,first='',second='',third='']=(MOVED[path]||path).split('/')
   if(view==='overview'&&!first)return {view}
   if(view==='projects'){
     if(!first)return {view}
-    try{return {view:'project',name:decodeURIComponent(first),tab:second==='search'||second==='settings'?second:''}}catch{return {view}}
+    try{return {view:'project',name:decodeURIComponent(first),tab:PROJECT_TABS.find(tab=>tab===second)||''}}catch{return {view}}
+  }
+  if(view==='rules'){
+    if(first!=='import')return {view}
+    try{return {view:'rule-import',project:decodeURIComponent(second),file:decodeURIComponent(third)}}catch{return {view}}
   }
   if(view==='settings'){
     const section=allSections.find(s=>s.key===(first||'profile'))
@@ -83,7 +88,10 @@ export function parsePath(path:string):Route|null{
 }
 export const projectPath=(name:string,tab:ProjectTab='')=>`projects/${encodeURIComponent(name)}${tab&&`/${tab}`}`
 export const settingsPath=(section:SectionKey,tab='')=>`settings/${section}${tab&&`/${tab}`}`
-export const pathOf=(r:Route)=>r.view==='project'?projectPath(r.name,r.tab):r.view==='settings'?settingsPath(r.section,r.tab):r.view
+// importPath opens the import of rules, already reading the file when one of a
+// project (by its ID among the projects rules can be for) is given.
+export const importPath=(project='',file='')=>['rules/import',project,file].filter(Boolean).map((part,i)=>i?encodeURIComponent(part):part).join('/')
+export const pathOf=(r:Route)=>r.view==='rule-import'?importPath(r.project,r.file):r.view==='project'?projectPath(r.name,r.tab):r.view==='settings'?settingsPath(r.section,r.tab):r.view
 
 // configTab tells which part of the system configuration a route edits. These
 // parts share one draft and one save bar.

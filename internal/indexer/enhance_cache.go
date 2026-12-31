@@ -38,7 +38,7 @@ func (s *Service) enhanceKey(ctx context.Context, cfg EnhanceConfig, snapshotID,
 	raw, _ := json.Marshal([]any{
 		snapshotID, s.RetrievalConfigFingerprint(ctx),
 		cfg.URL, cfg.Model, cfg.Providers, cfg.Reasoning, cfg.EnhancerOverrides,
-		history, prompt,
+		history, prompt, rulesFrom(ctx),
 	})
 	digest := sha256.Sum256(raw)
 	return string(digest[:])

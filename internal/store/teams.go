@@ -24,6 +24,7 @@ type sqlConn interface {
 }
 
 type sharedSQL struct {
+	cipher textCipher
 	conn func() sqlConn // for reads
 	tx   func(context.Context, func(sqlConn) error) error
 }
@@ -175,8 +176,10 @@ func (s sharedSQL) DeleteTeam(ctx context.Context, id string) error {
 		if _, err := c.exec(ctx, `UPDATE api_tokens SET revoked_at=$2 WHERE team_id=$1 AND revoked_at IS NULL`, id, time.Now()); err != nil {
 			return err
 		}
-		_, err = c.exec(ctx, `DELETE FROM team_usage WHERE team_id=$1`, id)
-		return err
+		if _, err = c.exec(ctx, `DELETE FROM team_usage WHERE team_id=$1`, id); err != nil {
+			return err
+		}
+		return deleteTeamRules(ctx, c, id)
 	})
 }
 
@@ -465,6 +468,7 @@ func (m *Memory) DeleteTeam(_ context.Context, id string) error {
 			}
 		}
 		delete(m.teams, id)
+	m.deleteTeamRules(id)
 		now := time.Now()
 		for key, t := range m.apiTokens {
 			if t.TeamID == id && t.RevokedAt == nil {

@@ -357,6 +357,7 @@ type Store interface {
 	ModelCallUsage(context.Context) (domain.ModelCallUsage, error)
 
 	TeamStore
+	RuleStore
 
 	// Announcements are admin-published console notices, newest first.
 	// LatestAnnouncement returns ErrNotFound when none exist. A dismissal
@@ -436,6 +437,28 @@ type TeamStore interface {
 	RecordTeamUsage(ctx context.Context, teamID, userID, endpoint string) error
 	TeamUsage(ctx context.Context, teamID string, days int) ([]domain.TeamUsageRow, error)
 	ListTeamAudit(ctx context.Context, teamID string, limit, offset int) ([]domain.AuditEvent, error)
+}
+
+// RuleStore persists development rules. Unknown rules are ErrNotFound.
+type RuleStore interface {
+	// ListRules returns the rules that belong to anyone in the filter, oldest
+	// first, with their uses.
+	ListRules(context.Context, domain.RuleFilter) ([]domain.DevRule, error)
+	RuleByID(ctx context.Context, id string) (domain.DevRule, error)
+	// SaveRules stores rules together with the file they come from, all or
+	// none, and keeps each as a version. Version 1 creates a rule; a higher one
+	// replaces the version before it and is ErrConflict when another change
+	// came first. Who a rule belongs to never changes.
+	SaveRules(ctx context.Context, rules []domain.DevRule, source *domain.RuleSource) error
+	SetRuleStatus(ctx context.Context, id, status string) error
+	DeleteRule(ctx context.Context, id string) error
+	// RuleVersions returns the newest first; ChangedBy is a username.
+	RuleVersions(ctx context.Context, id string) ([]domain.RuleVersion, error)
+	RecordRuleUses(ctx context.Context, ids []string) error
+	// RuleUses counts the last 30 days, by day.
+	RuleUses(ctx context.Context, id string) (map[string]int64, error)
+	// RuleSources returns the files that still have rules.
+	RuleSources(ctx context.Context, teamIDs []string, userID string, org bool) ([]domain.RuleSource, error)
 }
 
 var (

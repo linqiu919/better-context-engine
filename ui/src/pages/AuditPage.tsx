@@ -30,6 +30,7 @@ const TEAM_ACTIONS:Record<string,string>={
   'managed_project.create':'Created a cloud project','managed_project.publish':'Published a version','managed_project.delete':'Deleted a cloud project',
   'managed_project.sync':'Started a sync','managed_project.git_update':'Changed the sync settings','managed_project.git_sync':'Started a sync',
   'managed_project.team_add':'Moved a project into the team','managed_project.team_remove':'Moved a project out of the team',
+  'rule.create':'Added a rule','rule.update':'Changed a rule','rule.status':'Published or turned off a rule','rule.delete':'Deleted a rule','rule.import':'Imported rules',
   'api_token.create':'Created a token','api_token.revoke':'Revoked a token',
 }
 

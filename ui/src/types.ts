@@ -43,6 +43,30 @@ export type TeamRepo = { id:string; name:string; created_at:string; keys:{key:st
 // TeamUsageRow: user_id is empty for the team's own tokens, and for everyone
 // when the caller may not see who called.
 export type TeamUsageRow = { day:string; user_id:string; username:string; endpoint:string; count:number }
+export type RuleTrigger = 'always' | 'topic' | 'files' | 'manual'
+export type RuleStatus = 'draft' | 'active' | 'disabled'
+export type RuleScope = 'org' | 'team' | 'project' | 'user'
+export type RuleSettings = { title:string; body:string; trigger:RuleTrigger; must:boolean; paths?:string[]; topics?:string[]; reason?:string; origin?:string }
+// project_key and project (its name) are set for the rules of one project; uses
+// counts the last 30 days.
+export type DevRule = RuleSettings & { id:string; scope:RuleScope; team_id?:string; project_key?:string; project?:string; status:RuleStatus; version:number; created_at:string; updated_at:string; uses:number; can_edit:boolean; tokens:number }
+// RuleProject is a repository or cloud project rules can be for. keys are what
+// it is known by in rules; workspaces (names) and cloud (IDs) are the user's
+// projects behind it. files: instruction files can be read from it.
+export type RuleProject = { id:string; label:string; team_id?:string; keys:string[]; workspaces:string[]; cloud:string[]; can_edit:boolean; files:boolean }
+export type RuleList = { rules:DevRule[]; projects:RuleProject[]; teams:{id:string;name:string;can_edit:boolean}[]; org:boolean; can_edit_org:boolean }
+export type RuleVersion = RuleSettings & { version:number; changed_by:string; created_at:string }
+export type RuleDetail = { rule:DevRule; versions:RuleVersion[]; uses:Record<string,number> }
+// RuleMatch: detail is the file or description that matched; without full only
+// the title is given.
+export type RuleMatch = { id:string; reason:RuleTrigger; detail?:string; full:boolean }
+// RuleDraft is a rule found in a document, taken from the lines from-to. other
+// is the existing rule problem is about.
+export type RuleDraft = RuleSettings & { from:number; to:number; problem?:'vague'|'duplicate'|'conflict'; note?:string; other?:string }
+export type RuleDocument = { name:string; text:string; hash:string; drafts:RuleDraft[]; by_model:boolean }
+// RuleSource is an imported file whose content is different now; ref is the
+// RuleProject it is in.
+export type RuleSource = { id:string; scope:RuleScope; team_id?:string; ref:string; path:string; project:string }
 export type ProjectDirStat = { path:string; file_count:number; size_bytes:number; noisy?:boolean; note?:string }
 export type ProjectFileStat = { path:string; size_bytes:number; chunk_count:number; embedded_count:number; noisy?:boolean; noise_reason?:string }
 export type ProjectInspect = { snapshot_id:string; model_id:string; file_count:number; storage_bytes:number; chunk_count:number; embedded_count:number; noisy_files:number; noisy_bytes:number; unembedded_count:number; ignore_patterns?:string[]; directories:ProjectDirStat[]; files:ProjectFileStat[] }

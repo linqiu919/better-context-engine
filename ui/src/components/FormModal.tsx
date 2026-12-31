@@ -4,7 +4,7 @@ import { useI18n } from '../i18n'
 
 // FormModal is a dialog with fields. While onSubmit runs it cannot be closed,
 // and what goes wrong is shown above the buttons; the caller closes it.
-export function FormModal({title,target,text,submitLabel,disabled,onClose,onSubmit,children}:{title:string;target?:string;text?:string;submitLabel:string;disabled?:boolean;onClose:()=>void;onSubmit:()=>Promise<void>;children:React.ReactNode}){
+export function FormModal({title,target,text,submitLabel,disabled,wide,onClose,onSubmit,children}:{title:string;target?:string;text?:string;submitLabel:string;disabled?:boolean;wide?:boolean;onClose:()=>void;onSubmit:()=>Promise<void>;children:React.ReactNode}){
   const {t}=useI18n()
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
@@ -16,7 +16,7 @@ export function FormModal({title,target,text,submitLabel,disabled,onClose,onSubm
     setBusy(true);setError('')
     try{await onSubmit()}catch(err){setError(t((err as Error).message));setBusy(false)}
   }
-  return <div className="modal-backdrop" onClick={cancel}><form className="modal-card" role="dialog" aria-modal="true" aria-label={title} onClick={e=>e.stopPropagation()} onSubmit={submit}>
+  return <div className="modal-backdrop" onClick={cancel}><form className={`modal-card${wide?' wide':''}`} role="dialog" aria-modal="true" aria-label={title} onClick={e=>e.stopPropagation()} onSubmit={submit}>
     <h3>{title}</h3>
     {target&&<p className="modal-target">{target}</p>}
     {text&&<p className="modal-text">{text}</p>}

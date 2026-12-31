@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { api, jsonBody } from './api'
-import type { Announcement } from './types'
-import { Bell, Box, ChevronLeft, Menu, PieChart, Search } from './icons'
+import type { Announcement, RuleList } from './types'
+import { Bell, BookOpen, Box, ChevronLeft, Menu, PieChart, Search } from './icons'
 import { Markdown } from './Markdown'
 import { useI18n } from './i18n'
 import { configTab, openSections, parsePath, pathOf, projectPath, settingsPath } from './nav'
@@ -23,6 +23,8 @@ import { useResource, waiting } from './hooks/useResource'
 import { OverviewPage } from './pages/OverviewPage'
 import { ProjectPage } from './pages/ProjectPage'
 import { ProjectsPage } from './pages/ProjectsPage'
+import { RuleImportPage } from './pages/RuleImportPage'
+import { RulesPage } from './pages/RulesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TeamOverviewPage } from './pages/TeamOverviewPage'
 import { WelcomePage } from './pages/WelcomePage'
@@ -49,6 +51,7 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   const [chosen,setChosen]=useState(()=>localStorage.getItem(SPACE_KEY)||'')
   const space=auth.team_mode&&teams.some(v=>v.id===chosen)?chosen:''
   const projects=useResource(()=>loadProjects(space),[refresh,space])
+  const rules=useResource(()=>api<RuleList>('/api/v1/rules'),[refresh])
   const [creatingTeam,setCreatingTeam]=useState(false)
   // Teams change by what others do, too: whoever cannot open one any more gets
   // their own space back.
@@ -78,7 +81,7 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   const onDirty=useCallback((dirty:boolean)=>{unsaved.current=dirty},[])
   const current=useRef(route);current.current=route
   const [leaving,setLeaving]=useState<Route|null>(null)
-  const loses=(next:Route)=>unsaved.current&&pathOf(next)!==pathOf(current.current)&&!configTab(next)
+  const loses=(next:Route)=>unsaved.current&&pathOf(next)!==pathOf(current.current)&&!(configTab(next)&&configTab(current.current))
   useEffect(()=>{const onHash=()=>{
     const next=parsePath(location.hash.slice(1))
     if(!next)return
@@ -139,7 +142,7 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   },[onExpired])
 
   if(auth.choose_usage)return <WelcomePage user={auth.user} onDone={()=>void updateTeams({choose_usage:false})}/>
-  if(waiting(projects))return <div className="center"><Loading/></div>
+  if(waiting(projects,rules))return <div className="center"><Loading/></div>
   if(!projects.data)return <div className="center"><LoadError error={projects.error} onRetry={projects.reload}/></div>
   const team=teams.find(v=>v.id===projects.data!.space)
   // Settings the user may not open, or those of a team outside its space, show
@@ -160,6 +163,7 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
           <NavList active={path}>
             <NavItem label={t('Overview')} icon={PieChart} active={shown.view==='overview'} {...go('overview')}/>
             <NavItem label={t('Projects')} icon={Box} active={shown.view==='projects'} {...go('projects')}/>
+            <NavItem label={t('Rules')} icon={BookOpen} active={shown.view==='rules'||shown.view==='rule-import'} {...go('rules')}/>
             {list.data.projects.length>0&&<span className="nav-label">{t('Recent projects')}</span>}
             {list.data.projects.slice(0,RECENT).map(p=><NavItem key={p.name} label={p.name} active={shown.view==='project'&&shown.name===p.name} {...go(projectPath(p.name))}/>)}
           </NavList>
@@ -173,8 +177,10 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
       <ErrorBoundary resetKey={path+list.data.space}>
         {shown.view==='settings'?<SettingsPage key={list.data.space} route={shown} auth={auth} team={team} refresh={refresh} onAccount={onAccount} onTeams={updateTeams} onNavigate={navigate} onDirty={onDirty}/>
         :<div className={`page-container page-${shown.view}${shown.view==='project'&&shown.tab==='search'?' page-search':''}`}>
-          {shown.view==='projects'?<ProjectsPage key={list.data.space} list={list} team={team} onNavigate={navigate}/>
-          :shown.view==='project'?<ProjectPage key={shown.name} name={shown.name} tab={shown.tab} list={list} teams={teams} team={team} refresh={refresh} onNavigate={navigate}/>
+          {shown.view==='projects'?<ProjectsPage key={list.data.space} list={list} rules={rules.data} team={team} onNavigate={navigate}/>
+          :shown.view==='project'?<ProjectPage key={shown.name} name={shown.name} tab={shown.tab} list={list} rules={rules} teams={teams} team={team} refresh={refresh} onNavigate={navigate}/>
+          :shown.view==='rules'?<RulesPage key={list.data.space} rules={rules} team={team} refresh={refresh} onNavigate={navigate}/>
+          :shown.view==='rule-import'?<RuleImportPage key={path} rules={rules} team={team} project={shown.project} file={shown.file} onNavigate={navigate} onDirty={onDirty}/>
           :team?<TeamOverviewPage key={team.id} team={team} list={list.data} refresh={refresh} onNavigate={navigate}/>
           :<OverviewPage refresh={refresh} list={list.data} missingCalls={auth.model_calls_missing} onNavigate={navigate}/>}
         </div>}

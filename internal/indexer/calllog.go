@@ -31,14 +31,16 @@ const (
 	callRerank    = "rerank"
 	callLLM       = "llm"
 
-	purposeQuery     = "query_embedding"
-	purposeCode      = "code_embedding"
-	purposeRerank    = "rerank"
-	purposeEnhance   = "enhance"
-	purposeExpand    = "expand"
-	purposeDecompose = "decompose"
-	purposeSummary   = "summary"
-	purposeTest      = "model_test"
+	purposeQuery      = "query_embedding"
+	purposeCode       = "code_embedding"
+	purposeRerank     = "rerank"
+	purposeEnhance    = "enhance"
+	purposeExpand     = "expand"
+	purposeDecompose  = "decompose"
+	purposeSummary    = "summary"
+	purposeRuleMatch  = "rule_match"
+	purposeRuleImport = "rule_import"
+	purposeTest       = "model_test"
 )
 
 // CallKinds are the values of domain.ModelCall.Kind.

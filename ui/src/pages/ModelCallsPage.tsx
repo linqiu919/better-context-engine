@@ -21,6 +21,7 @@ import { ModelLogModal, SETTINGS_PATH } from './ModelLogModal'
 const PURPOSES:Record<string,string>={
   query_embedding:'Embed the question',code_embedding:'Embed code',rerank:'Rerank results',expand:'Expand search terms',
   decompose:'Split the question',summary:'Summarize code',enhance:'Enhance prompt',model_test:'Test model',
+  rule_match:'Match rules to the task',rule_import:'Split a document into rules',
 }
 const KINDS=[['','All types'],['embedding','Embedding model'],['rerank','Reranker model'],['llm','Language model']] as const
 const RESULTS=[['','All results'],['failed','Not successful'],['rate_limited','rate_limited'],['timeout','timeout']] as const

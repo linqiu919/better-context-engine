@@ -327,6 +327,9 @@ func (s *Service) enhancePrompt(ctx context.Context, cfg EnhanceConfig, snapshot
 	} else {
 		userContent = "Original prompt to enhance:\n" + prompt
 	}
+	if rules := rulesFrom(ctx); rules != "" {
+		userContent = "The enhanced prompt must respect these development rules and name those that matter for it:\n" + rules + "\n\n" + userContent
+	}
 	messages = append(messages, map[string]string{"role": "user", "content": userContent})
 
 	url := strings.TrimSuffix(cfg.URL, "/")

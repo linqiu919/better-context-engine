@@ -98,7 +98,7 @@ func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string, blob
 		stopCtx:      stopCtx,
 		stopCancel:   stopCancel,
 	}
-	p.sharedSQL = sharedSQL{conn: func() sqlConn { return pgConn{db} }, tx: p.sharedTx}
+	p.sharedSQL = sharedSQL{cipher: p.textCipher, conn: func() sqlConn { return pgConn{db} }, tx: p.sharedTx}
 	if err := p.migrate(ctx); err != nil {
 		stopCancel()
 		_ = bgDB.Close()
@@ -2731,6 +2731,12 @@ CREATE TABLE IF NOT EXISTS team_repo_keys (team_id text NOT NULL, repo_key text 
 CREATE INDEX IF NOT EXISTS team_repo_keys_key_idx ON team_repo_keys(repo_key);
 CREATE INDEX IF NOT EXISTS team_repo_keys_repo_idx ON team_repo_keys(repo_id);
 CREATE TABLE IF NOT EXISTS team_usage (team_id text NOT NULL, user_id text NOT NULL, day text NOT NULL, endpoint text NOT NULL, calls bigint NOT NULL DEFAULT 0, PRIMARY KEY(team_id,day,user_id,endpoint));
+CREATE TABLE IF NOT EXISTS dev_rules (id text PRIMARY KEY, org_id text NOT NULL DEFAULT 'org_default', scope text NOT NULL, team_id text NOT NULL DEFAULT '', user_id text NOT NULL DEFAULT '', project_key text NOT NULL DEFAULT '', project text NOT NULL DEFAULT '', status text NOT NULL, version int NOT NULL, source_id text NOT NULL DEFAULT '', content text NOT NULL, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, updated_by text NOT NULL);
+CREATE INDEX IF NOT EXISTS dev_rules_team_idx ON dev_rules(team_id) WHERE team_id <> '';
+CREATE INDEX IF NOT EXISTS dev_rules_user_idx ON dev_rules(user_id) WHERE user_id <> '';
+CREATE TABLE IF NOT EXISTS dev_rule_versions (rule_id text NOT NULL REFERENCES dev_rules(id) ON DELETE CASCADE, version int NOT NULL, content text NOT NULL, changed_by text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY(rule_id,version));
+CREATE TABLE IF NOT EXISTS dev_rule_uses (rule_id text NOT NULL REFERENCES dev_rules(id) ON DELETE CASCADE, day text NOT NULL, uses bigint NOT NULL DEFAULT 0, PRIMARY KEY(rule_id,day));
+CREATE TABLE IF NOT EXISTS dev_rule_sources (id text PRIMARY KEY, scope text NOT NULL, team_id text NOT NULL DEFAULT '', user_id text NOT NULL DEFAULT '', project_key text NOT NULL DEFAULT '', ref text NOT NULL, path text NOT NULL, hash text NOT NULL, created_by text NOT NULL, updated_at timestamptz NOT NULL);
 ALTER TABLE managed_projects ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS managed_projects_team_unique ON managed_projects(team_id,name,branch) WHERE team_id <> '';
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';

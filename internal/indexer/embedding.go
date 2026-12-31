@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"bytes"
+	"cmp"
 	"container/list"
 	"context"
 	"encoding/json"
@@ -46,7 +47,8 @@ type EmbeddingConfig struct {
 	search  bool
 	balance balanceHook
 	log     *callLog
-	attempt int // of the request being sent, for the log
+	attempt int    // of the request being sent, for the log
+	purpose string // for the log, when the kind of texts does not tell it
 }
 
 // EmbeddingDimensionsFields lists the accepted JSON field names for requesting
@@ -462,6 +464,7 @@ func embedCall(cfg EmbeddingConfig, inputs int, kind string, dims func() int) ca
 	if kind == "query" {
 		purpose = purposeQuery
 	}
+	purpose = cmp.Or(cfg.purpose, purpose)
 	return callMeta{log: cfg.log, kind: callEmbedding, purpose: purpose, model: cfg.Model, attempt: cfg.attempt, items: inputs, dims: dims}
 }
 

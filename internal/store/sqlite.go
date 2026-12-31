@@ -107,7 +107,7 @@ func NewSQLite(ctx context.Context, databaseURL, encryptionSecret string, blobCa
 		blobCacheMB = sqliteBlobCacheMB
 	}
 	s := &SQLite{textCipher: sealer, w: w, cache: newBlobCache(blobCacheMB), statsPending: map[statsKey]struct{}{}}
-	s.sharedSQL = sharedSQL{conn: func() sqlConn { return liteConn{s.r} }, tx: func(ctx context.Context, fn func(sqlConn) error) error {
+	s.sharedSQL = sharedSQL{cipher: sealer, conn: func() sqlConn { return liteConn{s.r} }, tx: func(ctx context.Context, fn func(sqlConn) error) error {
 		return s.write(ctx, func(tx *sql.Tx) error { return fn(liteConn{tx}) })
 	}}
 	if err := s.migrate(ctx); err != nil {
@@ -417,6 +417,12 @@ CREATE TABLE IF NOT EXISTS team_repo_keys (team_id TEXT NOT NULL, repo_key TEXT 
 CREATE INDEX IF NOT EXISTS team_repo_keys_key_idx ON team_repo_keys(repo_key);
 CREATE INDEX IF NOT EXISTS team_repo_keys_repo_idx ON team_repo_keys(repo_id);
 CREATE TABLE IF NOT EXISTS team_usage (team_id TEXT NOT NULL, user_id TEXT NOT NULL, day TEXT NOT NULL, endpoint TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(team_id,day,user_id,endpoint));
+CREATE TABLE IF NOT EXISTS dev_rules (id TEXT PRIMARY KEY, org_id TEXT NOT NULL DEFAULT 'org_default', scope TEXT NOT NULL, team_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', project_key TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, version INTEGER NOT NULL, source_id TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS dev_rules_team_idx ON dev_rules(team_id) WHERE team_id <> '';
+CREATE INDEX IF NOT EXISTS dev_rules_user_idx ON dev_rules(user_id) WHERE user_id <> '';
+CREATE TABLE IF NOT EXISTS dev_rule_versions (rule_id TEXT NOT NULL REFERENCES dev_rules(id) ON DELETE CASCADE, version INTEGER NOT NULL, content TEXT NOT NULL, changed_by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(rule_id,version));
+CREATE TABLE IF NOT EXISTS dev_rule_uses (rule_id TEXT NOT NULL REFERENCES dev_rules(id) ON DELETE CASCADE, day TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(rule_id,day));
+CREATE TABLE IF NOT EXISTS dev_rule_sources (id TEXT PRIMARY KEY, scope TEXT NOT NULL, team_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', project_key TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL, created_by TEXT NOT NULL, updated_at INTEGER NOT NULL);
 `
 
 // sqliteSchema keeps Postgres' table and column names. In blobs and the vector

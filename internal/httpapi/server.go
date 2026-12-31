@@ -92,6 +92,8 @@ type Server struct {
 	// token ID -> time of the last recorded use.
 	tokenTouched sync.Map
 
+	ruleSessions ruleSessions
+
 	// configJobs holds the tuning runs and daily limits of the MCP
 	// configuration tools (configtune.go).
 	configJobs configJobs
@@ -178,6 +180,8 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.Handle("POST /projects/{id}/publish", s.bceRoute(domain.ScopeIngest, s.publishManagedProject))
 	mux.Handle("POST /agents/codebase-retrieval", s.bceRoute(domain.ScopeSearch, s.bceSearch))
 	mux.Handle("POST /prompt-enhancer", s.bceRoute(domain.ScopeSearch, s.promptEnhance))
+	mux.Handle("POST /rules/load", s.bceRoute(domain.ScopeSearch, s.loadRules))
+	mux.Handle("GET /features", s.bceRoute(domain.ScopeSearch, s.features))
 	mux.Handle("/mcp", s.bceRoute(domain.ScopeConfigRead, s.newMCPHandler()))
 	// Remote Git webhooks authenticate via per-project HMAC/token and must stay
 	// outside /api/v1 Session and CSRF middleware.
@@ -231,6 +235,17 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("DELETE /api/v1/teams/{id}/api-tokens/{token}", s.revokeTeamAPIToken)
 	api.HandleFunc("GET /api/v1/teams/{id}/usage", s.teamUsage)
 	api.HandleFunc("GET /api/v1/teams/{id}/audit", s.teamAudit)
+	api.HandleFunc("GET /api/v1/rules", s.listRules)
+	api.HandleFunc("POST /api/v1/rules", s.createRule)
+	api.HandleFunc("GET /api/v1/rules/files", s.ruleFiles)
+	api.HandleFunc("GET /api/v1/rules/sources", s.ruleSources)
+	api.HandleFunc("POST /api/v1/rules/try", s.tryRules)
+	api.HandleFunc("POST /api/v1/rules/import", s.importRules)
+	api.HandleFunc("POST /api/v1/rules/import/parse", s.parseRules)
+	api.HandleFunc("GET /api/v1/rules/{id}", s.getRule)
+	api.HandleFunc("PATCH /api/v1/rules/{id}", s.updateRule)
+	api.HandleFunc("DELETE /api/v1/rules/{id}", s.deleteRule)
+	api.HandleFunc("POST /api/v1/rules/{id}/status", s.setRuleStatus)
 	api.HandleFunc("POST /api/v1/invites/preview", s.previewInvite)
 	api.HandleFunc("POST /api/v1/invites/accept", s.acceptInvite)
 	api.HandleFunc("GET /api/v1/me/auto-purge/preview", s.autoPurgePreview)

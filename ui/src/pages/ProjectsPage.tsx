@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Button } from '@geist-ui/core'
 import { Info, Search } from '../icons'
 import { api } from '../api'
-import type { ProjectRow, Team } from '../types'
+import type { ProjectRow, RuleList, Team } from '../types'
 import { useI18n } from '../i18n'
 import { projectPath } from '../nav'
 import { CreateBlockedModal, CreateManagedModal } from '../components/CreateProject'
@@ -19,10 +19,11 @@ import { formatRecent, projectLabel } from '../lib/format'
 import { idleBranches, idleSnoozed, snoozeIdle } from '../lib/idleBranches'
 import { indexState } from '../lib/indexState'
 import { groupStatus, isManaged, rowApi, rowKey, withRows, type ProjectList } from '../lib/projects'
+import { activeCount, projectOf, rulesOfProject } from '../lib/rules'
 
 // ProjectsPage lists the projects of the user, or of the team whose space is
 // open, one row per name; its branches are on the project's own page.
-export function ProjectsPage({list,team,onNavigate}:{list:Resource<ProjectList>&{data:ProjectList};team?:Team;onNavigate:(path:string)=>void}){
+export function ProjectsPage({list,rules,team,onNavigate}:{rules:RuleList|null;list:Resource<ProjectList>&{data:ProjectList};team?:Team;onNavigate:(path:string)=>void}){
   const {t,language}=useI18n()
   const {rows,projects,createEnabled,canManage,gitPolicy}=list.data
   const [query,setQuery]=useState('')
@@ -62,10 +63,11 @@ export function ProjectsPage({list,team,onNavigate}:{list:Resource<ProjectList>&
     :!filtered.length?<Empty title={t('No projects match.')} text={t('Try a different keyword.')}/>
     :<div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Projects')}>
       <table className="data-table fixed-table card-table project-list">
-        <thead><tr><th>{t('Name')}</th><th className="num">{t('Branches')}</th><th>{t('Status')}</th><th>{t('Last used')}</th></tr></thead>
+        <thead><tr><th>{t('Name')}</th><th className="num">{t('Branches')}</th><th className="num wide-only">{t('Rules')}</th><th>{t('Status')}</th><th>{t('Last used')}</th></tr></thead>
         <tbody>{filtered.map(p=>{const cloud=p.rows.find(isManaged),failed=p.rows.find(r=>r.git?.status==='error');return <tr key={p.name} onClick={()=>onNavigate(projectPath(p.name))}>
           <td className="c-main"><span className="repo-title"><a href={'#'+projectPath(p.name)} title={p.name} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey){e.stopPropagation();return}e.preventDefault()}}>{p.name}</a>{cloud&&<SourceBadge project={cloud}/>}</span></td>
           <td className="num c-extra" data-label={t('Branches')}>{p.rows.length}</td>
+          <td className="num wide-only">{rules?activeCount(rulesOfProject(rules,projectOf(rules,p.name,p.rows))):'—'}</td>
           <td className="c-side"><StatusText status={groupStatus(p)} title={failed?.git?.last_error}/></td>
           <td className="c-meta">{formatRecent(p.rows[0].updated_at,language)}</td>
         </tr>})}</tbody>
