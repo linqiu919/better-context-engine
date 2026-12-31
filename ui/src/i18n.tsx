@@ -1149,6 +1149,7 @@ const zh:Record<string,string> = {
   'import 1-200 rules at a time':'每次导入 1–200 条规则',
   'two rules replace the same one':'有两条规则要替换同一条，请保留一条',
   'the project of the imported file was not found':'找不到导入文件所在的项目',
+  'Written by an agent':'由智能体写入',
   'Branches unused for more than 7 days: {n}.':'{n} 个分支超过 7 天没用过，',
   'Other branches of the same projects are still in use.':'同项目的其他分支仍在使用。',
   'Don\'t remind me for 30 days':'30 天内不再提醒',

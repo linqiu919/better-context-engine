@@ -437,18 +437,26 @@ func (s *Server) roomForRules(w http.ResponseWriter, r *http.Request, target dom
 	return false
 }
 
-// similarRules answers with the rules that say about the same, for the author
-// to decide. It reports whether it did.
-func (s *Server) similarRules(w http.ResponseWriter, r *http.Request, a ruleAccess, rule domain.DevRule) bool {
-	rules, err := s.visibleRules(r.Context(), a)
+// rulesLike finds the rules the author can see that say about the same.
+func (s *Server) rulesLike(ctx context.Context, a ruleAccess, rule domain.DevRule) ([]domain.DevRule, error) {
+	rules, err := s.visibleRules(ctx, a)
 	if err != nil {
-		writeError(w, 500, err.Error())
-		return true
+		return nil, err
 	}
 	rules = slices.DeleteFunc(rules, func(o domain.DevRule) bool {
 		return o.ID == rule.ID || o.Status == domain.RuleDisabled || o.Scope == domain.RuleProject && rule.Scope == domain.RuleProject && o.ProjectKey != rule.ProjectKey
 	})
-	similar := s.indexer.SimilarRules(r.Context(), rule.RuleSettings, rules)
+	return s.indexer.SimilarRules(ctx, rule.RuleSettings, rules), nil
+}
+
+// similarRules answers with the rules that say about the same, for the author
+// to decide. It reports whether it did.
+func (s *Server) similarRules(w http.ResponseWriter, r *http.Request, a ruleAccess, rule domain.DevRule) bool {
+	similar, err := s.rulesLike(r.Context(), a, rule)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return true
+	}
 	if len(similar) == 0 {
 		return false
 	}
@@ -1129,5 +1137,5 @@ func (s *Server) loadRules(w http.ResponseWriter, r *http.Request) {
 
 // features tells a client which of its tools this server supports.
 func (s *Server) features(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"features": []string{"rules"}})
+	writeJSON(w, http.StatusOK, map[string]any{"features": []string{"rules", "save_rule"}})
 }

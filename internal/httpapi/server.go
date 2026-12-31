@@ -181,6 +181,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.Handle("POST /agents/codebase-retrieval", s.bceRoute(domain.ScopeSearch, s.bceSearch))
 	mux.Handle("POST /prompt-enhancer", s.bceRoute(domain.ScopeSearch, s.promptEnhance))
 	mux.Handle("POST /rules/load", s.bceRoute(domain.ScopeSearch, s.loadRules))
+	mux.Handle("POST /rules/save", s.bceRoute(domain.ScopeIngest, s.saveAgentRule))
 	mux.Handle("GET /features", s.bceRoute(domain.ScopeSearch, s.features))
 	mux.Handle("/mcp", s.bceRoute(domain.ScopeConfigRead, s.newMCPHandler()))
 	// Remote Git webhooks authenticate via per-project HMAC/token and must stay

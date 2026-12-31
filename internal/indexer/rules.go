@@ -314,6 +314,9 @@ func RuleTokens(r domain.RuleSettings) int {
 
 var ruleScopeNames = map[string]string{domain.RuleOrg: "company", domain.RuleTeam: "team", domain.RuleProject: "project", domain.RuleUser: "personal"}
 
+// RuleScopeName says in the text for agents whose rules those of a scope are.
+func RuleScopeName(scope string) string { return ruleScopeNames[scope] }
+
 func ruleLevel(r domain.DevRule) string {
 	if r.Must {
 		return "must"
@@ -340,7 +343,7 @@ func RenderRules(matches []RuleMatch, named []domain.DevRule) string {
 		r := m.Rule
 		switch {
 		case m.Full:
-			fmt.Fprintf(&b, "\n[%s] %s (%s", ruleLevel(r), r.Title, ruleScopeNames[r.Scope])
+			fmt.Fprintf(&b, "\n[%s] %s (%s, %s", ruleLevel(r), r.Title, r.ID, ruleScopeNames[r.Scope])
 			if m.Reason == domain.RuleFiles {
 				fmt.Fprintf(&b, "; for %s", strings.Join(r.Paths, ", "))
 			}

@@ -53,7 +53,7 @@ export function RuleDetail({detail,list,project,onClose,onEdit,onChanged,onDelet
       {idle(rule)&&<p className="rule-fix">{t(rule.trigger==='topic'?'Not given once in 30 days. The descriptions may be too far from how tasks are worded.':rule.trigger==='files'?'Not given once in 30 days. The files may have moved, so check the patterns.':'Not given once in 30 days. No client has worked on these projects.')}</p>}
       {rule.body&&<div className="rule-text"><Markdown source={rule.body}/></div>}
       {rule.reason&&<><h3>{t('Reason')}</h3><p>{rule.reason}</p></>}
-      {rule.origin&&<><h3>{t('Source')}</h3><p>{rule.origin}</p></>}
+      {rule.origin&&<><h3>{t('Source')}</h3><p>{t(rule.origin)}</p></>}
       {rule.status==='active'&&<><h3>{t('Given {n} times in 30 days',{n:rule.uses.toLocaleString('en')})}</h3>
         {rule.uses>0&&<div className="rule-days">{days.map(d=><i key={d} className={uses[d]?'':'none'} style={{height:`${(uses[d]||0)/most*100}%`}} title={`${formatDay(d,language)} · ${uses[d]||0}`}/>)}</div>}</>}
       <h3>{t('Versions')}</h3>
