@@ -358,6 +358,7 @@ type Store interface {
 
 	TeamStore
 	RuleStore
+	ProjectMemoryStore
 
 	// Announcements are admin-published console notices, newest first.
 	// LatestAnnouncement returns ErrNotFound when none exist. A dismissal
@@ -459,6 +460,35 @@ type RuleStore interface {
 	RuleUses(ctx context.Context, id string) (map[string]int64, error)
 	// RuleSources returns the files that still have rules.
 	RuleSources(ctx context.Context, teamIDs []string, userID string, org bool) ([]domain.RuleSource, error)
+}
+
+// ProjectMemoryStore persists project memories. Unknown ones are ErrNotFound.
+type ProjectMemoryStore interface {
+	// ListMemories returns the newest first, with their uses.
+	ListMemories(context.Context, domain.MemoryFilter) ([]domain.ProjectMemory, error)
+	MemoryByID(ctx context.Context, id string) (domain.ProjectMemory, error)
+	// SaveMemory stores a memory and keeps it as a version. Version 1 creates
+	// it; a higher one replaces the version before it, along with what people
+	// said about that, and is ErrConflict when another change came first.
+	SaveMemory(context.Context, domain.ProjectMemory) error
+	// SetMemoryState changes whom a memory belongs to, its status, sharing,
+	// confirmation and anchors, not what it says. It is ErrConflict when the
+	// memory has another version by now. settled drops what people said.
+	SetMemoryState(ctx context.Context, m domain.ProjectMemory, settled bool) error
+	DeleteMemory(ctx context.Context, id string) error
+	// MemoryVersions returns the newest first; ChangedBy is a username.
+	MemoryVersions(ctx context.Context, id string) ([]domain.MemoryVersion, error)
+	RecordMemoryUses(ctx context.Context, ids []string) error
+	// FlagMemory replaces what the person said before.
+	FlagMemory(context.Context, domain.MemoryFlag) error
+	MemoryFlags(ctx context.Context, ids []string) ([]domain.MemoryFlag, error)
+	// MemoryVectors returns those made by the model. A new version of a memory
+	// has none until PutMemoryVectors.
+	MemoryVectors(ctx context.Context, model string, ids []string) (map[string][]float32, error)
+	PutMemoryVectors(ctx context.Context, model string, vectors map[string][]float32) error
+	// ArchiveStaleMemories archives the active personal memories only agents
+	// have confirmed, and none of them since before.
+	ArchiveStaleMemories(ctx context.Context, before time.Time) (int64, error)
 }
 
 var (

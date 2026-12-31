@@ -8,7 +8,7 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { LoadError } from '../components/LoadError'
 import { Panel } from '../components/Panel'
 import { QuotaBar } from '../components/QuotaBar'
-import { SettingRow } from '../components/SettingRow'
+import { SettingRow, Toggle } from '../components/SettingRow'
 import { TEAM_NAME_MAX, TEAM_ROLES, teamApi } from '../components/TeamModals'
 import { useResource } from '../hooks/useResource'
 import { bytes } from '../lib/format'
@@ -43,6 +43,8 @@ export function TeamSettingsPage({team,auth,onTeams,onNavigate}:{team:Team;auth:
       <SettingRow label={t('Owner')}><span>{team.owner_name}</span></SettingRow>
       {team.role&&<SettingRow label={t('My role')}><span>{t(TEAM_ROLES[team.role])}</span></SettingRow>}
       <SettingRow label={t('Storage')} hint={t('Used by the team’s cloud projects.')}><QuotaBar label={t('{n} projects',{n:team.projects})} used={detail.data.storage_bytes} limit={detail.data.storage_limit*1048576} format={bytes}/></SettingRow>
+      <SettingRow inline label={t('Check shared memories')} hint={t('What members share waits for an administrator. Memories with commands or links always do.')}>
+        <Toggle label={t('Check shared memories')} checked={team.share_review} disabled={!lead||busy} onChange={on=>void run(()=>api(teamApi(team.id),{method:'PATCH',...jsonBody({share_review:on})}))}/></SettingRow>
     </Panel>
     <Panel title={t('Leave or dissolve')} flush>
       <SettingRow inline label={t('Leave team')} hint={t(team.role==='owner'?'Hand over the team on the members page first.':'You lose access to the team’s projects.')}>

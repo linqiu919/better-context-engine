@@ -93,6 +93,7 @@ func (s *Server) autoPurgeLoop() {
 	defer ticker.Stop()
 	for {
 		s.autoPurgeSweep(s.stopCtx)
+		s.archiveMemories(s.stopCtx)
 		select {
 		case <-ticker.C:
 		case <-s.stopCtx.Done():

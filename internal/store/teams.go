@@ -130,7 +130,7 @@ func (s sharedSQL) ListTeamAudit(ctx context.Context, teamID string, limit, offs
 
 // ---- teams and members ----
 
-const teamSelect = `SELECT t.id,t.org_id,t.name,t.storage_limit_mb,t.created_at,
+const teamSelect = `SELECT t.id,t.org_id,t.name,t.storage_limit_mb,t.share_review,t.created_at,
 	coalesce((SELECT m.role FROM team_members m WHERE m.team_id=t.id AND m.user_id=$1),''),
 	coalesce(o.user_id,''),coalesce(u.username,''),
 	(SELECT count(*) FROM team_members m WHERE m.team_id=t.id),
@@ -139,7 +139,7 @@ const teamSelect = `SELECT t.id,t.org_id,t.name,t.storage_limit_mb,t.created_at,
 
 func scanTeam(row scanner) (domain.Team, error) {
 	var t domain.Team
-	err := row.Scan(&t.ID, &t.OrgID, &t.Name, &t.StorageLimitMB, &t.CreatedAt, &t.Role, &t.OwnerID, &t.OwnerName, &t.Members, &t.Projects)
+	err := row.Scan(&t.ID, &t.OrgID, &t.Name, &t.StorageLimitMB, &t.ShareReview, &t.CreatedAt, &t.Role, &t.OwnerID, &t.OwnerName, &t.Members, &t.Projects)
 	return t, mapSQLError(err)
 }
 
@@ -155,7 +155,7 @@ func (s sharedSQL) CreateTeam(ctx context.Context, t domain.Team, ownerID string
 
 func (s sharedSQL) UpdateTeam(ctx context.Context, t domain.Team) error {
 	return s.tx(ctx, func(c sqlConn) error {
-		n, err := c.exec(ctx, `UPDATE teams SET name=$2,storage_limit_mb=$3 WHERE id=$1`, t.ID, t.Name, t.StorageLimitMB)
+		n, err := c.exec(ctx, `UPDATE teams SET name=$2,storage_limit_mb=$3,share_review=$4 WHERE id=$1`, t.ID, t.Name, t.StorageLimitMB, t.ShareReview)
 		return orMissing(ErrNotFound, n, err)
 	})
 }
@@ -179,7 +179,10 @@ func (s sharedSQL) DeleteTeam(ctx context.Context, id string) error {
 		if _, err = c.exec(ctx, `DELETE FROM team_usage WHERE team_id=$1`, id); err != nil {
 			return err
 		}
-		return deleteTeamRules(ctx, c, id)
+		if err := deleteTeamRules(ctx, c, id); err != nil {
+			return err
+		}
+		return deleteTeamMemories(ctx, c, id)
 	})
 }
 
@@ -455,7 +458,7 @@ func (m *Memory) CreateTeam(_ context.Context, t domain.Team, ownerID string) er
 
 func (m *Memory) UpdateTeam(_ context.Context, t domain.Team) error {
 	return m.changeTeam(t.ID, func(mt *memoryTeam) error {
-		mt.team.Name, mt.team.StorageLimitMB = t.Name, t.StorageLimitMB
+		mt.team.Name, mt.team.StorageLimitMB, mt.team.ShareReview = t.Name, t.StorageLimitMB, t.ShareReview
 		return nil
 	})
 }
@@ -469,6 +472,7 @@ func (m *Memory) DeleteTeam(_ context.Context, id string) error {
 		}
 		delete(m.teams, id)
 	m.deleteTeamRules(id)
+		m.deleteTeamMemories(id)
 		now := time.Now()
 		for key, t := range m.apiTokens {
 			if t.TeamID == id && t.RevokedAt == nil {

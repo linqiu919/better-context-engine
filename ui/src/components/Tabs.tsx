@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 
-export type TabItem<T extends string>={key:T;label:string}
+// note marks a tab with something to look at and says what.
+export type TabItem<T extends string>={key:T;label:string;note?:string}
 
 // Tabs switches the sections of a page. Arrow keys move between them.
 export function Tabs<T extends string>({value,items,label,onChange}:{value:T;items:TabItem<T>[];label:string;onChange:(key:T)=>void}){
@@ -14,7 +15,7 @@ export function Tabs<T extends string>({value,items,label,onChange}:{value:T;ite
   }
   return <div className="page-tabs" role="tablist" aria-label={label} ref={ref} onKeyDown={move}>
     {items.map(i=><button key={i.key} type="button" role="tab" aria-selected={i.key===value} tabIndex={i.key===value?0:-1} onClick={()=>onChange(i.key)}>
-      {i.label}
+      {i.label}{i.note&&<i className="status-dot warn" title={i.note} aria-label={i.note}/>}
     </button>)}
   </div>
 }

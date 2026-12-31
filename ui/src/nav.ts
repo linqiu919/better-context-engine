@@ -20,7 +20,7 @@ export type SectionKey='profile'|'security'|'tokens'|'usage'|'general'|'users'|'
 // team to those who manage it.
 export type Section={key:SectionKey;label:string;tabs?:[string,string][];finds:string[];manage?:boolean}
 export const personalSections:Section[]=[
-  {key:'profile',label:'Profile',finds:['Avatar','Email','Max output per retrieval (tokens)','Auto-clean idle projects']},
+  {key:'profile',label:'Profile',finds:['Avatar','Email','Max output per retrieval (tokens)','Project memories','Auto-clean idle projects']},
   {key:'security',label:'Sign-in & security',finds:['Email','Passkeys']},
   {key:'tokens',label:'Access tokens',finds:['Personal token','Scopes','MCP client']},
   {key:'usage',label:'My usage',tabs:[['','Usage'],['calls','Model calls']],finds:['MCP usage','Today’s quota','Storage','Model calls']},
@@ -31,7 +31,7 @@ export const teamSections:Section[]=[
   {key:'repos',label:'Repositories',finds:['Add repository']},
   {key:'team-tokens',label:'Team tokens',finds:['Scopes','New token'],manage:true},
   {key:'team-audit',label:'Activity',finds:['Actor'],manage:true},
-  {key:'team',label:'Team settings',finds:['Team name','Storage','Leave team','Dissolve team']},
+  {key:'team',label:'Team settings',finds:['Team name','Storage','Check shared memories','Leave team','Dissolve team']},
 ]
 export const platformSections:Section[]=[
   {key:'general',label:'General',finds:['How BCE is used','Company name','Company icon','Links','Allow creating cloud projects','Check for new versions']},
@@ -57,9 +57,9 @@ export function openSections({user,team_mode}:AuthState,team?:Team):{personal:Se
 const allSections=[...personalSections,...teamSections,...platformSections]
 export const sectionOf=(key:SectionKey)=>allSections.find(s=>s.key===key)!
 
-const PROJECT_TABS=['search','rules','settings'] as const
+const PROJECT_TABS=['search','rules','memory','settings'] as const
 export type ProjectTab=''|typeof PROJECT_TABS[number]
-export type Route={view:'overview'}|{view:'projects'}|{view:'project';name:string;tab:ProjectTab}|{view:'rules'}|{view:'rule-import';project:string;file:string}|{view:'settings';section:SectionKey;tab:string}
+export type Route={view:'overview'}|{view:'projects'}|{view:'project';name:string;tab:ProjectTab}|{view:'rules'}|{view:'memory'}|{view:'rule-import';project:string;file:string}|{view:'settings';section:SectionKey;tab:string}
 
 // Addresses from before 0.6.0, so bookmarks keep working.
 const MOVED:Record<string,string>={
@@ -71,7 +71,7 @@ const MOVED:Record<string,string>={
 // not one.
 export function parsePath(path:string):Route|null{
   const [view,first='',second='',third='']=(MOVED[path]||path).split('/')
-  if(view==='overview'&&!first)return {view}
+  if((view==='overview'||view==='memory')&&!first)return {view}
   if(view==='projects'){
     if(!first)return {view}
     try{return {view:'project',name:decodeURIComponent(first),tab:PROJECT_TABS.find(tab=>tab===second)||''}}catch{return {view}}

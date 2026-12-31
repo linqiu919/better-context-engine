@@ -531,7 +531,12 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		ident["checkpoint_id"] = checkpointID
 	}
-	rules := s.findRules(r, project, req.ProjectName, req.InformationRequest)
+	rules, memories := s.findRules(r, project, req.ProjectName, req.InformationRequest), s.findMemories(r, project, req.ProjectName, req.InformationRequest)
+	// The rules and memories are the caller's, so they are added to what is
+	// cached and shared.
+	complete := func(files []string, spans []indexer.CodeSpan, retrieval string) string {
+		return s.withMemories(r, memories, searched{req.InformationRequest, spans, checkpointID, blobs}, s.withRules(r, rules, req.InformationRequest, files, retrieval))
+	}
 	// Same workspace content + same question + same output cap + same model
 	// settings = same answer: any file or model change misses naturally.
 	maxOutput := userMaxOutput(r, req.MaxOutput)
@@ -543,7 +548,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		s.recordBCEUsage(r, "retrieval", entry.Tokens)
 		s.recordTeamUsage(r, "retrieval", project)
 		s.recordProjectSearch(r.Context(), currentUser(r).ID, projectName)
-		writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": s.withRules(r, rules, req.InformationRequest, entry.Files, entry.Formatted), "retrieval_status": retrievalStatus{Cached: true}}))
+		writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": complete(entry.Files, entry.Spans, entry.Formatted), "retrieval_status": retrievalStatus{Cached: true}}))
 		return
 	}
 	_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 0, Timestamp: time.Now()})
@@ -570,7 +575,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 			return nil, err
 		}
 		if !result.Degraded && !result.Incomplete && result.MissingBlobs == 0 && result.FormattedRetrieval != "" {
-			s.searchCachePut(sctx, cacheKey, searchCacheEntry{Formatted: result.FormattedRetrieval, Tokens: int64(result.TokenEstimate), Files: hitFiles(result)})
+			s.searchCachePut(sctx, cacheKey, searchCacheEntry{Formatted: result.FormattedRetrieval, Tokens: int64(result.TokenEstimate), Files: hitFiles(result), Spans: hitSpans(result)})
 		}
 		return result, nil
 	})
@@ -607,7 +612,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	s.recordBCEUsage(r, "retrieval", int64(result.TokenEstimate))
 	s.recordTeamUsage(r, "retrieval", project)
 	s.recordProjectSearch(r.Context(), currentUser(r).ID, projectName)
-	writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": s.withRules(r, rules, req.InformationRequest, hitFiles(result), result.FormattedRetrieval), "retrieval_status": newRetrievalStatus(result)}))
+	writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": complete(hitFiles(result), hitSpans(result), result.FormattedRetrieval), "retrieval_status": newRetrievalStatus(result)}))
 }
 
 // retrievalStatus is the machine-readable side of a retrieval answer, added
@@ -704,8 +709,13 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 	ctx := indexer.WithOperation(r.Context(), indexer.NewOperation(currentUser(r).ID, projectName))
 	// The rewritten prompt has to respect the rules; the agent itself still
 	// gets them with its first search.
+	memories := s.findMemories(r, project, req.ProjectName, prompt)
 	if found := <-s.findRules(r, project, req.ProjectName, prompt); len(found.rules) > 0 {
 		ctx = indexer.WithRules(ctx, indexer.RenderRules(indexer.SelectRules(found.rules, indexer.RuleTask{Text: prompt, Topics: found.topics}), nil))
+	}
+	if found := <-memories; len(found.memories) > 0 {
+		fit, _ := indexer.FitMemories(indexer.RankMemories(found.memories, indexer.MemoryTask{Text: prompt, Close: found.closeness}), nil, false)
+		ctx = indexer.WithMemories(ctx, indexer.RenderMemories(fit, nil, nil))
 	}
 	text, err := s.indexer.EnhancePrompt(ctx, currentUser(r).ID, ws, prompt, req.ChatHistory)
 	if err != nil {

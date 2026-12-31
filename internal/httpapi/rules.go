@@ -904,32 +904,45 @@ func ruleApplies(r domain.DevRule, teamID string, keys []string) bool {
 // rulesFor gives the rules in force for a request about a cloud project or,
 // without one, about a workspace.
 func (s *Server) rulesFor(ctx context.Context, user domain.User, project domain.ManagedProject, repoKey, workspace string) ([]domain.DevRule, error) {
-	values, err := s.store.GetSettings(ctx)
+	inTeams, teamID, keys, err := s.requestKeys(ctx, user, project, repoKey, workspace)
 	if err != nil {
 		return nil, err
 	}
-	filter := domain.RuleFilter{Org: values[usageModeKey] == usageTeam, UserID: user.ID, ActiveOnly: true}
-	teamID, keys := project.TeamID, []string{}
+	filter := domain.RuleFilter{Org: inTeams, UserID: user.ID, ActiveOnly: true}
+	if teamID != "" {
+		filter.TeamIDs = []string{teamID}
+	}
+	rules, err := s.store.ListRules(ctx, filter)
+	return slices.DeleteFunc(rules, func(r domain.DevRule) bool { return !ruleApplies(r, teamID, keys) }), err
+}
+
+// requestKeys tells which project a request is about: the keys it is known by
+// and the team it belongs to, if any.
+func (s *Server) requestKeys(ctx context.Context, user domain.User, project domain.ManagedProject, repoKey, workspace string) (inTeams bool, teamID string, keys []string, err error) {
+	values, err := s.store.GetSettings(ctx)
+	if err != nil {
+		return false, "", nil, err
+	}
+	inTeams, teamID = values[usageModeKey] == usageTeam, project.TeamID
 	if project.ID != "" {
 		keys = append(keys, cloudRuleKey(project), nameRuleKey(project.Name))
 	} else {
 		if repoKey != "" {
 			keys = append(keys, repoKey)
-			if filter.Org {
+			if inTeams {
 				if teamID, err = s.store.TeamForRepo(ctx, user.ID, repoKey); err != nil {
-					return nil, err
+					return inTeams, "", nil, err
 				}
 			}
 		}
 	}
-	if !filter.Org {
+	if !inTeams {
 		teamID = ""
 	}
 	if teamID != "" {
-		filter.TeamIDs = []string{teamID}
 		repos, err := s.store.ListTeamRepos(ctx, teamID)
 		if err != nil {
-			return nil, err
+			return inTeams, "", nil, err
 		}
 		known := slices.Clone(keys)
 		for _, repo := range repos {
@@ -942,8 +955,7 @@ func (s *Server) rulesFor(ctx context.Context, user domain.User, project domain.
 	if workspace != "" && project.ID == "" {
 		keys = append(keys, nameRuleKey(workspace))
 	}
-	rules, err := s.store.ListRules(ctx, filter)
-	return slices.DeleteFunc(rules, func(r domain.DevRule) bool { return !ruleApplies(r, teamID, keys) }), err
+	return inTeams, teamID, keys, nil
 }
 
 // pendingRules is the part of finding rules that does not depend on the search
@@ -1003,10 +1015,38 @@ func hitFiles(result indexer.SearchResponse) []string {
 	return out
 }
 
-// ruleSessions remembers which rules agents have been given.
+// ruleSessions remembers which rules and memories agents have been given.
 type ruleSessions struct {
 	mu    sync.Mutex
-	given map[string]map[string]time.Time // session -> rule and version -> when
+	given map[string]map[string]time.Time // session -> what and its version -> when
+}
+
+func (g *ruleSessions) has(session, edition string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	at, ok := g.given[session][edition]
+	return ok && time.Since(at) < ruleSessionTTL
+}
+
+func (g *ruleSessions) note(session string, editions []string) {
+	if session == "" || len(editions) == 0 {
+		return
+	}
+	now := time.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.given == nil {
+		g.given = map[string]map[string]time.Time{}
+	}
+	if g.given[session] == nil {
+		if len(g.given) >= maxRuleSessions {
+			g.dropOldLocked(now)
+		}
+		g.given[session] = map[string]time.Time{}
+	}
+	for _, edition := range editions {
+		g.given[session][edition] = now
+	}
 }
 
 func ruleSessionKey(r *http.Request) string {
@@ -1021,39 +1061,23 @@ func ruleEdition(r domain.DevRule) string { return fmt.Sprintf("%s@%d", r.ID, r.
 
 func (s *Server) rulesGiven(r *http.Request) func(domain.DevRule) bool {
 	key := ruleSessionKey(r)
-	return func(rule domain.DevRule) bool {
-		s.ruleSessions.mu.Lock()
-		defer s.ruleSessions.mu.Unlock()
-		at, ok := s.ruleSessions.given[key][ruleEdition(rule)]
-		return ok && time.Since(at) < ruleSessionTTL
-	}
+	return func(rule domain.DevRule) bool { return s.ruleSessions.has(key, ruleEdition(rule)) }
 }
 
 // gaveRules remembers and counts the rules whose text an agent now has.
 func (s *Server) gaveRules(r *http.Request, matches []indexer.RuleMatch) {
-	var ids []string
-	now, key := time.Now(), ruleSessionKey(r)
-	s.ruleSessions.mu.Lock()
+	var ids, editions []string
 	for _, m := range matches {
-		if !m.Full {
-			continue
+		if m.Full {
+			ids, editions = append(ids, m.Rule.ID), append(editions, ruleEdition(m.Rule))
 		}
-		ids = append(ids, m.Rule.ID)
-		if key == "" {
-			continue
-		}
-		if s.ruleSessions.given == nil {
-			s.ruleSessions.given = map[string]map[string]time.Time{}
-		}
-		if s.ruleSessions.given[key] == nil {
-			if len(s.ruleSessions.given) >= maxRuleSessions {
-				s.ruleSessions.dropOldLocked(now)
-			}
-			s.ruleSessions.given[key] = map[string]time.Time{}
-		}
-		s.ruleSessions.given[key][ruleEdition(m.Rule)] = now
 	}
-	s.ruleSessions.mu.Unlock()
+	s.ruleSessions.note(ruleSessionKey(r), editions)
+	s.countUses(ids, s.store.RecordRuleUses)
+}
+
+// countUses counts what agents were given, in the background.
+func (s *Server) countUses(ids []string, record func(context.Context, []string) error) {
 	if len(ids) == 0 || s.stopCtx.Err() != nil {
 		return
 	}
@@ -1062,16 +1086,16 @@ func (s *Server) gaveRules(r *http.Request, matches []indexer.RuleMatch) {
 		defer s.bgWG.Done()
 		ctx, cancel := context.WithTimeout(s.stopCtx, 5*time.Second)
 		defer cancel()
-		_ = s.store.RecordRuleUses(ctx, ids)
+		_ = record(ctx, ids)
 	}()
 }
 
 // dropOldLocked makes room by forgetting ended sessions, or all of them when
 // none has ended: a rule given twice does no harm.
 func (g *ruleSessions) dropOldLocked(now time.Time) {
-	for key, rules := range g.given {
+	for key, given := range g.given {
 		ended := true
-		for _, at := range rules {
+		for _, at := range given {
 			ended = ended && now.Sub(at) >= ruleSessionTTL
 		}
 		if ended {
@@ -1136,6 +1160,10 @@ func (s *Server) loadRules(w http.ResponseWriter, r *http.Request) {
 }
 
 // features tells a client which of its tools this server supports.
-func (s *Server) features(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"features": []string{"rules", "save_rule"}})
+func (s *Server) features(w http.ResponseWriter, r *http.Request) {
+	out := []string{"rules", "save_rule"}
+	if !currentUser(r).MemoryOff {
+		out = append(out, "memory")
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"features": out})
 }

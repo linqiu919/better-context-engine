@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
 import { Button } from '@geist-ui/core'
 import { Plus, X } from '../icons'
 import { api, jsonBody } from '../api'
 import type { DevRule, RuleDetail as Detail, RuleList, RuleMatch, RuleProject, RuleStatus, RuleTrigger } from '../types'
 import { useI18n } from '../i18n'
+import { morph, prefersReducedMotion } from '../lib/motion'
 import { TRIGGERS, TRIGGER_KEYS, activeCount, exampleFile, overlap, scopeKey, scopeName, textLines } from '../lib/rules'
 import { Empty } from './Empty'
 import { MustMark, RuleDetail, idle } from './RuleDetail'
@@ -12,7 +12,6 @@ import { RuleEditor } from './RuleFields'
 import { Segmented } from './Segmented'
 
 const STATUS:[RuleStatus,string][]=[['active','In force'],['draft','Drafts'],['disabled','Turned off']]
-const calm=()=>matchMedia('(prefers-reduced-motion: reduce)').matches
 type Stream={trigger:RuleTrigger;d:string}
 
 // RulesBoard sorts rules by when they are given and shows, for a task somebody
@@ -109,7 +108,7 @@ export function RulesBoard({list,rules,project,teamID,creating,onCreating,onChan
     el.querySelectorAll<HTMLElement>('.rule-card').forEach(card=>{
       const id=card.dataset.rule!,top=card.offsetTop,before=tops.current.get(id)
       now.set(id,top)
-      if(before!==undefined&&Math.abs(before-top)>2&&!calm())card.animate([{transform:`translateY(${before-top}px)`},{transform:'none'}],{duration:380,easing:'cubic-bezier(.3,.8,.2,1)'})
+      if(before!==undefined&&Math.abs(before-top)>2&&!prefersReducedMotion())card.animate([{transform:`translateY(${before-top}px)`},{transform:'none'}],{duration:380,easing:'cubic-bezier(.3,.8,.2,1)'})
     })
     tops.current=now
   },[hits,shown,live,spans,files,adding,width,status])
@@ -118,7 +117,7 @@ export function RulesBoard({list,rules,project,teamID,creating,onCreating,onChan
   const topic=shown.find(r=>r.trigger==='topic'&&r.topics?.length)?.topics![0]||'',pattern=shown.find(r=>r.trigger==='files'&&r.paths?.length)?.paths![0]||''
   const example=()=>{
     const file=pattern?[exampleFile(pattern)]:[]
-    if(calm()||!topic){setText(topic);setFiles(file);return}
+    if(prefersReducedMotion()||!topic){setText(topic);setFiles(file);return}
     let n=0
     typing.current=window.setInterval(()=>{setText(topic.slice(0,++n));if(n>=topic.length){stopTyping();setFiles(file)}},45)
   }
@@ -127,13 +126,6 @@ export function RulesBoard({list,rules,project,teamID,creating,onCreating,onChan
 
   // The card grows into the panel and back where the browser can do that.
   const card=(id:string)=>root.current?.querySelector<HTMLElement>(`.rule-card[data-rule="${id}"]`)
-  const morph=(from:HTMLElement|null|undefined,change:()=>void,to:()=>HTMLElement|null|undefined)=>{
-    const doc=document as Document&{startViewTransition?:(run:()=>void)=>{finished:Promise<unknown>}}
-    if(!doc.startViewTransition||calm()){change();return}
-    if(from)from.style.viewTransitionName='rule-open'
-    let target:HTMLElement|null|undefined
-    doc.startViewTransition(()=>{if(from)from.style.viewTransitionName='';flushSync(change);target=to();if(target)target.style.viewTransitionName='rule-open'}).finished.finally(()=>{if(target)target.style.viewTransitionName=''})
-  }
   const panel=()=>root.current?.querySelector<HTMLElement>('.rule-detail')
   const close=useCallback(()=>{
     const id=detail?.rule.id;opened.current++

@@ -15,7 +15,7 @@ export const scopeName=(r:DevRule,list:RuleList,t:T,project?:RuleProject)=>r.sco
 export const scopeKey=(r:DevRule)=>[r.scope,r.team_id,r.project_key].filter(Boolean).join(':')
 
 // projectOf finds what rules call the project of these rows.
-export const projectOf=(list:RuleList,name:string,rows:ProjectRow[])=>list.projects.find(p=>rows.some(r=>isManaged(r)&&!!r.id&&p.cloud.includes(r.id)))||list.projects.find(p=>rows.some(r=>!isManaged(r))&&p.workspaces.includes(name))
+export const projectOf=(list:Pick<RuleList,'projects'>,name:string,rows:ProjectRow[])=>list.projects.find(p=>rows.some(r=>isManaged(r)&&!!r.id&&p.cloud.includes(r.id)))||list.projects.find(p=>rows.some(r=>!isManaged(r))&&p.workspaces.includes(name))
 const applies=(r:DevRule,p?:RuleProject)=>(!r.team_id||r.team_id===p?.team_id)&&(r.scope!=='project'||!!r.project_key&&!!p?.keys.includes(r.project_key))
 export const rulesOfProject=(list:RuleList,p?:RuleProject)=>list.rules.filter(r=>applies(r,p))
 // ofSpace: a team's space leaves out the rules of other teams, the user's own

@@ -32,14 +32,17 @@ type searchCacheEntry struct {
 	// Files are the ones the development rules are matched against; the rules
 	// themselves are the caller's and never cached here.
 	Files []string `json:"p"`
+	// Spans are the places found, for the project memories about them.
+	Spans []indexer.CodeSpan `json:"s"`
 }
 
 // Bump when retrieval semantics or output shape change so stale results cannot
 // hide the new behavior for another six hours. v4 separates encrypted
 // entries from legacy JSON during rolling upgrades; v5 drops answers cached
-// while part of the workspace still had no vectors; v6 names the files found.
+// while part of the workspace still had no vectors; v6 names the files found, v7 the
+// places in them.
 // The same key also isolates the single-flight group used by bceSearch.
-const searchCacheRevision = "encrypted-v6"
+const searchCacheRevision = "encrypted-v7"
 
 func searchCacheKey(checkpointID, query string, maxOutput int, configFP string, filter indexer.SearchFilter) string {
 	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%d|%s|%s", searchCacheRevision, configFP, checkpointID, maxOutput, filter.CacheKey(), query)))

@@ -461,7 +461,8 @@ func (s *Server) updateTeam(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name *string `json:"name"`
 		// 0 restores the default for teams.
-		StorageLimitMB *int `json:"storage_limit_mb"`
+		StorageLimitMB *int  `json:"storage_limit_mb"`
+		ShareReview    *bool `json:"share_review"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -487,6 +488,10 @@ func (s *Server) updateTeam(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		meta["storage_limit_mb"] = t.StorageLimitMB
+	}
+	if req.ShareReview != nil {
+		t.ShareReview = *req.ShareReview
+		meta["share_review"] = t.ShareReview
 	}
 	if err := s.store.UpdateTeam(r.Context(), t); err != nil {
 		writeStoreError(w, err, "team not found", "")

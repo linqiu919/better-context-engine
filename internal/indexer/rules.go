@@ -95,7 +95,7 @@ func (s *Service) MatchRuleTopics(ctx context.Context, rules []domain.DevRule, t
 		return out
 	}
 	parts := taskParts(task)
-	vectors := s.ruleVectors(ctx, slices.Concat(parts, topics))
+	vectors := s.ruleVectors(ctx, purposeRuleMatch, slices.Concat(parts, topics))
 	if vectors == nil {
 		return out
 	}
@@ -123,7 +123,7 @@ func (s *Service) SimilarRules(ctx context.Context, r domain.RuleSettings, other
 	for _, o := range others {
 		texts = append(texts, text(o.RuleSettings))
 	}
-	vectors := s.ruleVectors(ctx, texts)
+	vectors := s.ruleVectors(ctx, purposeRuleMatch, texts)
 	for _, o := range others {
 		if ruleTitleKey(o.Title) == ruleTitleKey(r.Title) || vectors != nil && vectors.closeness(texts[0], text(o.RuleSettings)) >= ruleSimilarMin {
 			out = append(out, o)
@@ -159,12 +159,12 @@ func (v ruleVectorSet) closeness(a, b string) float64 {
 
 // ruleVectors embeds texts and the baseline, reusing what it embedded before.
 // It is nil when there is no embedding service or it does not answer in time.
-func (s *Service) ruleVectors(ctx context.Context, texts []string) ruleVectorSet {
+func (s *Service) ruleVectors(ctx context.Context, purpose string, texts []string) ruleVectorSet {
 	cfg := s.embeddingConfig(ctx)
 	if !cfg.enabled() {
 		return nil
 	}
-	cfg.purpose = purposeRuleMatch
+	cfg.purpose = purpose
 	s.embedMu.Lock()
 	down := time.Now().Before(s.embedDownUntil)
 	s.embedMu.Unlock()
@@ -190,7 +190,7 @@ func (s *Service) ruleVectors(ctx context.Context, texts []string) ruleVectorSet
 	defer cancel()
 	vectors, err := embedTextsKind(ctx, cfg, missing, "query")
 	if err != nil {
-		slog.Warn("rule matching: embedding failed, matching by words", "err", err)
+		slog.Warn("matching rules or memories: embedding failed, matching by words", "err", err)
 		return nil
 	}
 	for i, text := range missing {

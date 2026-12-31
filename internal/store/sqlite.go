@@ -181,6 +181,8 @@ func sqliteAdd(ctx context.Context, tx *sql.Tx) error {
 	for _, add := range []struct{ table, column, ddl string }{
 		{"announcements", "updated_at", `ALTER TABLE announcements ADD COLUMN updated_at INTEGER`},
 		{"users", "oauth_id", `ALTER TABLE users ADD COLUMN oauth_id TEXT NOT NULL DEFAULT ''`},
+		{"users", "memory_off", `ALTER TABLE users ADD COLUMN memory_off INTEGER NOT NULL DEFAULT 0`},
+		{"teams", "share_review", `ALTER TABLE teams ADD COLUMN share_review INTEGER NOT NULL DEFAULT 0`},
 		{"user_ace_projects", "protected", `ALTER TABLE user_ace_projects ADD COLUMN protected INTEGER NOT NULL DEFAULT 0`},
 		{"user_ace_projects", "repo_key", `ALTER TABLE user_ace_projects ADD COLUMN repo_key TEXT NOT NULL DEFAULT ''`},
 		{"managed_projects", "team_id", `ALTER TABLE managed_projects ADD COLUMN team_id TEXT NOT NULL DEFAULT ''`},
@@ -423,6 +425,14 @@ CREATE INDEX IF NOT EXISTS dev_rules_user_idx ON dev_rules(user_id) WHERE user_i
 CREATE TABLE IF NOT EXISTS dev_rule_versions (rule_id TEXT NOT NULL REFERENCES dev_rules(id) ON DELETE CASCADE, version INTEGER NOT NULL, content TEXT NOT NULL, changed_by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(rule_id,version));
 CREATE TABLE IF NOT EXISTS dev_rule_uses (rule_id TEXT NOT NULL REFERENCES dev_rules(id) ON DELETE CASCADE, day TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(rule_id,day));
 CREATE TABLE IF NOT EXISTS dev_rule_sources (id TEXT PRIMARY KEY, scope TEXT NOT NULL, team_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', project_key TEXT NOT NULL DEFAULT '', ref TEXT NOT NULL, path TEXT NOT NULL, hash TEXT NOT NULL, created_by TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS project_memories (id TEXT PRIMARY KEY, team_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', project_key TEXT NOT NULL, project TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, source TEXT NOT NULL, version INTEGER NOT NULL, share_team TEXT NOT NULL DEFAULT '', share_state TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, confirmed_at INTEGER NOT NULL, confirmed_by TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS project_memories_team_idx ON project_memories(team_id,project_key) WHERE team_id <> '';
+CREATE INDEX IF NOT EXISTS project_memories_user_idx ON project_memories(user_id,project_key) WHERE user_id <> '';
+CREATE INDEX IF NOT EXISTS project_memories_share_idx ON project_memories(share_team) WHERE share_team <> '';
+CREATE TABLE IF NOT EXISTS project_memory_versions (memory_id TEXT NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, version INTEGER NOT NULL, content TEXT NOT NULL, changed_by TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(memory_id,version));
+CREATE TABLE IF NOT EXISTS project_memory_uses (memory_id TEXT NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, day TEXT NOT NULL, uses INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(memory_id,day));
+CREATE TABLE IF NOT EXISTS project_memory_flags (memory_id TEXT NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, user_id TEXT NOT NULL, verdict TEXT NOT NULL, note TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(memory_id,user_id));
+CREATE TABLE IF NOT EXISTS project_memory_vectors (memory_id TEXT PRIMARY KEY REFERENCES project_memories(id) ON DELETE CASCADE, model TEXT NOT NULL, vec BLOB NOT NULL);
 `
 
 // sqliteSchema keeps Postgres' table and column names. In blobs and the vector

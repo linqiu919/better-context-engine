@@ -1,5 +1,5 @@
 export type Role = 'user' | 'admin'
-export type User = { id:string; username:string; role:Role; disabled:boolean; email?:string; avatar_url?:string; linuxdo_id?:number; linuxdo_username?:string; trust_level?:number; max_output_tokens?:number; auto_purge_days?:number; quota_storage_mb?:number; quota_daily_retrieval?:number; quota_daily_enhance?:number; quota_daily_upload?:number; rpm_retrieval?:number; rpm_upload?:number; rpm_enhance?:number; created_at:string; last_active_at:string; repositories?:number; storage_bytes?:number; search_p95_ms?:number; retrieval_today?:number; enhance_today?:number; upload_today?:number }
+export type User = { id:string; username:string; role:Role; disabled:boolean; email?:string; avatar_url?:string; linuxdo_id?:number; linuxdo_username?:string; trust_level?:number; max_output_tokens?:number; auto_purge_days?:number; memory_off?:boolean; quota_storage_mb?:number; quota_daily_retrieval?:number; quota_daily_enhance?:number; quota_daily_upload?:number; rpm_retrieval?:number; rpm_upload?:number; rpm_enhance?:number; created_at:string; last_active_at:string; repositories?:number; storage_bytes?:number; search_p95_ms?:number; retrieval_today?:number; enhance_today?:number; upload_today?:number }
 // SiteView is what an administrator sets for every page's frame; an empty
 // address hides its link.
 export type SiteView = { company_name:string; company_icon:string; docs_url:string; ecosystem_url:string; github_url:string; nav_mcp:boolean; nav_skill:boolean }
@@ -33,7 +33,7 @@ export type Passkey = { id:string; name:string; created_at:string; last_used_at?
 export type ApiToken = { id:string; name:string; token_prefix:string; scopes:ApiScope[]; project_ids:string[]; expires_at?:string; last_used_at?:string; created_at:string; creator?:string }
 export type TeamRole = 'owner' | 'admin' | 'member'
 // Team: role is the caller's, empty when they are not in it.
-export type Team = { id:string; name:string; storage_limit_mb:number; created_at:string; role:TeamRole|''; owner_id:string; owner_name:string; members:number; projects:number }
+export type Team = { id:string; name:string; storage_limit_mb:number; share_review:boolean; created_at:string; role:TeamRole|''; owner_id:string; owner_name:string; members:number; projects:number }
 // TeamDetail adds the storage in use and the limit in MB that applies.
 export type TeamDetail = Team & { storage_bytes:number; storage_limit:number }
 export type TeamMember = { user_id:string; username:string; email:string; avatar_url?:string; disabled:boolean; role:TeamRole; joined_at:string; last_active_at:string }
@@ -67,6 +67,19 @@ export type RuleDocument = { name:string; text:string; hash:string; drafts:RuleD
 // RuleSource is an imported file whose content is different now; ref is the
 // RuleProject it is in.
 export type RuleSource = { id:string; scope:RuleScope; team_id?:string; ref:string; path:string; project:string }
+export type MemoryKind = 'decision' | 'convention' | 'pitfall' | 'process'
+export type CodePlace = { path:string; start:number; end:number }
+export type MemoryContent = { kind:MemoryKind; title:string; body:string; reason:string; anchors?:CodePlace[] }
+// CodeCheck is how a place a memory is about looks now: where it is, its lines
+// that are new, and the code from line code_start on, some of it around it.
+export type CodeCheck = CodePlace & { state:'same'|'changed'|'gone'; changed?:number[]; code?:string[]; code_start?:number }
+// ProjectMemory: project_id is the RuleProject it is about, uses counts the
+// last 30 days, wrong the people who found it outdated. check is missing when
+// there is no index to compare with.
+export type ProjectMemory = MemoryContent & { id:string; team_id?:string; project_key:string; project:string; project_id:string; branch?:string; status:'pending'|'active'|'outdated'|'archived'; source:'user'|'agent'; version:number; share_team_id?:string; share_state?:'suggested'|'requested'; confirmed_at:string; confirmed_by:'user'|'agent'; created_at:string; updated_at:string; uses:number; author:string; avatar?:string; mine:boolean; can_edit:boolean; can_review:boolean; tokens:number; wrong:number; my_verdict?:'correct'|'outdated'; check?:{ state:'same'|'changed'|'gone'; anchors?:CodeCheck[] } }
+export type MemoryList = { memories:ProjectMemory[]; projects:RuleProject[]; teams:{id:string;name:string;manager:boolean}[]; off:boolean }
+// MemoryDetail: old_code has the lines of each place as they were, if known.
+export type MemoryDetail = { memory:ProjectMemory; versions:(MemoryContent & { version:number; changed_by:string; created_at:string })[]|null; flags:{ username:string; verdict:'correct'|'outdated'; note?:string; created_at:string }[]|null; old_code:(string[]|null)[] }
 export type ProjectDirStat = { path:string; file_count:number; size_bytes:number; noisy?:boolean; note?:string }
 export type ProjectFileStat = { path:string; size_bytes:number; chunk_count:number; embedded_count:number; noisy?:boolean; noise_reason?:string }
 export type ProjectInspect = { snapshot_id:string; model_id:string; file_count:number; storage_bytes:number; chunk_count:number; embedded_count:number; noisy_files:number; noisy_bytes:number; unembedded_count:number; ignore_patterns?:string[]; directories:ProjectDirStat[]; files:ProjectFileStat[] }

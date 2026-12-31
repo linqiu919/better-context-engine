@@ -31,6 +31,7 @@ const TEAM_ACTIONS:Record<string,string>={
   'managed_project.sync':'Started a sync','managed_project.git_update':'Changed the sync settings','managed_project.git_sync':'Started a sync',
   'managed_project.team_add':'Moved a project into the team','managed_project.team_remove':'Moved a project out of the team',
   'rule.create':'Added a rule','rule.update':'Changed a rule','rule.status':'Published or turned off a rule','rule.delete':'Deleted a rule','rule.import':'Imported rules',
+  'memory.create':'Added a memory','memory.update':'Changed a memory','memory.status':'Confirmed or archived a memory','memory.share':'Shared a memory','memory.share_decline':'Did not share a memory','memory.delete':'Deleted a memory',
   'api_token.create':'Created a token','api_token.revoke':'Revoked a token',
 }
 

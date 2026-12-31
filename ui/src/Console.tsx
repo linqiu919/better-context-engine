@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
 import { api, jsonBody } from './api'
-import type { Announcement, RuleList } from './types'
-import { Bell, BookOpen, Box, ChevronLeft, Menu, PieChart, Search } from './icons'
+import type { Announcement, MemoryList, RuleList } from './types'
+import { Bell, BookOpen, Box, Brain, ChevronLeft, Menu, PieChart, Search } from './icons'
 import { Markdown } from './Markdown'
 import { useI18n } from './i18n'
 import { configTab, openSections, parsePath, pathOf, projectPath, settingsPath } from './nav'
 import type { AuthState, Route, Section } from './nav'
 import { formatDate } from './lib/format'
+import { inSpace, isTodo } from './lib/memories'
 import { loadProjects } from './lib/projects'
 import { AccountMenu } from './components/AccountMenu'
 import { ConfirmModal } from './components/ConfirmModal'
@@ -20,6 +21,7 @@ import { CreateTeamModal, JoinTeam } from './components/TeamModals'
 import { UpdateDialog, UpgradeNote } from './components/UpdateDialog'
 import { useGlide } from './hooks/useGlide'
 import { useResource, waiting } from './hooks/useResource'
+import { MemoryPage } from './pages/MemoryPage'
 import { OverviewPage } from './pages/OverviewPage'
 import { ProjectPage } from './pages/ProjectPage'
 import { ProjectsPage } from './pages/ProjectsPage'
@@ -52,6 +54,7 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   const space=auth.team_mode&&teams.some(v=>v.id===chosen)?chosen:''
   const projects=useResource(()=>loadProjects(space),[refresh,space])
   const rules=useResource(()=>api<RuleList>('/api/v1/rules'),[refresh])
+  const memories=useResource(()=>api<MemoryList>('/api/v1/memories'),[refresh,auth.user.memory_off])
   const [creatingTeam,setCreatingTeam]=useState(false)
   // Teams change by what others do, too: whoever cannot open one any more gets
   // their own space back.
@@ -142,13 +145,14 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   },[onExpired])
 
   if(auth.choose_usage)return <WelcomePage user={auth.user} onDone={()=>void updateTeams({choose_usage:false})}/>
-  if(waiting(projects,rules))return <div className="center"><Loading/></div>
+  if(waiting(projects,rules,memories))return <div className="center"><Loading/></div>
   if(!projects.data)return <div className="center"><LoadError error={projects.error} onRetry={projects.reload}/></div>
   const team=teams.find(v=>v.id===projects.data!.space)
   // Settings the user may not open, or those of a team outside its space, show
   // their own instead (typed or restored address).
   const sections=openSections(auth,team)
   const shown:Route=route.view==='settings'&&!Object.values(sections).some(group=>group.some(s=>s.key===route.section))?{view:'settings',section:'profile',tab:''}:route
+  const known=memories.data,todo=known?known.memories.filter(m=>isTodo(m)&&inSpace(m,known,team?.id)).length:0
   const go=(to:string)=>({href:'#'+to,onClick:()=>navigate(to)})
   const list=projects as typeof projects&{data:NonNullable<typeof projects.data>}
   return <div className="app-shell">
@@ -164,6 +168,7 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
             <NavItem label={t('Overview')} icon={PieChart} active={shown.view==='overview'} {...go('overview')}/>
             <NavItem label={t('Projects')} icon={Box} active={shown.view==='projects'} {...go('projects')}/>
             <NavItem label={t('Rules')} icon={BookOpen} active={shown.view==='rules'||shown.view==='rule-import'} {...go('rules')}/>
+            <NavItem label={t('Memories')} icon={Brain} count={todo} active={shown.view==='memory'} {...go('memory')}/>
             {list.data.projects.length>0&&<span className="nav-label">{t('Recent projects')}</span>}
             {list.data.projects.slice(0,RECENT).map(p=><NavItem key={p.name} label={p.name} active={shown.view==='project'&&shown.name===p.name} {...go(projectPath(p.name))}/>)}
           </NavList>
@@ -177,9 +182,10 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
       <ErrorBoundary resetKey={path+list.data.space}>
         {shown.view==='settings'?<SettingsPage key={list.data.space} route={shown} auth={auth} team={team} refresh={refresh} onAccount={onAccount} onTeams={updateTeams} onNavigate={navigate} onDirty={onDirty}/>
         :<div className={`page-container page-${shown.view}${shown.view==='project'&&shown.tab==='search'?' page-search':''}`}>
-          {shown.view==='projects'?<ProjectsPage key={list.data.space} list={list} rules={rules.data} team={team} onNavigate={navigate}/>
-          :shown.view==='project'?<ProjectPage key={shown.name} name={shown.name} tab={shown.tab} list={list} rules={rules} teams={teams} team={team} refresh={refresh} onNavigate={navigate}/>
+          {shown.view==='projects'?<ProjectsPage key={list.data.space} list={list} rules={rules.data} memories={known} team={team} onNavigate={navigate}/>
+          :shown.view==='project'?<ProjectPage key={shown.name} name={shown.name} tab={shown.tab} list={list} rules={rules} memories={memories} teams={teams} team={team} refresh={refresh} onNavigate={navigate}/>
           :shown.view==='rules'?<RulesPage key={list.data.space} rules={rules} team={team} refresh={refresh} onNavigate={navigate}/>
+          :shown.view==='memory'?<MemoryPage key={list.data.space} memories={memories} team={team} onNavigate={navigate}/>
           :shown.view==='rule-import'?<RuleImportPage key={path} rules={rules} team={team} project={shown.project} file={shown.file} onNavigate={navigate} onDirty={onDirty}/>
           :team?<TeamOverviewPage key={team.id} team={team} list={list.data} refresh={refresh} onNavigate={navigate}/>
           :<OverviewPage refresh={refresh} list={list.data} missingCalls={auth.model_calls_missing} onNavigate={navigate}/>}

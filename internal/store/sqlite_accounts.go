@@ -18,9 +18,9 @@ func (s *SQLite) CreateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	_, err = sqliteExec(ctx, s.w, `INSERT INTO users(`+userColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)`,
+	_, err = sqliteExec(ctx, s.w, `INSERT INTO users(`+userColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)`,
 		u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, token, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays,
-		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID)
+		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID, u.MemoryOff)
 	return err
 }
 
@@ -29,9 +29,9 @@ func (s *SQLite) UpdateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	return mustAffect(sqliteExec(ctx, s.w, `UPDATE users SET username=?2,role=?3,disabled=?4,password_hash=?5,ace_token_hash=?6,ace_token_cipher=?7,email=?8,avatar_url=?9,linuxdo_id=?10,linuxdo_username=?11,trust_level=?12,last_active_at=?13,max_output_tokens=?14,auto_purge_days=?15,quota_storage_mb=?16,quota_daily_retrieval=?17,quota_daily_enhance=?18,quota_daily_upload=?19,rpm_retrieval=?20,rpm_upload=?21,rpm_enhance=?22,oauth_id=?23 WHERE id=?1`,
+	return mustAffect(sqliteExec(ctx, s.w, `UPDATE users SET username=?2,role=?3,disabled=?4,password_hash=?5,ace_token_hash=?6,ace_token_cipher=?7,email=?8,avatar_url=?9,linuxdo_id=?10,linuxdo_username=?11,trust_level=?12,last_active_at=?13,max_output_tokens=?14,auto_purge_days=?15,quota_storage_mb=?16,quota_daily_retrieval=?17,quota_daily_enhance=?18,quota_daily_upload=?19,rpm_retrieval=?20,rpm_upload=?21,rpm_enhance=?22,oauth_id=?23,memory_off=?24 WHERE id=?1`,
 		u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, token, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays,
-		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID))
+		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID, u.MemoryOff))
 }
 
 func (s *SQLite) userBy(ctx context.Context, column string, value any) (domain.User, error) {

@@ -32,8 +32,10 @@ type User struct {
 	LinuxDoUsername string `json:"linuxdo_username,omitempty"`
 	// OAuthID links the account to the company's own OAuth2 service: the host of
 	// its user info address and the user's ID there, separated by "|".
-	OAuthID    string `json:"-"`
-	TrustLevel int    `json:"trust_level,omitempty"`
+	OAuthID string `json:"-"`
+	// MemoryOff keeps project memories away from the user's agents.
+	MemoryOff  bool `json:"memory_off,omitempty"`
+	TrustLevel int  `json:"trust_level,omitempty"`
 	// MaxOutputTokens caps the token budget of a single retrieval response for
 	// this user; 0 means the server default applies. User-editable from the
 	// account settings page.
@@ -745,8 +747,10 @@ type Team struct {
 	OrgID string `json:"-"`
 	Name  string `json:"name"`
 	// StorageLimitMB is 0 when the deployment's default for teams applies.
-	StorageLimitMB int       `json:"storage_limit_mb"`
-	CreatedAt      time.Time `json:"created_at"`
+	StorageLimitMB int `json:"storage_limit_mb"`
+	// ShareReview makes the memories members share wait for a manager.
+	ShareReview bool      `json:"share_review"`
+	CreatedAt   time.Time `json:"created_at"`
 
 	// Role is the role of the user the team was listed for, empty for others.
 	Role      string `json:"role"`

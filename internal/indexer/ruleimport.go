@@ -503,7 +503,7 @@ func ReadDocx(raw []byte) (string, error) {
 	}
 }
 
-// SnapshotRuleFile is an instruction file in a project. Hash changes with its
+// SnapshotRuleFile is a file in a project. Hash changes with its
 // content.
 type SnapshotRuleFile struct {
 	Path  string
@@ -520,7 +520,16 @@ func (s *Service) SnapshotRuleFiles(ctx context.Context, snapshotID string) ([]S
 	if err != nil {
 		return nil, err
 	}
-	paths, err := s.store.BlobPaths(ctx, snapshot.BlobNames)
+	out, err := s.snapshotFiles(ctx, snapshot.BlobNames, IsRuleFile)
+	slices.SortFunc(out, func(a, b SnapshotRuleFile) int {
+		return cmp.Or(strings.Count(a.Path, "/")-strings.Count(b.Path, "/"), strings.Compare(a.Path, b.Path))
+	})
+	return out, err
+}
+
+// snapshotFiles picks files out of the blobs of a snapshot.
+func (s *Service) snapshotFiles(ctx context.Context, names []string, want func(path string) bool) ([]SnapshotRuleFile, error) {
+	paths, err := s.store.BlobPaths(ctx, names)
 	if err != nil {
 		return nil, err
 	}
@@ -530,7 +539,7 @@ func (s *Service) SnapshotRuleFiles(ctx context.Context, snapshotID string) ([]S
 		if base, part, _, ok := parsePseudoPath(p); ok {
 			n, file = part, base
 		}
-		if IsRuleFile(file) {
+		if want(file) {
 			if parts[file] == nil {
 				parts[file] = map[int]string{}
 			}
@@ -548,9 +557,6 @@ func (s *Service) SnapshotRuleFiles(ctx context.Context, snapshotID string) ([]S
 		f.Hash = textHash(strings.Join(f.blobs, "\n"))
 		out = append(out, f)
 	}
-	slices.SortFunc(out, func(a, b SnapshotRuleFile) int {
-		return cmp.Or(strings.Count(a.Path, "/")-strings.Count(b.Path, "/"), strings.Compare(a.Path, b.Path))
-	})
 	return out, nil
 }
 

@@ -331,14 +331,14 @@ func mapSQLError(err error) error {
 
 // userColumns is the single source of truth for the users column list; keep
 // it in sync with scanUser, CreateUser and UpdateUser.
-const userColumns = "id,username,role,disabled,password_hash,ace_token_hash,ace_token_cipher,email,avatar_url,linuxdo_id,linuxdo_username,trust_level,created_at,last_active_at,max_output_tokens,auto_purge_days,quota_storage_mb,quota_daily_retrieval,quota_daily_enhance,quota_daily_upload,rpm_retrieval,rpm_upload,rpm_enhance,oauth_id"
+const userColumns = "id,username,role,disabled,password_hash,ace_token_hash,ace_token_cipher,email,avatar_url,linuxdo_id,linuxdo_username,trust_level,created_at,last_active_at,max_output_tokens,auto_purge_days,quota_storage_mb,quota_daily_retrieval,quota_daily_enhance,quota_daily_upload,rpm_retrieval,rpm_upload,rpm_enhance,oauth_id,memory_off"
 
 func (p *Postgres) CreateUser(ctx context.Context, u domain.User) error {
 	cipherToken, err := p.sealToken(u.ID, u.BCEToken)
 	if err != nil {
 		return err
 	}
-	_, err = p.db.ExecContext(ctx, `INSERT INTO users(`+userColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays, u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID)
+	_, err = p.db.ExecContext(ctx, `INSERT INTO users(`+userColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays, u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID, u.MemoryOff)
 	return mapSQLError(err)
 }
 func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
@@ -346,7 +346,7 @@ func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	r, err := p.db.ExecContext(ctx, `UPDATE users SET username=$2,role=$3,disabled=$4,password_hash=$5,ace_token_hash=$6,ace_token_cipher=$7,email=$8,avatar_url=$9,linuxdo_id=$10,linuxdo_username=$11,trust_level=$12,last_active_at=$13,max_output_tokens=$14,auto_purge_days=$15,quota_storage_mb=$16,quota_daily_retrieval=$17,quota_daily_enhance=$18,quota_daily_upload=$19,rpm_retrieval=$20,rpm_upload=$21,rpm_enhance=$22,oauth_id=$23 WHERE id=$1`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays, u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID)
+	r, err := p.db.ExecContext(ctx, `UPDATE users SET username=$2,role=$3,disabled=$4,password_hash=$5,ace_token_hash=$6,ace_token_cipher=$7,email=$8,avatar_url=$9,linuxdo_id=$10,linuxdo_username=$11,trust_level=$12,last_active_at=$13,max_output_tokens=$14,auto_purge_days=$15,quota_storage_mb=$16,quota_daily_retrieval=$17,quota_daily_enhance=$18,quota_daily_upload=$19,rpm_retrieval=$20,rpm_upload=$21,rpm_enhance=$22,oauth_id=$23,memory_off=$24 WHERE id=$1`, u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, cipherToken, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays, u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID, u.MemoryOff)
 	if err != nil {
 		return mapSQLError(err)
 	}
@@ -359,7 +359,7 @@ func (p *Postgres) UpdateUser(ctx context.Context, u domain.User) error {
 func (c textCipher) scanUser(row interface{ Scan(...any) error }) (domain.User, error) {
 	var u domain.User
 	var cipherToken string
-	if err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.PasswordHash, &u.BCETokenHash, &cipherToken, &u.Email, &u.AvatarURL, &u.LinuxDoID, &u.LinuxDoUsername, &u.TrustLevel, &u.CreatedAt, &u.LastActiveAt, &u.MaxOutputTokens, &u.AutoPurgeDays, &u.QuotaStorageMB, &u.QuotaDailyRetrieval, &u.QuotaDailyEnhance, &u.QuotaDailyUpload, &u.RPMRetrieval, &u.RPMUpload, &u.RPMEnhance, &u.OAuthID); err != nil {
+	if err := row.Scan(&u.ID, &u.Username, &u.Role, &u.Disabled, &u.PasswordHash, &u.BCETokenHash, &cipherToken, &u.Email, &u.AvatarURL, &u.LinuxDoID, &u.LinuxDoUsername, &u.TrustLevel, &u.CreatedAt, &u.LastActiveAt, &u.MaxOutputTokens, &u.AutoPurgeDays, &u.QuotaStorageMB, &u.QuotaDailyRetrieval, &u.QuotaDailyEnhance, &u.QuotaDailyUpload, &u.RPMRetrieval, &u.RPMUpload, &u.RPMEnhance, &u.OAuthID, &u.MemoryOff); err != nil {
 		return u, mapSQLError(err)
 	}
 	if cipherToken != "" {
@@ -2677,6 +2677,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS rpm_retrieval integer NOT NULL DEFAUL
 ALTER TABLE users ADD COLUMN IF NOT EXISTS rpm_upload integer NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS rpm_enhance integer NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS oauth_id text NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS memory_off boolean NOT NULL DEFAULT false;
+ALTER TABLE teams ADD COLUMN IF NOT EXISTS share_review boolean NOT NULL DEFAULT false;
 CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email <> '';
 CREATE UNIQUE INDEX IF NOT EXISTS users_linuxdo_id_unique ON users(linuxdo_id) WHERE linuxdo_id <> 0;
 CREATE UNIQUE INDEX IF NOT EXISTS users_oauth_id_unique ON users(oauth_id) WHERE oauth_id <> '';
@@ -2737,6 +2739,14 @@ CREATE INDEX IF NOT EXISTS dev_rules_user_idx ON dev_rules(user_id) WHERE user_i
 CREATE TABLE IF NOT EXISTS dev_rule_versions (rule_id text NOT NULL REFERENCES dev_rules(id) ON DELETE CASCADE, version int NOT NULL, content text NOT NULL, changed_by text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY(rule_id,version));
 CREATE TABLE IF NOT EXISTS dev_rule_uses (rule_id text NOT NULL REFERENCES dev_rules(id) ON DELETE CASCADE, day text NOT NULL, uses bigint NOT NULL DEFAULT 0, PRIMARY KEY(rule_id,day));
 CREATE TABLE IF NOT EXISTS dev_rule_sources (id text PRIMARY KEY, scope text NOT NULL, team_id text NOT NULL DEFAULT '', user_id text NOT NULL DEFAULT '', project_key text NOT NULL DEFAULT '', ref text NOT NULL, path text NOT NULL, hash text NOT NULL, created_by text NOT NULL, updated_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS project_memories (id text PRIMARY KEY, team_id text NOT NULL DEFAULT '', user_id text NOT NULL DEFAULT '', project_key text NOT NULL, project text NOT NULL, branch text NOT NULL DEFAULT '', status text NOT NULL, source text NOT NULL, version int NOT NULL, share_team text NOT NULL DEFAULT '', share_state text NOT NULL DEFAULT '', content text NOT NULL, confirmed_at timestamptz NOT NULL, confirmed_by text NOT NULL, created_by text NOT NULL, created_at timestamptz NOT NULL, updated_by text NOT NULL, updated_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS project_memories_team_idx ON project_memories(team_id,project_key) WHERE team_id <> '';
+CREATE INDEX IF NOT EXISTS project_memories_user_idx ON project_memories(user_id,project_key) WHERE user_id <> '';
+CREATE INDEX IF NOT EXISTS project_memories_share_idx ON project_memories(share_team) WHERE share_team <> '';
+CREATE TABLE IF NOT EXISTS project_memory_versions (memory_id text NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, version int NOT NULL, content text NOT NULL, changed_by text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY(memory_id,version));
+CREATE TABLE IF NOT EXISTS project_memory_uses (memory_id text NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, day text NOT NULL, uses bigint NOT NULL DEFAULT 0, PRIMARY KEY(memory_id,day));
+CREATE TABLE IF NOT EXISTS project_memory_flags (memory_id text NOT NULL REFERENCES project_memories(id) ON DELETE CASCADE, user_id text NOT NULL, verdict text NOT NULL, note text NOT NULL, created_at timestamptz NOT NULL, PRIMARY KEY(memory_id,user_id));
+CREATE TABLE IF NOT EXISTS project_memory_vectors (memory_id text PRIMARY KEY REFERENCES project_memories(id) ON DELETE CASCADE, model text NOT NULL, vec bytea NOT NULL);
 ALTER TABLE managed_projects ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX IF NOT EXISTS managed_projects_team_unique ON managed_projects(team_id,name,branch) WHERE team_id <> '';
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';

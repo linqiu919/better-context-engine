@@ -8,7 +8,7 @@ import { Avatar, Character, CHARACTERS, characterOf } from '../components/Avatar
 import { Panel } from '../components/Panel'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { QuotaBar } from '../components/QuotaBar'
-import { SettingRow } from '../components/SettingRow'
+import { SettingRow, Toggle } from '../components/SettingRow'
 import { useResource, waiting, type Resource } from '../hooks/useResource'
 import { useCopy } from '../hooks/useCopy'
 import { TextSwap } from '../components/TextSwap'
@@ -39,6 +39,7 @@ export function ProfilePage({auth:{user,model_content_days:contentDays},onAccoun
       {contentDays&&<SettingRow label={t('Review of model calls')}><span>{t('What BCE sends to models for you, and their answers, is kept for {n} days. Only administrators authorized to review it can view it.',{n:contentDays})}</span></SettingRow>}
     </Panel>
     <RetrievalPrefPanel user={user} onUser={onUser}/>
+    <MemoryPanel user={user} onUser={onUser}/>
     <Panel title={t('Project cleanup')}><AutoPurgeSection user={user} onUser={onUser}/></Panel>
     {picking&&<AvatarModal user={user} onClose={()=>setPicking(false)} onChanged={next=>{setPicking(false);onUser(next)}}/>}
   </>
@@ -122,6 +123,24 @@ function QuotaUsage({quota:{data:quota,error,reload}}:{quota:Resource<QuotaStatu
     </div>
     <p className="quota-note">{t('Daily counters reset at midnight Beijing time. Storage is a standing limit.')}</p>
   </>
+}
+
+// MemoryPanel turns project memories on or off for the user's agents.
+function MemoryPanel({user,onUser}:{user:User;onUser:(user:User)=>void}){
+  const {t}=useI18n()
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState('')
+  const change=async(on:boolean)=>{
+    setBusy(true);setError('')
+    try{onUser((await api<{user:User}>('/api/v1/me/settings',{method:'PATCH',...jsonBody({memory_off:!on})})).user)}
+    catch(e){setError(t((e as Error).message))}
+    finally{setBusy(false)}
+  }
+  return <Panel title={t('Project memories')} flush>
+    <SettingRow inline label={t('Let my agents use memories')} hint={t('They save what the code does not tell, and get it back when a task needs it. Off keeps what is saved.')}>
+      <Toggle label={t('Let my agents use memories')} checked={!user.memory_off} disabled={busy} onChange={on=>void change(on)}/>
+      {error&&<small role="alert" className="form-error">{error}</small>}</SettingRow>
+  </Panel>
 }
 
 // RetrievalPrefPanel: per-user cap on how many tokens one MCP retrieval may

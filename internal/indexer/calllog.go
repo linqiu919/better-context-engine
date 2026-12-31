@@ -40,6 +40,7 @@ const (
 	purposeSummary    = "summary"
 	purposeRuleMatch  = "rule_match"
 	purposeRuleImport = "rule_import"
+	purposeMemory     = "memory_match"
 	purposeTest       = "model_test"
 )
 

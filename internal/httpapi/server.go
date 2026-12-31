@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -93,6 +94,8 @@ type Server struct {
 	tokenTouched sync.Map
 
 	ruleSessions ruleSessions
+	// memoryEmbedding is set while memories get their vectors.
+	memoryEmbedding atomic.Bool
 
 	// configJobs holds the tuning runs and daily limits of the MCP
 	// configuration tools (configtune.go).
@@ -182,6 +185,9 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.Handle("POST /prompt-enhancer", s.bceRoute(domain.ScopeSearch, s.promptEnhance))
 	mux.Handle("POST /rules/load", s.bceRoute(domain.ScopeSearch, s.loadRules))
 	mux.Handle("POST /rules/save", s.bceRoute(domain.ScopeIngest, s.saveAgentRule))
+	mux.Handle("POST /memories/save", s.bceRoute(domain.ScopeIngest, s.saveAgentMemory))
+	mux.Handle("POST /memories/flag", s.bceRoute(domain.ScopeIngest, s.flagAgentMemory))
+	mux.Handle("POST /memories/recall", s.bceRoute(domain.ScopeSearch, s.recallMemories))
 	mux.Handle("GET /features", s.bceRoute(domain.ScopeSearch, s.features))
 	mux.Handle("/mcp", s.bceRoute(domain.ScopeConfigRead, s.newMCPHandler()))
 	// Remote Git webhooks authenticate via per-project HMAC/token and must stay
@@ -246,6 +252,14 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/rules/{id}", s.getRule)
 	api.HandleFunc("PATCH /api/v1/rules/{id}", s.updateRule)
 	api.HandleFunc("DELETE /api/v1/rules/{id}", s.deleteRule)
+	api.HandleFunc("GET /api/v1/memories", s.listMemories)
+	api.HandleFunc("POST /api/v1/memories", s.createMemory)
+	api.HandleFunc("GET /api/v1/memories/{id}", s.getMemory)
+	api.HandleFunc("PATCH /api/v1/memories/{id}", s.updateMemory)
+	api.HandleFunc("DELETE /api/v1/memories/{id}", s.deleteMemory)
+	api.HandleFunc("POST /api/v1/memories/{id}/status", s.setMemoryStatus)
+	api.HandleFunc("POST /api/v1/memories/{id}/share", s.shareMemory)
+	api.HandleFunc("POST /api/v1/memories/{id}/flag", s.flagMemory)
 	api.HandleFunc("POST /api/v1/rules/{id}/status", s.setRuleStatus)
 	api.HandleFunc("POST /api/v1/invites/preview", s.previewInvite)
 	api.HandleFunc("POST /api/v1/invites/accept", s.acceptInvite)
@@ -555,7 +569,8 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 		MaxOutputTokens *int `json:"max_output_tokens"`
 		AutoPurgeDays   *int `json:"auto_purge_days"`
 		// Avatar is one of the built-in characters; empty restores the default.
-		Avatar *string `json:"avatar"`
+		Avatar    *string `json:"avatar"`
+		MemoryOff *bool   `json:"memory_off"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -579,6 +594,9 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		user.AutoPurgeDays = *req.AutoPurgeDays
+	}
+	if req.MemoryOff != nil {
+		user.MemoryOff = *req.MemoryOff
 	}
 	if req.Avatar != nil {
 		user.AvatarURL = ""
