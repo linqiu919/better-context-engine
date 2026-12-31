@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown } from '@geist-ui/icons'
+import { ChevronDown } from '../icons'
 
 export type Notice={key:string;tone:'warn'|'bad';title:string;text:string;action:string;onAction:()=>void}
 

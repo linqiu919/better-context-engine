@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@geist-ui/core'
-import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Clock, Copy, GitBranch, Layers, Share2, Shield, Trash2, UploadCloud } from '@geist-ui/icons'
+import { ArrowDown, ArrowRight, ArrowUp, ArrowUpRight, BookOpen, Clock, Copy, GitBranch, Layers, Share2, Shield, Trash2, UploadCloud } from '../icons'
 import { BrandLogo } from '../BrandLogo'
 import { useI18n } from '../i18n'
 import { prefersReducedMotion } from '../lib/motion'

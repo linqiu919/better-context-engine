@@ -1,4 +1,4 @@
-import { Moon, Sun } from '@geist-ui/icons'
+import { Moon, Sun } from '../icons'
 import { useI18n } from '../i18n'
 
 // LangThemeSwitch is the language + theme toggle pair shared by the public

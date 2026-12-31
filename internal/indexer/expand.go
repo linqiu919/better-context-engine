@@ -156,7 +156,7 @@ func callExpansion(ctx context.Context, cfg EnhanceConfig, query string, persist
 		// finish_reason below rather than trusted.
 		"max_tokens": 256,
 	}
-	if err := cfg.postQuery(ctx, url, body, &response, persistMandatory); err != nil {
+	if err := cfg.postQuery(ctx, purposeExpand, url, body, &response, persistMandatory); err != nil {
 		return queryExpansion{}, "", "", err
 	}
 	if len(response.Choices) == 0 {

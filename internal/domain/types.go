@@ -305,15 +305,18 @@ type MetricPoint struct {
 }
 
 type AuditEvent struct {
-	ID         string         `json:"id"`
-	ActorID    string         `json:"actor_id"`
-	Actor      string         `json:"actor"`
-	Action     string         `json:"action"`
-	TargetType string         `json:"target_type"`
-	TargetID   string         `json:"target_id"`
-	Result     string         `json:"result"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
-	CreatedAt  time.Time      `json:"created_at"`
+	ID         string `json:"id"`
+	ActorID    string `json:"actor_id"`
+	Actor      string `json:"actor"`
+	Action     string `json:"action"`
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+	Result     string `json:"result"`
+	// TeamID is set for what happened inside a team, whose administrators see
+	// those events.
+	TeamID    string         `json:"team_id,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
 }
 
 // Overview aggregates the caller's BCE projects: counts and storage come from
@@ -334,6 +337,9 @@ type Overview struct {
 	// overview page needs a single request for them.
 	Site          *LatencyProfile `json:"site,omitempty"`
 	RecentUpdates []IndexJob      `json:"recent_updates,omitempty"`
+	// ProjectSearches counts the caller's searches of the last 7 days by
+	// project, most searched first.
+	ProjectSearches []ProjectCount `json:"project_searches,omitempty"`
 }
 
 // LatencyProfile summarizes the search latency of the last 24 hours.
@@ -344,6 +350,20 @@ type LatencyProfile struct {
 	// LatencyPoints are the most recent raw search latency samples (time
 	// order) backing the console's latency chart.
 	LatencyPoints []MetricPoint `json:"latency_points"`
+	// LatencyHours are the hourly percentiles of the same window, oldest
+	// first; hours without a search are left out.
+	LatencyHours []LatencyHour `json:"latency_hours"`
+}
+
+type LatencyHour struct {
+	Hour  time.Time `json:"hour"`
+	P50MS float64   `json:"p50_ms"`
+	P95MS float64   `json:"p95_ms"`
+}
+
+type ProjectCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
 }
 
 // EvalCase is one entry of the retrieval benchmark: a real question about the
@@ -362,12 +382,13 @@ type EvalCase struct {
 // endpoint-specific: retrieval = estimated context tokens served, upload =
 // blobs uploaded, enhance = estimated tokens generated.
 type BCEUsage struct {
-	UserID   string    `json:"user_id"`
-	Username string    `json:"username"`
-	Endpoint string    `json:"endpoint"`
-	Calls    int64     `json:"calls"`
-	Units    int64     `json:"units"`
-	LastDay  time.Time `json:"last_day"`
+	UserID    string    `json:"user_id"`
+	Username  string    `json:"username"`
+	AvatarURL string    `json:"avatar_url,omitempty"`
+	Endpoint  string    `json:"endpoint"`
+	Calls     int64     `json:"calls"`
+	Units     int64     `json:"units"`
+	LastDay   time.Time `json:"last_day"`
 }
 
 // BCEUsageDay is one day of MCP/BCE traffic for one endpoint; the console
@@ -421,6 +442,9 @@ type BCEProjectRef struct {
 	Worktree   bool
 	Protected  bool
 	SnapshotID string
+	// RepoKey fingerprints the repository's remote address, empty for clients
+	// that do not send one. Saving an empty key keeps the stored one.
+	RepoKey string
 }
 
 // SnapshotFileInfo is one logical file's index summary within a snapshot
@@ -597,8 +621,11 @@ type Passkey struct {
 // plaintext is stored; the plaintext is returned once, at creation. An empty
 // ProjectIDs list grants every managed project of the owner.
 type APIToken struct {
-	ID          string     `json:"id"`
-	OwnerID     string     `json:"-"`
+	ID      string `json:"id"`
+	OwnerID string `json:"-"`
+	// TeamID makes it a team's token: it reaches the team's projects instead of
+	// the owner's and keeps working when the person who created it leaves.
+	TeamID      string     `json:"-"`
 	Name        string     `json:"name"`
 	TokenPrefix string     `json:"token_prefix"`
 	TokenHash   string     `json:"-"`
@@ -682,12 +709,102 @@ type ManagedGitSyncRun struct {
 // reads the published snapshot identically regardless of source.
 type ManagedProject struct {
 	BCEProject
-	ID          string             `json:"id"`
+	ID string `json:"id"`
+	// TeamID is the team the project belongs to, empty for a personal project.
+	// OwnerID stays the person who created it.
+	TeamID      string             `json:"team_id,omitempty"`
 	Kind        string             `json:"kind"`
 	Commit      string             `json:"commit"`
 	PublishedAt *time.Time         `json:"published_at,omitempty"`
 	CreatedAt   time.Time          `json:"created_at"`
 	Git         *ManagedProjectGit `json:"git,omitempty"`
+}
+
+// Holder is the team or person whose storage the project counts toward.
+func (p ManagedProject) Holder() string {
+	if p.TeamID != "" {
+		return p.TeamID
+	}
+	return p.OwnerID
+}
+
+// Roles in a team. A team always has exactly one owner; administrators manage
+// members, projects and tokens but not the team itself.
+const (
+	TeamOwner  = "owner"
+	TeamAdmin  = "admin"
+	TeamMember = "member"
+)
+
+// DefaultOrgID is the one company a deployment serves today.
+const DefaultOrgID = "org_default"
+
+// Team shares cloud projects and repositories between its members.
+type Team struct {
+	ID    string `json:"id"`
+	OrgID string `json:"-"`
+	Name  string `json:"name"`
+	// StorageLimitMB is 0 when the deployment's default for teams applies.
+	StorageLimitMB int       `json:"storage_limit_mb"`
+	CreatedAt      time.Time `json:"created_at"`
+
+	// Role is the role of the user the team was listed for, empty for others.
+	Role      string `json:"role"`
+	OwnerID   string `json:"owner_id"`
+	OwnerName string `json:"owner_name"`
+	Members   int    `json:"members"`
+	Projects  int    `json:"projects"`
+}
+
+type TeamUser struct {
+	UserID       string    `json:"user_id"`
+	Username     string    `json:"username"`
+	Email        string    `json:"email"`
+	AvatarURL    string    `json:"avatar_url,omitempty"`
+	Disabled     bool      `json:"disabled"`
+	Role         string    `json:"role"`
+	JoinedAt     time.Time `json:"joined_at"`
+	LastActiveAt time.Time `json:"last_active_at"`
+}
+
+// TeamInvite lets one person join a team. Only the sha256 of the link's token
+// is stored.
+type TeamInvite struct {
+	ID        string `json:"id"`
+	TeamID    string `json:"-"`
+	TokenHash string `json:"-"`
+	// Email, when set, is the only address that may use the invitation.
+	Email     string     `json:"email"`
+	Role      string     `json:"role"`
+	CreatedBy string     `json:"-"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	UsedAt    *time.Time `json:"used_at,omitempty"`
+}
+
+// TeamRepo is a repository the team works on. Its keys tell which workspaces
+// belong to it; a mirror or a second address adds a key.
+type TeamRepo struct {
+	ID        string        `json:"id"`
+	TeamID    string        `json:"-"`
+	Name      string        `json:"name"`
+	CreatedAt time.Time     `json:"created_at"`
+	Keys      []TeamRepoKey `json:"keys"`
+}
+
+type TeamRepoKey struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+}
+
+// TeamUsageRow counts one member's calls on the team's code on one day (Beijing
+// date). UserID is empty for the team's own tokens.
+type TeamUsageRow struct {
+	Day      string `json:"day"`
+	UserID   string `json:"user_id"`
+	Username string `json:"username"`
+	Endpoint string `json:"endpoint"`
+	Count    int64  `json:"count"`
 }
 
 // Config revision states. Only applied revisions ever changed the settings.
@@ -725,4 +842,89 @@ type ConfigRevision struct {
 	CreatedAt time.Time         `json:"created_at"`
 	AppliedAt *time.Time        `json:"applied_at,omitempty"`
 	DecidedBy string            `json:"decided_by,omitempty"`
+}
+
+// ModelCall is one request BCE sent to an embedding, rerank or language model.
+// Retries are calls of their own; calls of one search or enhancement share an
+// operation ID.
+type ModelCall struct {
+	ID          string `json:"id"`
+	OperationID string `json:"operation_id"`
+	Attempt     int    `json:"attempt"`
+	Kind        string `json:"kind"`    // embedding, rerank or llm
+	Purpose     string `json:"purpose"` // what the call was for, see indexer
+	Model       string `json:"model"`
+	Host        string `json:"host,omitempty"`
+	// UserID is empty for background work.
+	UserID  string `json:"user_id"`
+	Project string `json:"project"`
+	// SharedWith are the other users whose identical request this call answered.
+	SharedWith []string `json:"shared_with,omitempty"`
+	Items      int      `json:"items"`
+	Dimensions int      `json:"dimensions,omitempty"`
+	// Tokens are what the provider reported, 0 when it did not.
+	InputTokens  int       `json:"input_tokens"`
+	OutputTokens int       `json:"output_tokens"`
+	DurationMS   int64     `json:"duration_ms"`
+	Status       string    `json:"status"`
+	HTTPStatus   int       `json:"http_status,omitempty"`
+	Error        string    `json:"error,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	HasContent   bool      `json:"has_content"`
+	// Content is loaded and stored apart from the rest and encrypted at rest.
+	Content *ModelCallContent `json:"-"`
+}
+
+// ModelCallOK is the Status of an answered call; ModelCallFailed selects every
+// other status in a filter.
+const (
+	ModelCallOK          = "ok"
+	ModelCallFailed      = "failed"
+	ModelCallRateLimited = "rate_limited"
+	ModelCallTimeout     = "timeout"
+	ModelCallCanceled    = "canceled"
+)
+
+// ModelCallContent is what was sent and answered, with API keys and suspected
+// secrets removed. Vectors are never part of it.
+type ModelCallContent struct {
+	Request  string    `json:"request"`
+	Response string    `json:"response"`
+	Code     []CodeRef `json:"code,omitempty"`
+	// Redacted counts the suspected secrets that were hidden.
+	Redacted  int  `json:"redacted"`
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// CodeRef names a piece of code that was sent to a model.
+type CodeRef struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
+	Hash      string `json:"hash,omitempty"`
+}
+
+// ModelCallFilter selects calls, newest first; zero fields do not filter.
+type ModelCallFilter struct {
+	UserID      string
+	OperationID string
+	Kind        string
+	Status      string
+	Since       time.Time
+	Until       time.Time
+	// Query matches a part of the project name or a whole call or operation
+	// ID; calls of QueryUsers match as well.
+	Query      string
+	QueryUsers []string
+	// BeforeTime and BeforeID continue after the last call of a page.
+	BeforeTime time.Time
+	BeforeID   string
+	Limit      int
+}
+
+// ModelCallUsage is the space the call log takes.
+type ModelCallUsage struct {
+	CallBytes    int64      `json:"call_bytes"`
+	ContentBytes int64      `json:"content_bytes"`
+	Oldest       *time.Time `json:"oldest,omitempty"`
 }

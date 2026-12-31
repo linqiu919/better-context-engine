@@ -1,5 +1,6 @@
 import { createContext, useContext, useMemo, useState } from 'react'
-import { BookOpen, Package, Terminal } from '@geist-ui/icons'
+import { BrandLogo } from '../BrandLogo'
+import { BookOpen, Package, Terminal } from '../icons'
 import type { SiteView } from '../types'
 import { useI18n } from '../i18n'
 import { McpMark } from './ToolMarks'
@@ -18,6 +19,12 @@ export function SiteProvider({children}:{children:React.ReactNode}){
   return <SiteContext.Provider value={value}>{children}</SiteContext.Provider>
 }
 export const useSite=()=>useContext(SiteContext)
+
+// SiteMark is the company's icon, or the logo of BCE without one.
+export function SiteMark(){
+  const {company_icon}=useSite()
+  return company_icon?<img src={company_icon} alt=""/>:<BrandLogo size={22}/>
+}
 
 // CompanyLockup draws whichever of icon and name is configured, or nothing.
 // Long names end in an ellipsis; the title carries the whole name.

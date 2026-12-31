@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Input } from '@geist-ui/core'
-import { Plus, Trash2 } from '@geist-ui/icons'
+import { Plus, Trash2 } from '../icons'
 import { api, jsonBody } from '../api'
 import type { Passkey } from '../types'
 import { useI18n } from '../i18n'

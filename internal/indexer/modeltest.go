@@ -227,7 +227,7 @@ func runCheck(ctx context.Context, name, model string, probe func(context.Contex
 		check.Detail = "model is not configured"
 		return check
 	}
-	cctx, cancel := context.WithTimeout(withHTTPClient(ctx, probeHTTP), modelTestTTL)
+	cctx, cancel := context.WithTimeout(withHTTPClient(testOperation(ctx), probeHTTP), modelTestTTL)
 	defer cancel()
 	started := time.Now()
 	detail, err := probe(cctx)
@@ -258,6 +258,7 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 		Dimensions:      rs.EmbeddingDimensions,
 		InputType:       rs.EmbeddingInputType,
 		DimensionsField: rs.EmbeddingDimensionsField,
+		log:             s.calls,
 	}
 	checks := []ModelCheck{runCheck(ctx, "embedding", rs.EmbeddingModel, func(ctx context.Context) (string, error) {
 		vector, err := embedQuery(ctx, ecfg, "where is the http request handler")
@@ -275,7 +276,7 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 		return fmt.Sprintf("%d dimensions", len(vector)), nil
 	})}
 	if rs.RerankerEnabled {
-		rcfg := RerankConfig{Enabled: true, URL: rs.EmbeddingURL, Model: rs.RerankerModel, APIKeys: keys}
+		rcfg := RerankConfig{Enabled: true, URL: rs.EmbeddingURL, Model: rs.RerankerModel, APIKeys: keys, log: s.calls}
 		if rs.RerankerSeparate {
 			url := strings.TrimSpace(rs.RerankerURL)
 			if url == "" {
@@ -334,7 +335,7 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 				"stream":     false,
 				"max_tokens": 16,
 			}
-			if err := cfg.postChatWithPolicy(ctx, url, body, &response, reasoning, overrides, false); err != nil {
+			if err := cfg.postChatWithPolicy(ctx, purposeTest, url, body, &response, reasoning, overrides, false); err != nil {
 				return "", err
 			}
 			if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
@@ -367,6 +368,7 @@ func (s *Service) languageProbeConfig(ctx context.Context, rs domain.RetrievalSe
 		QueryOverrides: rs.QueryOverrides,
 		Providers:      ParseProviderList(strings.Join(rs.EnhancerProviders, ",")),
 		Reasoning:      Reasoning{Effort: strings.TrimSpace(rs.EnhancerReasoningEffort), Headroom: headroom},
+		log:            s.calls,
 	}
 }
 

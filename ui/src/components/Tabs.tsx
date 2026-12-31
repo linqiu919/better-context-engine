@@ -1,9 +1,8 @@
 import { useRef } from 'react'
 
-export type TabItem<T extends string>={key:T;label:string;count?:number;dot?:string}
+export type TabItem<T extends string>={key:T;label:string}
 
-// Tabs switches the sections of a page. dot names the reason for the blue
-// marker (unsaved edits); count is a badge. Arrow keys move between tabs.
+// Tabs switches the sections of a page. Arrow keys move between them.
 export function Tabs<T extends string>({value,items,label,onChange}:{value:T;items:TabItem<T>[];label:string;onChange:(key:T)=>void}){
   const ref=useRef<HTMLDivElement>(null)
   const move=(e:React.KeyboardEvent)=>{
@@ -15,7 +14,7 @@ export function Tabs<T extends string>({value,items,label,onChange}:{value:T;ite
   }
   return <div className="page-tabs" role="tablist" aria-label={label} ref={ref} onKeyDown={move}>
     {items.map(i=><button key={i.key} type="button" role="tab" aria-selected={i.key===value} tabIndex={i.key===value?0:-1} onClick={()=>onChange(i.key)}>
-      {i.label}{!!i.count&&<span className="page-tab-count">{i.count}</span>}{i.dot&&<i role="img" aria-label={i.dot}/>}
+      {i.label}
     </button>)}
   </div>
 }

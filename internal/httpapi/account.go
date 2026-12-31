@@ -80,7 +80,7 @@ func (s *Server) changeMyEmail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(ctx, user, "user.email_change", "user", user.ID, "success", map[string]any{"from": from, "to": email})
-	writeJSON(w, http.StatusOK, map[string]any{"user": user})
+	writeJSON(w, http.StatusOK, map[string]any{"user": s.withAvatar(ctx, user)})
 }
 
 // saveUser stores the account. An address someone else took since it was

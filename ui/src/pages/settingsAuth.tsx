@@ -1,4 +1,4 @@
-import { AtSign, Check, Copy, LogIn, Server } from '@geist-ui/icons'
+import { AtSign, Check, Copy, LogIn, Server } from '../icons'
 import type { OAuthSettings } from '../types'
 import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'

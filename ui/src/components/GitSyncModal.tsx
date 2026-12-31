@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { Check, Copy, RefreshCw } from '@geist-ui/icons'
+import { Check, Copy, RefreshCw } from '../icons'
 import { api, jsonBody } from '../api'
 import type { GitPolicy, GitProbeResult, ManagedGitSyncRun, ManagedProject, ProjectRow } from '../types'
 import { useI18n } from '../i18n'
@@ -262,6 +262,7 @@ export function GitSyncModal({
   project,
   policy,
   initialTab = 'settings',
+  readOnly,
   refresh = 0,
   onClose,
   onSaved,
@@ -269,6 +270,8 @@ export function GitSyncModal({
   project: ProjectRow
   policy?: GitPolicy
   initialTab?: 'settings' | 'history'
+  /** The user may see the history but not the settings. */
+  readOnly?: boolean
   refresh?: number
   onClose: () => void
   onSaved: (updated: ManagedProject) => void
@@ -333,10 +336,10 @@ export function GitSyncModal({
   return <div className="modal-backdrop" onClick={cancel}><div className={`modal-card${tab === 'history' ? ' guide-modal' : ''}`} role="dialog" aria-modal="true" aria-label={t('Remote Git settings')} onClick={e => e.stopPropagation()}>
     <h3>{t('Remote Git settings')}</h3>
     <p className="modal-target">{projectLabel(project.name, project.branch)}</p>
-    <div className="purge-days scope-choice modal-mode-switch" role="tablist">
+    {!readOnly && <div className="purge-days scope-choice modal-mode-switch" role="tablist">
       <button type="button" role="tab" aria-selected={tab === 'settings'} className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}>{t('Sync settings')}</button>
       <button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>{t('Sync history')}</button>
-    </div>
+    </div>}
     {tab === 'history' ? <>
       <GitSyncHistoryPanel projectID={project.id || ''} refresh={refresh} />
       <div className="modal-actions"><Button auto scale={.8} type="secondary" onClick={cancel}>{t('Close')}</Button></div>

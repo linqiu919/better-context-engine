@@ -27,13 +27,10 @@ const (
 	orphanGCTimeout = 3 * time.Hour
 )
 
-// StartOrphanGC schedules the nightly orphan sweep when the store supports
-// it (Postgres); the in-memory store is a no-op.
+// StartOrphanGC schedules the nightly cleanup: expired model calls, and orphans
+// when the store supports it (not the in-memory one).
 func (s *Service) StartOrphanGC() {
-	collector, ok := s.store.(store.OrphanCollector)
-	if !ok {
-		return
-	}
+	collector, _ := s.store.(store.OrphanCollector)
 	s.orphanOnce.Do(func() {
 		s.bgWG.Add(1)
 		go func() {
@@ -46,10 +43,32 @@ func (s *Service) StartOrphanGC() {
 					timer.Stop()
 					return
 				}
-				s.collectOrphans(collector)
+				s.purgeModelCalls()
+				if collector != nil {
+					s.collectOrphans(collector)
+				}
 			}
 		}()
 	})
+}
+
+// purgeModelCalls drops what the call log no longer has to keep.
+func (s *Service) purgeModelCalls() {
+	ctx, cancel := context.WithTimeout(s.stopCtx, time.Hour)
+	defer cancel()
+	values, err := s.store.GetSettings(ctx)
+	if err != nil {
+		slog.Warn("model call log: cleanup skipped", "error", err)
+		return
+	}
+	now := time.Now()
+	keepCalls, keepContents := CallLogRetention(values)
+	calls, contents, err := s.store.PurgeModelCalls(ctx, now.Add(-keepCalls), now.Add(-keepContents))
+	if err != nil {
+		slog.Warn("model call log: cleanup stopped early", "calls", calls, "contents", contents, "error", err)
+		return
+	}
+	slog.Info("model call log: cleanup", "calls", calls, "contents", contents, "ms", time.Since(now).Milliseconds())
 }
 
 func (s *Service) collectOrphans(collector store.OrphanCollector) {

@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Loading } from '@geist-ui/core'
-import { Search, Users } from '@geist-ui/icons'
+import { Search, Users } from '../icons'
 import { api } from '../api'
 import type { BceUsage, BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
+import { Avatar } from '../components/Avatar'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
 import { Pagination } from '../components/Pagination'
@@ -16,7 +17,7 @@ import { RangeSwitch, USAGE_ENDPOINTS, UsageCell, UsageSummary, type UsageEndpoi
 // Per-user view is merged client-side: the API returns one row per
 // (user, endpoint); rows fold into one line per user with the three endpoint
 // cells. Sorting, search and paging are client-side too.
-type MergedUsage={user_id:string;username:string;last_day:string;per:Record<UsageEndpoint,{calls:number;units:number}>}
+type MergedUsage={user_id:string;username:string;avatar_url?:string;last_day:string;per:Record<UsageEndpoint,{calls:number;units:number}>}
 const callsOf=(r:MergedUsage,of:UsageFilter)=>of==='all'?USAGE_ENDPOINTS.reduce((s,e)=>s+r.per[e].calls,0):r.per[of].calls
 
 export function McpAdminPage(){
@@ -35,7 +36,7 @@ export function McpAdminPage(){
     const by=new Map<string,MergedUsage>()
     for(const r of data?.usage||[]){
       const k=r.user_id||r.username,endpoint=r.endpoint as UsageEndpoint
-      const row=by.get(k)||{user_id:r.user_id,username:r.username,last_day:r.last_day,per:{retrieval:{calls:0,units:0},upload:{calls:0,units:0},enhance:{calls:0,units:0}}}
+      const row=by.get(k)||{user_id:r.user_id,username:r.username,avatar_url:r.avatar_url,last_day:r.last_day,per:{retrieval:{calls:0,units:0},upload:{calls:0,units:0},enhance:{calls:0,units:0}}}
       if(USAGE_ENDPOINTS.includes(endpoint))row.per[endpoint]={calls:r.calls,units:r.units}
       if(r.last_day>row.last_day)row.last_day=r.last_day
       by.set(k,row)
@@ -63,7 +64,7 @@ export function McpAdminPage(){
           <table className="data-table card-table usage-table">
             <thead><tr><th>{t('User')}</th>{sortHead('all','Total calls and share')}{USAGE_ENDPOINTS.map(e=><Fragment key={e}>{sortHead(e,e)}</Fragment>)}<th className="num mid-only">{t('Last day')}</th></tr></thead>
             <tbody>{pager.paged.map(row=>{const calls=callsOf(row,'all'),share=total?calls/total*100:0;return <tr key={row.user_id||row.username}>
-              <td className="c-main"><div className="user-cell"><span className="avatar">{(row.username==='shared-token'?'ST':row.username.slice(0,2)).toUpperCase()}</span><strong>{nameOf(row)}</strong></div></td>
+              <td className="c-main"><div className="user-cell"><Avatar user={row}/><strong>{nameOf(row)}</strong></div></td>
               <td className="c-side"><div className="usage-share"><span>{calls.toLocaleString('en')}</span><div className="quota-track"><i className="quota-fill" style={{width:`${share}%`}}/></div><small>{Math.round(share)}%</small></div></td>
               {USAGE_ENDPOINTS.map(e=><UsageCell key={e} endpoint={e} calls={row.per[e].calls} units={row.per[e].units}/>)}
               <td className="num mid-only">{formatDay(row.last_day,language)}</td>

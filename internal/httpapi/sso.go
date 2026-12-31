@@ -296,7 +296,7 @@ func (s *Server) ssoCallback(w http.ResponseWriter, r *http.Request) {
 		fail("account_disabled", nil)
 		return
 	}
-	if picture := infoField(info, "picture"); strings.HasPrefix(picture, "https://") && len(picture) <= 2048 {
+	if picture := infoField(info, "picture"); strings.HasPrefix(picture, "https://") && len(picture) <= 2048 && !builtinAvatar(user.AvatarURL) {
 		user.AvatarURL = picture
 	}
 	s.oauthSignIn(w, r, user, "oauth")

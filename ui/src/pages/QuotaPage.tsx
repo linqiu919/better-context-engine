@@ -13,7 +13,8 @@ import { useResource } from '../hooks/useResource'
 
 const PURGE_DAYS=[0,14,30,60,90]
 
-export function QuotaPage(){
+// QuotaPage: teams adds what a team may store.
+export function QuotaPage({teams}:{teams:boolean}){
   const {t}=useI18n()
   const loaded=useResource(()=>api<QuotaPageSettings>('/api/v1/admin/settings/quota'),[])
   const settings=loaded.data,setSettings=loaded.setData
@@ -42,6 +43,11 @@ export function QuotaPage(){
         <Setting label={t('Daily upload')}><input type="number" min="1" value={settings.daily_upload} onChange={e=>update('daily_upload',Number(e.target.value)||0)}/></Setting>
       </div>
     </Panel>
+    {teams&&<Panel title={t('Teams')} sub={t('What the cloud projects of one team may take. Settings › Teams can set another limit for a single team.')}>
+      <div className="settings-grid">
+        <Setting label={t('Storage per team (MB)')}><input type="number" min="1" value={settings.team_storage_mb} onChange={e=>update('team_storage_mb',Number(e.target.value)||0)}/></Setting>
+      </div>
+    </Panel>}
     <Panel title={t('Rate limits (per minute)')} sub={t('Requests beyond the limit receive an immediate rate-limit error.')}>
       <div className="settings-grid">
         <Setting label={t('Retrieval RPM')}><input type="number" min="1" value={settings.rpm_retrieval} onChange={e=>update('rpm_retrieval',Number(e.target.value)||0)}/></Setting>
@@ -50,11 +56,11 @@ export function QuotaPage(){
       </div>
     </Panel>
     <Panel title={t('New accounts')} flush>
-      <SettingRow label={t('Auto-clean idle projects')} hint={t('The window a new account starts with. Existing accounts keep theirs, and every user can change it in account settings.')}>
+      <SettingRow label={t('Auto-clean idle projects')} hint={t('The window a new account starts with. Existing accounts keep theirs, and every user can change it in Settings › Profile.')}>
         <Segmented large value={settings.default_auto_purge_days} label={t('Auto-clean idle projects')} onChange={days=>update('default_auto_purge_days',days)} options={PURGE_DAYS.map(d=>[d,d?t('{n} days',{n:d}):t('Off')] as const)}/>
       </SettingRow>
     </Panel>
     {error&&<p className="form-error">{t(error)}</p>}
-    <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto type="secondary" loading={busy} onClick={save}>{t('Save quotas')}</Button></div>
+    <div className="settings-actions">{saved&&<span>{t('Configuration saved')}</span>}<Button auto scale={.8} type="secondary" loading={busy} onClick={save}>{t('Save quotas')}</Button></div>
   </>
 }

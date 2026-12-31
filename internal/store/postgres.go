@@ -29,6 +29,7 @@ type statsKey struct {
 
 type Postgres struct {
 	textCipher
+	sharedSQL
 	encryptModelKeys bool // see settingsecret.go
 	// db serves latency-sensitive online requests (auth, search, upload, console);
 	// bgDB isolates heavy background loops (migrations, orphan GC, project purge,
@@ -97,6 +98,7 @@ func NewPostgres(ctx context.Context, databaseURL, encryptionSecret string, blob
 		stopCtx:      stopCtx,
 		stopCancel:   stopCancel,
 	}
+	p.sharedSQL = sharedSQL{conn: func() sqlConn { return pgConn{db} }, tx: p.sharedTx}
 	if err := p.migrate(ctx); err != nil {
 		stopCancel()
 		_ = bgDB.Close()
@@ -1542,9 +1544,9 @@ func (p *Postgres) SaveBCEProject(ctx context.Context, userID string, ref domain
 	if err := tx.QueryRowContext(ctx, `SELECT snapshot_id FROM user_ace_projects WHERE user_id=$1 AND project_name=$2 AND branch=$3 FOR UPDATE`, userID, ref.Name, ref.Branch).Scan(&old); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at) VALUES($1,$2,$3,$4,$5,$6)
-		ON CONFLICT(user_id,project_name,branch) DO UPDATE SET snapshot_id=EXCLUDED.snapshot_id, worktree=EXCLUDED.worktree, updated_at=EXCLUDED.updated_at`,
-		userID, ref.Name, ref.Branch, ref.Worktree, ref.SnapshotID, time.Now()); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO user_ace_projects AS p(user_id,project_name,branch,worktree,snapshot_id,updated_at,repo_key) VALUES($1,$2,$3,$4,$5,$6,$7)
+		ON CONFLICT(user_id,project_name,branch) DO UPDATE SET snapshot_id=EXCLUDED.snapshot_id, worktree=EXCLUDED.worktree, updated_at=EXCLUDED.updated_at, repo_key=CASE WHEN EXCLUDED.repo_key<>'' THEN EXCLUDED.repo_key ELSE p.repo_key END`,
+		userID, ref.Name, ref.Branch, ref.Worktree, ref.SnapshotID, time.Now(), ref.RepoKey); err != nil {
 		return err
 	}
 	var seeded []string
@@ -1586,8 +1588,8 @@ func (p *Postgres) SaveBCEProject(ctx context.Context, userID string, ref domain
 	return nil
 }
 func (p *Postgres) EnsureBCEProject(ctx context.Context, userID string, ref domain.BCEProjectRef) (bool, error) {
-	r, err := p.db.ExecContext(ctx, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at) VALUES($1,$2,$3,$4,'',$5) ON CONFLICT(user_id,project_name,branch) DO NOTHING`,
-		userID, ref.Name, ref.Branch, ref.Worktree, time.Now())
+	r, err := p.db.ExecContext(ctx, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at,repo_key) VALUES($1,$2,$3,$4,'',$5,$6) ON CONFLICT(user_id,project_name,branch) DO NOTHING`,
+		userID, ref.Name, ref.Branch, ref.Worktree, time.Now(), ref.RepoKey)
 	if err != nil {
 		return false, err
 	}
@@ -1595,7 +1597,7 @@ func (p *Postgres) EnsureBCEProject(ctx context.Context, userID string, ref doma
 	return n > 0, nil
 }
 func (p *Postgres) BCEProjectRefs(ctx context.Context, userID string) ([]domain.BCEProjectRef, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT project_name, branch, worktree, protected, snapshot_id FROM user_ace_projects WHERE user_id=$1 ORDER BY project_name, branch`, userID)
+	rows, err := p.db.QueryContext(ctx, `SELECT project_name, branch, worktree, protected, snapshot_id, repo_key FROM user_ace_projects WHERE user_id=$1 ORDER BY project_name, branch`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1603,7 +1605,7 @@ func (p *Postgres) BCEProjectRefs(ctx context.Context, userID string) ([]domain.
 	refs := []domain.BCEProjectRef{}
 	for rows.Next() {
 		var ref domain.BCEProjectRef
-		if err := rows.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.Protected, &ref.SnapshotID); err != nil {
+		if err := rows.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.Protected, &ref.SnapshotID, &ref.RepoKey); err != nil {
 			return nil, err
 		}
 		refs = append(refs, ref)
@@ -1624,10 +1626,10 @@ func (p *Postgres) SetBCEProjectProtected(ctx context.Context, userID, name, bra
 	}
 	return nil
 }
-// userSnapshotsSQL selects every snapshot user $1 holds through a project
-// row: MCP-archived projects and published managed projects alike.
+// userSnapshotsSQL selects every snapshot user or team $1 holds through a
+// project row: MCP-archived projects and published managed projects alike.
 const userSnapshotsSQL = `SELECT up.snapshot_id FROM user_ace_projects up WHERE up.user_id=$1 AND up.snapshot_id<>''
-	UNION SELECT mp.snapshot_id FROM managed_projects mp WHERE mp.owner_id=$1 AND mp.snapshot_id<>''`
+	UNION SELECT mp.snapshot_id FROM managed_projects mp WHERE (mp.team_id=$1 OR (mp.team_id='' AND mp.owner_id=$1)) AND mp.snapshot_id<>''`
 
 func (p *Postgres) UserHeldBlobNames(ctx context.Context, userID string, names []string) (map[string]bool, error) {
 	out := map[string]bool{}
@@ -1942,7 +1944,7 @@ func (p *Postgres) ListAllBCEProjects(ctx context.Context, modelID string) ([]do
 func (p *Postgres) BCEProjectTotals(ctx context.Context, modelID string) (map[string]domain.BCEProjectTotals, error) {
 	rows, err := p.db.QueryContext(ctx, `SELECT p.user_id, count(*), coalesce(sum(st.bytes),0) FROM (
 			SELECT user_id, snapshot_id FROM user_ace_projects
-			UNION ALL SELECT owner_id, snapshot_id FROM managed_projects) p
+			UNION ALL SELECT CASE WHEN team_id<>'' THEN team_id ELSE owner_id END, snapshot_id FROM managed_projects) p
 		LEFT JOIN snapshot_stats st ON st.snapshot_id=p.snapshot_id AND st.model_id=$1 GROUP BY p.user_id`, modelID)
 	if err != nil {
 		return nil, err
@@ -2516,26 +2518,8 @@ func (p *Postgres) Metrics(ctx context.Context, repo, name string, since time.Ti
 }
 func (p *Postgres) CreateAudit(ctx context.Context, a domain.AuditEvent) error {
 	raw, _ := json.Marshal(a.Metadata)
-	_, err := p.db.ExecContext(ctx, `INSERT INTO audit_events(id,actor_id,actor,action,target_type,target_id,result,metadata,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, a.ID, a.ActorID, a.Actor, a.Action, a.TargetType, a.TargetID, a.Result, raw, a.CreatedAt)
+	_, err := p.db.ExecContext(ctx, `INSERT INTO audit_events(id,actor_id,actor,action,target_type,target_id,result,metadata,created_at,team_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, a.ID, a.ActorID, a.Actor, a.Action, a.TargetType, a.TargetID, a.Result, raw, a.CreatedAt, a.TeamID)
 	return err
-}
-func (p *Postgres) ListAudit(ctx context.Context, limit, offset int) ([]domain.AuditEvent, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT id,actor_id,actor,action,target_type,target_id,result,metadata,created_at FROM audit_events ORDER BY created_at DESC,id DESC LIMIT $1 OFFSET $2`, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []domain.AuditEvent{}
-	for rows.Next() {
-		var a domain.AuditEvent
-		var raw []byte
-		if err := rows.Scan(&a.ID, &a.ActorID, &a.Actor, &a.Action, &a.TargetType, &a.TargetID, &a.Result, &raw, &a.CreatedAt); err != nil {
-			return nil, err
-		}
-		_ = json.Unmarshal(raw, &a.Metadata)
-		out = append(out, a)
-	}
-	return out, rows.Err()
 }
 func (p *Postgres) CreateAnnouncement(ctx context.Context, a domain.Announcement) error {
 	_, err := p.db.ExecContext(ctx, `INSERT INTO announcements(id,title,content,author_id,author,created_at) VALUES($1,$2,$3,$4,$5,$6)`, a.ID, a.Title, a.Content, a.AuthorID, a.Author, a.CreatedAt)
@@ -2729,4 +2713,29 @@ ALTER TABLE managed_project_git ADD COLUMN IF NOT EXISTS sync_trigger text NOT N
 CREATE INDEX IF NOT EXISTS managed_project_git_due_idx ON managed_project_git(sync_requested_at, next_sync_at);
 CREATE TABLE IF NOT EXISTS managed_project_git_runs (id text PRIMARY KEY, project_id text NOT NULL REFERENCES managed_projects(id) ON DELETE CASCADE, trigger text NOT NULL DEFAULT '', status text NOT NULL, branch text NOT NULL DEFAULT '', commit_sha text NOT NULL DEFAULT '', files int NOT NULL DEFAULT 0, uploaded int NOT NULL DEFAULT 0, duration_ms bigint NOT NULL DEFAULT 0, error text NOT NULL DEFAULT '', started_at timestamptz NOT NULL, finished_at timestamptz NOT NULL);
 CREATE INDEX IF NOT EXISTS managed_project_git_runs_proj_idx ON managed_project_git_runs(project_id, started_at DESC);
+CREATE TABLE IF NOT EXISTS model_calls (id text PRIMARY KEY, operation_id text NOT NULL, attempt int NOT NULL, kind text NOT NULL, purpose text NOT NULL, model text NOT NULL, host text NOT NULL, user_id text NOT NULL, project text NOT NULL, shared_with text NOT NULL, items int NOT NULL, dimensions int NOT NULL, input_tokens int NOT NULL, output_tokens int NOT NULL, duration_ms bigint NOT NULL, status text NOT NULL, http_status int NOT NULL, error text NOT NULL, created_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS model_calls_created_idx ON model_calls(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS model_calls_user_idx ON model_calls(user_id, created_at DESC) WHERE user_id <> '';
+CREATE INDEX IF NOT EXISTS model_calls_operation_idx ON model_calls(operation_id);
+CREATE TABLE IF NOT EXISTS model_call_bodies (call_id text PRIMARY KEY REFERENCES model_calls(id) ON DELETE CASCADE, content text NOT NULL, created_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS model_call_bodies_created_idx ON model_call_bodies(created_at);
+CREATE TABLE IF NOT EXISTS teams (id text PRIMARY KEY, org_id text NOT NULL DEFAULT 'org_default', name text NOT NULL, storage_limit_mb int NOT NULL DEFAULT 0, created_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS team_members (team_id text NOT NULL REFERENCES teams(id) ON DELETE CASCADE, user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE, role text NOT NULL, joined_at timestamptz NOT NULL, PRIMARY KEY(team_id,user_id));
+CREATE INDEX IF NOT EXISTS team_members_user_idx ON team_members(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS team_members_owner_unique ON team_members(team_id) WHERE role='owner';
+CREATE TABLE IF NOT EXISTS team_invites (id text PRIMARY KEY, team_id text NOT NULL REFERENCES teams(id) ON DELETE CASCADE, token_hash text NOT NULL UNIQUE, email text NOT NULL DEFAULT '', role text NOT NULL, created_by text NOT NULL, created_at timestamptz NOT NULL, expires_at timestamptz NOT NULL, used_at timestamptz, used_by text NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS team_invites_team_idx ON team_invites(team_id);
+CREATE TABLE IF NOT EXISTS team_repos (id text PRIMARY KEY, team_id text NOT NULL REFERENCES teams(id) ON DELETE CASCADE, name text NOT NULL, created_at timestamptz NOT NULL);
+CREATE INDEX IF NOT EXISTS team_repos_team_idx ON team_repos(team_id);
+CREATE TABLE IF NOT EXISTS team_repo_keys (team_id text NOT NULL, repo_key text NOT NULL, repo_id text NOT NULL REFERENCES team_repos(id) ON DELETE CASCADE, label text NOT NULL, PRIMARY KEY(team_id,repo_key));
+CREATE INDEX IF NOT EXISTS team_repo_keys_key_idx ON team_repo_keys(repo_key);
+CREATE INDEX IF NOT EXISTS team_repo_keys_repo_idx ON team_repo_keys(repo_id);
+CREATE TABLE IF NOT EXISTS team_usage (team_id text NOT NULL, user_id text NOT NULL, day text NOT NULL, endpoint text NOT NULL, calls bigint NOT NULL DEFAULT 0, PRIMARY KEY(team_id,day,user_id,endpoint));
+ALTER TABLE managed_projects ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS managed_projects_team_unique ON managed_projects(team_id,name,branch) WHERE team_id <> '';
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS api_tokens_team_idx ON api_tokens(team_id) WHERE team_id <> '';
+ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS team_id text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS audit_team_idx ON audit_events(team_id, created_at DESC) WHERE team_id <> '';
+ALTER TABLE user_ace_projects ADD COLUMN IF NOT EXISTS repo_key text NOT NULL DEFAULT '';
 `

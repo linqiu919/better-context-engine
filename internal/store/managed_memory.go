@@ -9,7 +9,7 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/domain"
 )
 
-// userSnapshotIDs lists the snapshots the user holds through a project row
+// userSnapshotIDs lists the snapshots the user or team holds through a project row
 // (MCP-archived and published managed projects); callers hold m.mu.
 func (m *Memory) userSnapshotIDs(userID string) []string {
 	out := []string{}
@@ -17,7 +17,7 @@ func (m *Memory) userSnapshotIDs(userID string) []string {
 		out = append(out, pr.SnapshotID)
 	}
 	for _, mp := range m.managed {
-		if mp.OwnerID == userID && mp.SnapshotID != "" {
+		if mp.Holder() == userID && mp.SnapshotID != "" {
 			out = append(out, mp.SnapshotID)
 		}
 	}
@@ -41,12 +41,12 @@ func (m *Memory) CreateAPIToken(_ context.Context, t domain.APIToken) error {
 	return nil
 }
 
-func (m *Memory) ListAPITokens(_ context.Context, ownerID string) ([]domain.APIToken, error) {
+func (m *Memory) ListAPITokens(_ context.Context, holderID string) ([]domain.APIToken, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := []domain.APIToken{}
 	for _, t := range m.apiTokens {
-		if t.OwnerID == ownerID && t.RevokedAt == nil {
+		if tokenHolder(t) == holderID && t.RevokedAt == nil {
 			out = append(out, t)
 		}
 	}
@@ -54,11 +54,11 @@ func (m *Memory) ListAPITokens(_ context.Context, ownerID string) ([]domain.APIT
 	return out, nil
 }
 
-func (m *Memory) RevokeAPIToken(_ context.Context, ownerID, id string) error {
+func (m *Memory) RevokeAPIToken(_ context.Context, holderID, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t, ok := m.apiTokens[id]
-	if !ok || t.OwnerID != ownerID || t.RevokedAt != nil {
+	if !ok || tokenHolder(t) != holderID || t.RevokedAt != nil {
 		return ErrNotFound
 	}
 	now := time.Now()
@@ -91,13 +91,30 @@ func (m *Memory) TouchAPIToken(_ context.Context, id string, at time.Time) error
 	return nil
 }
 
+func tokenHolder(t domain.APIToken) string {
+	if t.TeamID != "" {
+		return t.TeamID
+	}
+	return t.OwnerID
+}
+
+// managedTaken reports whether another project of the owner or the team has the
+// name and branch; callers hold m.mu.
+func (m *Memory) managedTaken(mp domain.ManagedProject) bool {
+	for _, other := range m.managed {
+		if other.ID != mp.ID && other.Name == mp.Name && other.Branch == mp.Branch &&
+			(other.OwnerID == mp.OwnerID || mp.TeamID != "" && other.TeamID == mp.TeamID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Memory) CreateManagedProject(_ context.Context, mp domain.ManagedProject) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, existing := range m.managed {
-		if existing.OwnerID == mp.OwnerID && existing.Name == mp.Name && existing.Branch == mp.Branch {
-			return ErrConflict
-		}
+	if m.managedTaken(mp) {
+		return ErrConflict
 	}
 	mp.Kind = "managed"
 	mp.UpdatedAt = mp.CreatedAt
@@ -120,10 +137,8 @@ func (m *Memory) sanitizeManagedGit(id string) *domain.ManagedProjectGit {
 func (m *Memory) CreateManagedProjectWithGit(_ context.Context, mp domain.ManagedProject, g domain.ManagedProjectGit) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, existing := range m.managed {
-		if existing.OwnerID == mp.OwnerID && existing.Name == mp.Name && existing.Branch == mp.Branch {
-			return ErrConflict
-		}
+	if m.managedTaken(mp) {
+		return ErrConflict
 	}
 	mp.Kind = "managed"
 	mp.UpdatedAt = mp.CreatedAt
@@ -154,12 +169,10 @@ func (m *Memory) UpdateManagedProjectGit(_ context.Context, ownerID, projectID, 
 		return domain.ManagedProject{}, ErrNotFound
 	}
 	if branch != "" && branch != mp.Branch {
-		for _, other := range m.managed {
-			if other.ID != mp.ID && other.OwnerID == ownerID && other.Name == mp.Name && other.Branch == branch {
-				return domain.ManagedProject{}, ErrConflict
-			}
-		}
 		mp.Branch = branch
+		if m.managedTaken(mp) {
+			return domain.ManagedProject{}, ErrConflict
+		}
 	}
 	cur.RemoteURL = g.RemoteURL
 	cur.AuthType = g.AuthType
@@ -333,11 +346,11 @@ func (m *Memory) ListManagedGitSyncRuns(_ context.Context, projectID string, pag
 	return out, total, nil
 }
 
-func (m *Memory) ManagedProjectByID(_ context.Context, ownerID, id string) (domain.ManagedProject, error) {
+func (m *Memory) ManagedProjectByID(_ context.Context, holderID, id string) (domain.ManagedProject, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	mp, ok := m.managed[id]
-	if !ok || mp.OwnerID != ownerID {
+	if !ok || holderID != "" && mp.Holder() != holderID {
 		return domain.ManagedProject{}, ErrNotFound
 	}
 	mp.OwnerUsername = m.users[mp.OwnerID].Username
@@ -345,20 +358,20 @@ func (m *Memory) ManagedProjectByID(_ context.Context, ownerID, id string) (doma
 	return mp, nil
 }
 
-func (m *Memory) ListManagedProjects(_ context.Context, ownerID, modelID string) ([]domain.ManagedProject, error) {
-	return m.listManaged(ownerID, modelID), nil
+func (m *Memory) ListManagedProjects(_ context.Context, holderID, modelID string) ([]domain.ManagedProject, error) {
+	return m.listManaged(holderID, modelID), nil
 }
 
 func (m *Memory) ListAllManagedProjects(_ context.Context, modelID string) ([]domain.ManagedProject, error) {
 	return m.listManaged("", modelID), nil
 }
 
-func (m *Memory) listManaged(ownerID, modelID string) []domain.ManagedProject {
+func (m *Memory) listManaged(holderID, modelID string) []domain.ManagedProject {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := []domain.ManagedProject{}
 	for _, mp := range m.managed {
-		if ownerID != "" && mp.OwnerID != ownerID {
+		if holderID != "" && mp.Holder() != holderID {
 			continue
 		}
 		mp.BCEProject = m.bceProjectStats(mp.BCEProject, mp.OwnerID, modelID)

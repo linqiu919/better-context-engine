@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Loading, Select } from '@geist-ui/core'
-import { Bell, Edit2, Send, Trash2 } from '@geist-ui/icons'
+import { Bell, Edit2, Send, Trash2 } from '../icons'
 import { api, jsonBody } from '../api'
 import type { NotifyChannel, NotifySettings, NotifyTest, NotifyType } from '../types'
 import { useI18n } from '../i18n'

@@ -47,22 +47,22 @@ func (s *SQLite) SaveBCEProject(ctx context.Context, userID string, ref domain.B
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err := sqliteExec(ctx, tx, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at) VALUES(?1,?2,?3,?4,?5,?6)
-			ON CONFLICT(user_id,project_name,branch) DO UPDATE SET snapshot_id=excluded.snapshot_id, worktree=excluded.worktree, updated_at=excluded.updated_at`,
-			userID, ref.Name, ref.Branch, ref.Worktree, ref.SnapshotID, time.Now()); err != nil {
+		if _, err := sqliteExec(ctx, tx, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at,repo_key) VALUES(?1,?2,?3,?4,?5,?6,?7)
+			ON CONFLICT(user_id,project_name,branch) DO UPDATE SET snapshot_id=excluded.snapshot_id, worktree=excluded.worktree, updated_at=excluded.updated_at, repo_key=CASE WHEN excluded.repo_key<>'' THEN excluded.repo_key ELSE repo_key END`,
+			userID, ref.Name, ref.Branch, ref.Worktree, ref.SnapshotID, time.Now(), ref.RepoKey); err != nil {
 			return err
 		}
 		return sqliteSeedStats(ctx, tx, old, ref.SnapshotID)
 	})
 }
 func (s *SQLite) EnsureBCEProject(ctx context.Context, userID string, ref domain.BCEProjectRef) (bool, error) {
-	n, err := sqliteExec(ctx, s.w, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at) VALUES(?1,?2,?3,?4,'',?5) ON CONFLICT(user_id,project_name,branch) DO NOTHING`, userID, ref.Name, ref.Branch, ref.Worktree, time.Now())
+	n, err := sqliteExec(ctx, s.w, `INSERT INTO user_ace_projects(user_id,project_name,branch,worktree,snapshot_id,updated_at,repo_key) VALUES(?1,?2,?3,?4,'',?5,?6) ON CONFLICT(user_id,project_name,branch) DO NOTHING`, userID, ref.Name, ref.Branch, ref.Worktree, time.Now(), ref.RepoKey)
 	return n > 0, err
 }
 func (s *SQLite) BCEProjectRefs(ctx context.Context, userID string) ([]domain.BCEProjectRef, error) {
-	return sqliteList(ctx, s.r, `SELECT project_name, branch, worktree, protected, snapshot_id FROM user_ace_projects WHERE user_id=?1 ORDER BY project_name, branch`, []any{userID}, func(row scanner) (domain.BCEProjectRef, error) {
+	return sqliteList(ctx, s.r, `SELECT project_name, branch, worktree, protected, snapshot_id, repo_key FROM user_ace_projects WHERE user_id=?1 ORDER BY project_name, branch`, []any{userID}, func(row scanner) (domain.BCEProjectRef, error) {
 		var ref domain.BCEProjectRef
-		err := row.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.Protected, &ref.SnapshotID)
+		err := row.Scan(&ref.Name, &ref.Branch, &ref.Worktree, &ref.Protected, &ref.SnapshotID, &ref.RepoKey)
 		return ref, err
 	})
 }
@@ -96,10 +96,11 @@ func (s *SQLite) DetachBCEProject(ctx context.Context, userID, name, branch stri
 	return snapID, nil
 }
 
-// sqliteUserBlobs lists the interned blob IDs of every snapshot user ?1 holds.
+// sqliteUserBlobs lists the interned blob IDs of every snapshot user or team ?1
+// holds.
 const sqliteUserBlobs = `SELECT DISTINCT sb.blob_id FROM (
 		SELECT snapshot_id FROM user_ace_projects WHERE user_id=?1 AND snapshot_id<>''
-		UNION SELECT snapshot_id FROM managed_projects WHERE owner_id=?1 AND snapshot_id<>'') held
+		UNION SELECT snapshot_id FROM managed_projects WHERE (team_id=?1 OR (team_id='' AND owner_id=?1)) AND snapshot_id<>'') held
 	CROSS JOIN snapshots s ON s.id=held.snapshot_id CROSS JOIN snapshot_blobs sb ON sb.snapshot_rid=s.rid`
 
 func (s *SQLite) UserHeldBlobNames(ctx context.Context, userID string, names []string) (map[string]bool, error) {
@@ -150,7 +151,7 @@ func (s *SQLite) listBCEProjects(ctx context.Context, filter string, args []any,
 func (s *SQLite) BCEProjectTotals(ctx context.Context, modelID string) (map[string]domain.BCEProjectTotals, error) {
 	out := map[string]domain.BCEProjectTotals{}
 	err := sqliteQuery(ctx, s.r, `SELECT p.user_id, count(*), coalesce(sum(st.bytes),0) FROM (
-			SELECT user_id, snapshot_id FROM user_ace_projects UNION ALL SELECT owner_id, snapshot_id FROM managed_projects) p
+			SELECT user_id, snapshot_id FROM user_ace_projects UNION ALL SELECT CASE WHEN team_id<>'' THEN team_id ELSE owner_id END, snapshot_id FROM managed_projects) p
 		LEFT JOIN snapshot_stats st ON st.snapshot_id=p.snapshot_id AND st.model_id=?1 GROUP BY p.user_id`, []any{modelID}, func(row scanner) error {
 		var id string
 		var t domain.BCEProjectTotals

@@ -46,7 +46,7 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]row, 0, len(users))
 	for _, u := range users {
-		x := row{User: u, Repositories: totals[u.ID].Projects, StorageBytes: totals[u.ID].StorageBytes}
+		x := row{User: s.withAvatar(r.Context(), u), Repositories: totals[u.ID].Projects, StorageBytes: totals[u.ID].StorageBytes}
 		if used := usage[u.ID]; used != nil {
 			x.RetrievalToday, x.EnhanceToday, x.UploadToday = used["retrieval"], used["enhance"], used["upload"]
 		}
@@ -266,7 +266,7 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.audit(r.Context(), currentUser(r), "user.update", "user", target.ID, "success", meta)
-	writeJSON(w, 200, target)
+	writeJSON(w, 200, s.withAvatar(r.Context(), target))
 }
 
 func (s *Server) adminRepositories(w http.ResponseWriter, r *http.Request) {

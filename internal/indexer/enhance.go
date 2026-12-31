@@ -47,6 +47,7 @@ type EnhanceConfig struct {
 	// settings); every other enhancer-side call keeps reasoningOff.
 	Reasoning Reasoning
 	balance   balanceHook
+	log       *callLog
 }
 
 // DefaultReasoningTokens is the prompt-enhance thinking headroom when
@@ -112,6 +113,7 @@ func (s *Service) enhanceConfig(ctx context.Context) EnhanceConfig {
 		Providers:         ParseProviderList(values["enhancer_providers"]),
 		Reasoning:         Reasoning{Effort: strings.TrimSpace(values["enhancer_reasoning_effort"]), Headroom: ReasoningTokensValue(values["enhancer_reasoning_tokens"])},
 		balance:           s.balanceHook(ctx),
+		log:               s.calls,
 	}
 	// Same credential resolution as the embedding/rerank paths: dedicated
 	// key(s) win, the legacy shared model_api_key is only a fallback.
@@ -296,6 +298,11 @@ func (s *Service) enhancePrompt(ctx context.Context, cfg EnhanceConfig, snapshot
 		result, err := s.SearchBlobNames(withoutQueryLLM(ctx), prompt, snapshot.BlobNames, enhanceContextBudget)
 		if err == nil && len(result.Hits) > 0 {
 			contextBlock = result.FormattedRetrieval
+			refs := make([]domain.CodeRef, len(result.Hits))
+			for i, h := range result.Hits {
+				refs[i] = domain.CodeRef{Path: h.Path, StartLine: h.StartLine, EndLine: h.EndLine, Hash: textHash(h.Content)}
+			}
+			ctx = withSentCode(ctx, []sentCode{{contextBlock, refs}})
 		}
 		out.partialContext = err != nil || result.Degraded || result.Incomplete || result.MissingBlobs > 0
 	}

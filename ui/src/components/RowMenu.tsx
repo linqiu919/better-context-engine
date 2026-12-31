@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button } from '@geist-ui/core'
-import { ChevronDown } from '@geist-ui/icons'
+import { ChevronDown } from '../icons'
 import { useI18n } from '../i18n'
 
 export type RowAction={label:string;icon:React.ReactNode;title?:string;danger?:boolean;disabled?:boolean;loading?:boolean;onAction:()=>void}
@@ -18,7 +18,7 @@ export function RowActions({items,max=3}:{items:RowAction[];max?:number}){
 
 // RowMenu holds the actions a table row has no room for. The list is fixed and
 // rendered on <body>, because table cells and their wrapper clip.
-function RowMenu({items}:{items:RowAction[]}){
+export function RowMenu({items,label,scale=.62}:{items:RowAction[];label?:string;scale?:number}){
   const {t}=useI18n()
   const trigger=useRef<HTMLButtonElement>(null),list=useRef<HTMLUListElement>(null)
   const [open,setOpen]=useState(false)
@@ -43,7 +43,7 @@ function RowMenu({items}:{items:RowAction[]}){
     }
   },[open])
   return <>
-    <Button ref={trigger} auto scale={.62} ghost iconRight={<ChevronDown/>} aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{t('More')}</Button>
+    <Button ref={trigger} auto scale={scale} ghost={!label} iconRight={<ChevronDown/>} aria-expanded={open} onClick={()=>setOpen(v=>!v)}>{label||t('More')}</Button>
     {open&&createPortal(<ul ref={list} className="row-menu">{items.map(i=><li key={i.label}>
       <button type="button" className={i.danger?'danger':undefined} disabled={i.disabled} title={i.title} onClick={()=>{setOpen(false);i.onAction()}}>{i.icon}{i.label}</button>
     </li>)}</ul>,document.body)}

@@ -223,7 +223,7 @@ func callDecompose(ctx context.Context, cfg EnhanceConfig, query string, persist
 	}
 	// Hybrid models burn the whole budget on <think> and return empty
 	// content otherwise, which silently kills sub-query decomposition.
-	if err := cfg.postQuery(ctx, url, body, &response, persistMandatory); err != nil {
+	if err := cfg.postQuery(ctx, purposeDecompose, url, body, &response, persistMandatory); err != nil {
 		return nil, "", err
 	}
 	if len(response.Choices) == 0 {

@@ -245,14 +245,15 @@ type Store interface {
 	// stats refresh.
 	BCEProjectTotals(context.Context, string) (map[string]domain.BCEProjectTotals, error)
 
-	// Restricted API tokens ("bcek_"). ListAPITokens returns the owner's
-	// unrevoked tokens newest first; RevokeAPIToken returns ErrNotFound for a
-	// token the owner does not have; APITokenByHash ignores no state — the
+	// Restricted API tokens ("bcek_"). The holder is a user or, for a team's
+	// tokens, the team; a user's list leaves out the ones they made for a team.
+	// ListAPITokens returns the holder's unrevoked tokens newest first;
+	// RevokeAPIToken returns ErrNotFound for a token the holder does not have; APITokenByHash ignores no state — the
 	// caller checks revocation, expiry and the owner. TouchAPIToken records
 	// last use (callers throttle).
 	CreateAPIToken(context.Context, domain.APIToken) error
-	ListAPITokens(context.Context, string) ([]domain.APIToken, error)
-	RevokeAPIToken(ctx context.Context, ownerID, id string) error
+	ListAPITokens(ctx context.Context, holderID string) ([]domain.APIToken, error)
+	RevokeAPIToken(ctx context.Context, holderID, id string) error
 	APITokenByHash(context.Context, string) (domain.APIToken, error)
 	TouchAPIToken(ctx context.Context, id string, at time.Time) error
 
@@ -269,9 +270,12 @@ type Store interface {
 	// toward UserHeldBlobNames, UserStorageBytes and BCEProjectTotals, and
 	// their snapshots are protected from PurgeBCESnapshot and orphan GC, but
 	// they never take part in MCP archival dedupe or idle auto-purge.
-	// CreateManagedProject returns ErrConflict for a duplicate (name,
-	// branch); ManagedProjectByID returns ErrNotFound for another owner's
-	// project. PublishManagedProject atomically switches the published
+	// A project counts toward its team when it has one, and toward its owner
+	// otherwise; that is the holder ListManagedProjects and the storage
+	// methods select by. The writes below take the owner, team or not.
+	// CreateManagedProject returns ErrConflict for a duplicate (name, branch)
+	// of the owner or the team; ManagedProjectByID returns ErrNotFound for
+	// another holder's project, and an empty holder finds any. PublishManagedProject atomically switches the published
 	// snapshot; DeleteManagedProject removes the row and returns the
 	// snapshot it pointed at (empty when never published).
 	CreateManagedProject(context.Context, domain.ManagedProject) error
@@ -283,8 +287,8 @@ type Store interface {
 	FinishManagedGitSync(ctx context.Context, projectID, status, lastErr string, nextSyncAt *time.Time) error
 	RecordManagedGitSyncRun(ctx context.Context, run domain.ManagedGitSyncRun) error
 	ListManagedGitSyncRuns(ctx context.Context, projectID string, page, pageSize int) ([]domain.ManagedGitSyncRun, int, error)
-	ManagedProjectByID(ctx context.Context, ownerID, id string) (domain.ManagedProject, error)
-	ListManagedProjects(ctx context.Context, ownerID, modelID string) ([]domain.ManagedProject, error)
+	ManagedProjectByID(ctx context.Context, holderID, id string) (domain.ManagedProject, error)
+	ListManagedProjects(ctx context.Context, holderID, modelID string) ([]domain.ManagedProject, error)
 	ListAllManagedProjects(ctx context.Context, modelID string) ([]domain.ManagedProject, error)
 	PublishManagedProject(ctx context.Context, ownerID, id, snapshotID, commit string) (prev domain.ManagedProject, updated domain.ManagedProject, err error)
 	// RestoreManagedProject conditionally reverts a managed project's pointer
@@ -340,6 +344,20 @@ type Store interface {
 	CreateAudit(context.Context, domain.AuditEvent) error
 	// ListAudit returns up to limit events, newest first, after skipping offset.
 	ListAudit(ctx context.Context, limit, offset int) ([]domain.AuditEvent, error)
+	// RecordModelCalls stores calls with their content, all or none; a call
+	// already stored is left alone, so a batch can be retried.
+	RecordModelCalls(context.Context, []domain.ModelCall) error
+	ListModelCalls(context.Context, domain.ModelCallFilter) ([]domain.ModelCall, error)
+	// ModelCallByID also loads the content, nil when none is stored.
+	ModelCallByID(context.Context, string) (domain.ModelCall, error)
+	CountOperationCalls(ctx context.Context, operationID string) (int, error)
+	// PurgeModelCalls deletes calls and, separately, contents recorded before
+	// the given times, in small batches.
+	PurgeModelCalls(ctx context.Context, callsBefore, contentsBefore time.Time) (calls, contents int64, err error)
+	ModelCallUsage(context.Context) (domain.ModelCallUsage, error)
+
+	TeamStore
+
 	// Announcements are admin-published console notices, newest first.
 	// LatestAnnouncement returns ErrNotFound when none exist. A dismissal
 	// records the announcement a user closed, so the login popup stays away
@@ -367,6 +385,57 @@ type Store interface {
 	// ListConfigRevisions returns the newest revisions first; an empty status
 	// selects all of them.
 	ListConfigRevisions(ctx context.Context, status string, limit int) ([]domain.ConfigRevision, error)
+}
+
+// TeamStore persists teams and what belongs to them. Unknown teams, members,
+// invitations and repositories are ErrNotFound.
+type TeamStore interface {
+	// CreateTeam also makes ownerID its owner.
+	CreateTeam(ctx context.Context, t domain.Team, ownerID string) error
+	// UpdateTeam writes the name and the storage limit.
+	UpdateTeam(context.Context, domain.Team) error
+	// DeleteTeam also revokes the team's tokens. It returns ErrConflict while
+	// the team still has cloud projects.
+	DeleteTeam(ctx context.Context, id string) error
+	// TeamByID and ListTeams fill Role for userID. ListTeams returns the teams
+	// userID is in, or every team with all.
+	TeamByID(ctx context.Context, id, userID string) (domain.Team, error)
+	ListTeams(ctx context.Context, userID string, all bool) ([]domain.Team, error)
+	// TeamRole is empty when the user is not in the team.
+	TeamRole(ctx context.Context, teamID, userID string) (string, error)
+	ListTeamMembers(ctx context.Context, teamID string) ([]domain.TeamUser, error)
+	// SetTeamMember adds a member or changes their role. It and
+	// RemoveTeamMember return ErrConflict for the owner, who only changes
+	// through TransferTeam; that makes the previous owner an administrator.
+	SetTeamMember(ctx context.Context, teamID, userID, role string) error
+	RemoveTeamMember(ctx context.Context, teamID, userID string) error
+	TransferTeam(ctx context.Context, teamID, userID string) error
+
+	CreateTeamInvite(context.Context, domain.TeamInvite) error
+	// ListTeamInvites returns the unused ones, expired included, newest first.
+	ListTeamInvites(ctx context.Context, teamID string) ([]domain.TeamInvite, error)
+	DeleteTeamInvite(ctx context.Context, teamID, id string) error
+	TeamInviteByHash(ctx context.Context, hash string) (domain.TeamInvite, error)
+	// AcceptTeamInvite uses the invitation up and adds the member, or returns
+	// ErrConflict when it was used or has expired.
+	AcceptTeamInvite(ctx context.Context, id, userID string) error
+
+	// CreateTeamRepo stores the repository with its keys. It and AddTeamRepoKey
+	// return ErrConflict when the team already has a repository with a key.
+	CreateTeamRepo(context.Context, domain.TeamRepo) error
+	ListTeamRepos(ctx context.Context, teamID string) ([]domain.TeamRepo, error)
+	DeleteTeamRepo(ctx context.Context, teamID, id string) error
+	AddTeamRepoKey(ctx context.Context, teamID, repoID string, key domain.TeamRepoKey) error
+	// TeamForRepo is the user's oldest team with the repository, or empty.
+	TeamForRepo(ctx context.Context, userID, repoKey string) (string, error)
+
+	// MoveManagedProject gives a project to a team, or to ownerID with an empty
+	// team. ErrConflict means a project with its name and branch is there.
+	MoveManagedProject(ctx context.Context, id, ownerID, teamID string) error
+
+	RecordTeamUsage(ctx context.Context, teamID, userID, endpoint string) error
+	TeamUsage(ctx context.Context, teamID string, days int) ([]domain.TeamUsageRow, error)
+	ListTeamAudit(ctx context.Context, teamID string, limit, offset int) ([]domain.AuditEvent, error)
 }
 
 var (

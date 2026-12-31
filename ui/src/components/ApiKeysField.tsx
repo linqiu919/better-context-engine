@@ -1,4 +1,4 @@
-import { Trash2 } from '@geist-ui/icons'
+import { Trash2 } from '../icons'
 import type { MaskedApiKey } from '../types'
 import { useI18n } from '../i18n'
 import { SettingRow } from './SettingRow'

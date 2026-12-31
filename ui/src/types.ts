@@ -6,17 +6,18 @@ export type SiteView = { company_name:string; company_icon:string; docs_url:stri
 // oauth_name is set while the OAuth2 login is on.
 export type AuthConfig = SiteView & { registration_enabled:boolean; turnstile_site_key:string; oauth_name?:string; oauth_linuxdo?:boolean; passkey_origin?:string; email_domains?:string[]; version?:string }
 export type QuotaSettings = { storage_limit_mb:number; daily_retrieval:number; daily_enhance:number; daily_upload:number; rpm_retrieval:number; rpm_upload:number; rpm_enhance:number }
-// QuotaPageSettings adds the idle-project window new accounts start with.
-export type QuotaPageSettings = QuotaSettings & { default_auto_purge_days:number }
+// QuotaPageSettings adds the idle-project window new accounts start with and
+// what a team may store.
+export type QuotaPageSettings = QuotaSettings & { default_auto_purge_days:number; team_storage_mb:number }
 export type QuotaStatus = { limits:QuotaSettings; unlimited:boolean; usage:{ storage_bytes:number; retrieval:number; enhance:number; upload:number } }
-export type Overview = { repositories:number; files:number; chunks:number; embedded_chunks:number; storage_bytes:number; healthy:number; lagging:number; failed_jobs:number; active_users:number; site?:LatencyProfile; recent_updates?:IndexJob[] } & LatencyProfile
-export type LatencyProfile = { search_p50_ms:number; search_p95_ms:number; search_p99_ms:number; latency_points:MetricPoint[]|null }
+export type Overview = { repositories:number; files:number; chunks:number; embedded_chunks:number; storage_bytes:number; healthy:number; lagging:number; failed_jobs:number; active_users:number; site?:LatencyProfile; recent_updates?:IndexJob[]; project_searches?:{ name:string; count:number }[] } & LatencyProfile
+export type LatencyProfile = { search_p50_ms:number; search_p95_ms:number; search_p99_ms:number; latency_points:MetricPoint[]|null; latency_hours:{ hour:string; p50_ms:number; p95_ms:number }[]|null }
 // IndexJob is one recorded index update; repository reads "name (branch)".
 export type IndexJob = { id:string; repository:string; status:'queued'|'running'|'completed'|'failed'|'cancelled'; files_added:number; files_updated:number; files_deleted:number; error?:string; created_at:string; completed_at?:string }
 export type MetricPoint = { scope:string; repository_id?:string; name:string; value:number; timestamp:string }
 export type SearchHit = { path:string; start_line:number; end_line:number; symbol?:string; content:string; score:number; lexical_score:number; path_score:number; symbol_score:number; semantic_score:number; rerank_score?:number }
 export type SearchResponse = { formatted_retrieval:string; hits:SearchHit[]; duration_ms:number; candidate_count:number; token_estimate:number; degraded:boolean }
-export type BceUsage = { user_id:string; username:string; endpoint:string; calls:number; units:number; last_day:string }
+export type BceUsage = { user_id:string; username:string; avatar_url?:string; endpoint:string; calls:number; units:number; last_day:string }
 export type BceUsageDay = { day:string; endpoint:string; calls:number; units:number }
 export type BceProject = { name:string; branch?:string; worktree?:boolean; protected?:boolean; branch_protected?:boolean; owner_id?:string; owner_username?:string; snapshot_id:string; file_count:number; chunk_count:number; embedded_count:number; storage_bytes:number; updated_at:string }
 export type ManagedProjectGit = { remote_url:string; auth_type:'none'|'pat'|string; has_credential:boolean; has_webhook:boolean; sync_interval_min:number; status:'idle'|'queued'|'syncing'|'error'|string; last_error?:string; last_sync_at?:string; next_sync_at?:string; sync_requested_at?:string }
@@ -24,17 +25,33 @@ export type GitPolicy = { can_create_git:boolean; allow_http:boolean; allow_priv
 export type GitProbeResult = { ok:boolean; default_branch:string; branches:string[]; truncated?:boolean }
 export type ManagedGitSyncRun = { id:string; project_id:string; trigger:string; status:'success'|'noop'|'error'|string; branch:string; commit?:string; files:number; uploaded:number; duration_ms:number; error?:string; started_at:string; finished_at:string }
 // ManagedProject: a cloud project (kind 'managed'), either push-synced (git absent) or remote Git synced (git present).
-export type ManagedProject = BceProject & { id:string; kind:'managed'; commit:string; published_at?:string; created_at:string; git?:ManagedProjectGit; webhook_secret?:string }
+export type ManagedProject = BceProject & { id:string; kind:'managed'; commit:string; published_at?:string; created_at:string; git?:ManagedProjectGit; webhook_secret?:string; team_id?:string }
 // ProjectRow is one row of the merged project list: an MCP project, or a managed one.
 export type ProjectRow = BceProject & { id?:string; kind?:'managed'; commit?:string; published_at?:string; git?:ManagedProjectGit }
 export type ApiScope = 'search' | 'ingest' | 'config_read' | 'config_write'
 export type Passkey = { id:string; name:string; created_at:string; last_used_at?:string }
-export type ApiToken = { id:string; name:string; token_prefix:string; scopes:ApiScope[]; project_ids:string[]; expires_at?:string; last_used_at?:string; created_at:string }
+export type ApiToken = { id:string; name:string; token_prefix:string; scopes:ApiScope[]; project_ids:string[]; expires_at?:string; last_used_at?:string; created_at:string; creator?:string }
+export type TeamRole = 'owner' | 'admin' | 'member'
+// Team: role is the caller's, empty when they are not in it.
+export type Team = { id:string; name:string; storage_limit_mb:number; created_at:string; role:TeamRole|''; owner_id:string; owner_name:string; members:number; projects:number }
+// TeamDetail adds the storage in use and the limit in MB that applies.
+export type TeamDetail = Team & { storage_bytes:number; storage_limit:number }
+export type TeamMember = { user_id:string; username:string; email:string; avatar_url?:string; disabled:boolean; role:TeamRole; joined_at:string; last_active_at:string }
+export type TeamInvite = { id:string; email:string; role:TeamRole; created_at:string; expires_at:string }
+export type InvitePreview = { team_id:string; team:string; role:TeamRole; inviter:string; members:number; joined:boolean }
+export type TeamRepo = { id:string; name:string; created_at:string; keys:{key:string;label:string}[] }
+// TeamUsageRow: user_id is empty for the team's own tokens, and for everyone
+// when the caller may not see who called.
+export type TeamUsageRow = { day:string; user_id:string; username:string; endpoint:string; count:number }
 export type ProjectDirStat = { path:string; file_count:number; size_bytes:number; noisy?:boolean; note?:string }
 export type ProjectFileStat = { path:string; size_bytes:number; chunk_count:number; embedded_count:number; noisy?:boolean; noise_reason?:string }
 export type ProjectInspect = { snapshot_id:string; model_id:string; file_count:number; storage_bytes:number; chunk_count:number; embedded_count:number; noisy_files:number; noisy_bytes:number; unembedded_count:number; ignore_patterns?:string[]; directories:ProjectDirStat[]; files:ProjectFileStat[] }
 export type AuditEvent = { id:string; actor:string; action:string; target_type:string; target_id:string; result:string; metadata?:Record<string,unknown>; created_at:string }
-export type SystemSettings = SiteView & { registration_enabled:boolean; smtp_configured:boolean; ci_projects_enabled:boolean; signup_email_domains:string }
+export type ModelCall = { id:string; operation_id:string; attempt:number; kind:'embedding'|'rerank'|'llm'; purpose:string; model:string; host?:string; username?:string; project:string; shared_with?:string[]; items:number; dimensions?:number; input_tokens:number; output_tokens:number; duration_ms:number; status:'ok'|'failed'|'rate_limited'|'timeout'|'canceled'; http_status?:number; error?:string; created_at:string; has_content:boolean }
+export type ModelCallDetail = { call:ModelCall; operation_calls:number; can_view_content:boolean }
+export type ModelCallContent = { request:string; response:string; code?:{path:string;start_line?:number;end_line?:number}[]; redacted:number; truncated?:boolean }
+export type ModelLogSettings = { content:boolean; content_decided:boolean; full_code:boolean; days:number; content_days:number; viewers:{id:string;username:string}[]; missing:number; missing_at:string; usage:{call_bytes:number;content_bytes:number;oldest?:string} }
+export type SystemSettings = SiteView & { registration_enabled:boolean; smtp_configured:boolean; ci_projects_enabled:boolean; signup_email_domains:string; update_check_enabled:boolean; usage_mode:'pending'|'personal'|'team'; team_create_open:boolean }
 export type OAuthSettings = { enabled:boolean; name:string; client_id:string; client_secret_set:boolean; redirect_uri:string; authorize_url:string; token_url:string; userinfo_url:string; scopes:string; auth_style:'basic'|'post'; id_field:string; username_field:string; email_field:string; auto_create:boolean; trust_email:boolean }
 export type NotifyType = 'bark'|'pushplus'|'serverchan'|'telegram'|'wecom'|'dingtalk'|'feishu'|'webhook'
 export type NotifyChannel = { id:string; type:NotifyType; name:string; enabled:boolean; fields:Record<string,string>; secrets_set:string[]; target:string }

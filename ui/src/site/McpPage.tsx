@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@geist-ui/core'
-import { ArrowDown } from '@geist-ui/icons'
+import { ArrowDown } from '../icons'
 import { useI18n } from '../i18n'
 import { prefersReducedMotion } from '../lib/motion'
 import { LangThemeSwitch } from '../components/LangThemeSwitch'

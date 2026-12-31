@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -265,11 +267,11 @@ func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "ingest_bytes", Value: rawBytes, Timestamp: now})
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "ingest_blobs", Value: float64(len(req.Blobs)), Timestamp: now})
 	}
-	s.indexer.EnsureEmbeddingsAsync(names)
+	s.indexer.EnsureEmbeddingsAsync(req.ProjectName, names)
 	// Restricted tokens push managed projects only; they never create the
 	// MCP placeholder row a project_name would otherwise announce.
 	if restrictedGrant(r) == nil {
-		s.indexer.EnsurePendingBCEProject(r.Context(), currentUser(r).ID, workspaceMeta(req.ProjectName, req.Git))
+		s.indexer.EnsurePendingBCEProject(r.Context(), currentUser(r).ID, workspaceMeta(r, req.ProjectName, req.Git))
 	}
 	s.recordBCEUsage(r, "upload", int64(len(names)))
 	s.noteStoredBytes(r, incoming)
@@ -284,8 +286,8 @@ type gitMeta struct {
 	Worktree bool   `json:"worktree"`
 }
 
-func workspaceMeta(name string, git *gitMeta) indexer.WorkspaceMeta {
-	ws := indexer.WorkspaceMeta{Name: name}
+func workspaceMeta(r *http.Request, name string, git *gitMeta) indexer.WorkspaceMeta {
+	ws := indexer.WorkspaceMeta{Name: name, RepoKey: requestRepoKey(r)}
 	if git != nil {
 		ws.Git, ws.Branch, ws.Worktree = true, git.Branch, git.Worktree
 	}
@@ -300,8 +302,30 @@ const maxMissingProbe = 50000
 // ones referenced by one of their own project snapshots. Upload accounting
 // and the missing-blob probe share it so what a client is told to skip is
 // exactly what it is not charged for.
+//
+// What the caller's teams store counts too: publishing a new version of a team
+// project then sends only what changed.
 func (s *Server) heldBlobNames(r *http.Request, names []string) (map[string]bool, error) {
-	return s.store.UserHeldBlobNames(r.Context(), currentUser(r).ID, names)
+	ctx, userID := r.Context(), currentUser(r).ID
+	held, err := s.store.UserHeldBlobNames(ctx, userID, names)
+	if err != nil || len(held) == len(names) {
+		return held, err
+	}
+	teams, err := s.store.ListTeams(ctx, userID, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range teams {
+		if t.Projects == 0 {
+			continue
+		}
+		shared, err := s.store.UserHeldBlobNames(ctx, t.ID, names)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(held, shared)
+	}
+	return held, nil
 }
 
 // blobsMissing tells a client which of its content-addressed blob names it
@@ -421,7 +445,7 @@ func (s *Server) checkpointBlobs(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceRPM(w, r, "checkpoint", s.userQuotaSettings(r.Context(), currentUser(r)).RPMUpload, "checkpoint") {
 		return
 	}
-	newCheckpointID, blobNames, resolveMS, archiveMS, ok := s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(req.ProjectName, req.Git))
+	newCheckpointID, blobNames, resolveMS, archiveMS, ok := s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(r, req.ProjectName, req.Git))
 	if !ok {
 		return
 	}
@@ -488,17 +512,19 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var blobs []string
 	var resolveMS, archiveMS int64
+	projectName := req.ProjectName
+	var project domain.ManagedProject
 	if projectID != "" {
-		project, snapshot, ok := s.managedSnapshot(w, r, projectID)
-		if !ok {
+		var snapshot domain.Snapshot
+		if project, snapshot, ok = s.managedSnapshot(w, r, projectID); !ok {
 			refund()
 			return
 		}
-		checkpointID, blobs = snapshot.ID, snapshot.BlobNames
+		checkpointID, blobs, projectName = snapshot.ID, snapshot.BlobNames, project.Name
 		ident = map[string]any{"project_id": project.ID, "snapshot_id": snapshot.ID, "commit": project.Commit}
 	} else {
 		var ok bool
-		checkpointID, blobs, resolveMS, archiveMS, ok = s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(req.ProjectName, req.Git))
+		checkpointID, blobs, resolveMS, archiveMS, ok = s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(r, req.ProjectName, req.Git))
 		if !ok {
 			refund()
 			return
@@ -514,6 +540,8 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		// 1/0 sample is what the analytics hit-rate and QPS curves read.
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 1, Timestamp: time.Now()})
 		s.recordBCEUsage(r, "retrieval", entry.Tokens)
+		s.recordTeamUsage(r, "retrieval", project)
+		s.recordProjectSearch(r.Context(), currentUser(r).ID, projectName)
 		writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": entry.Formatted, "retrieval_status": retrievalStatus{Cached: true}}))
 		return
 	}
@@ -522,9 +550,20 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	// so disconnected followers release their goroutines immediately, while
 	// the shared leader run carries a bounded timeout independent of the
 	// leader's request cancellation.
+	op := indexer.NewOperation(currentUser(r).ID, projectName)
+	running, joined := s.searchOps.LoadOrStore(cacheKey, op)
+	if joined {
+		running.(*indexer.Operation).Share(currentUser(r).ID)
+	} else {
+		defer s.searchOps.CompareAndDelete(cacheKey, op)
+	}
 	ch := s.searchGroup.DoChan(cacheKey, func() (any, error) {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancel()
+		// The run that was joined may have ended just before this one began.
+		s.searchOps.Store(cacheKey, op)
+		defer s.searchOps.CompareAndDelete(cacheKey, op)
+		sctx = indexer.WithOperation(sctx, op)
 		result, err := s.indexer.SearchBlobNamesWithFilter(sctx, req.InformationRequest, blobs, maxOutput, filter)
 		if err != nil {
 			return nil, err
@@ -565,6 +604,8 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		"fuse_ms", result.Stages.FuseMS, "relate_ms", result.Stages.RelateMS, "tail_ms", result.Stages.TailMS,
 		"budget_left_ms", result.Stages.BudgetLeftMS)
 	s.recordBCEUsage(r, "retrieval", int64(result.TokenEstimate))
+	s.recordTeamUsage(r, "retrieval", project)
+	s.recordProjectSearch(r.Context(), currentUser(r).ID, projectName)
 	writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": result.FormattedRetrieval, "retrieval_status": newRetrievalStatus(result)}))
 }
 
@@ -649,16 +690,17 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws := workspaceMeta(req.ProjectName, req.Git)
+	ws, projectName := workspaceMeta(r, req.ProjectName, req.Git), req.ProjectName
+	var project domain.ManagedProject
 	if projectID != "" {
-		_, snapshot, ok := s.managedSnapshot(w, r, projectID)
-		if !ok {
+		var snapshot domain.Snapshot
+		if project, snapshot, ok = s.managedSnapshot(w, r, projectID); !ok {
 			refund()
 			return
 		}
-		ws = indexer.WorkspaceMeta{SnapshotID: snapshot.ID}
+		ws, projectName = indexer.WorkspaceMeta{SnapshotID: snapshot.ID}, project.Name
 	}
-	text, err := s.indexer.EnhancePrompt(r.Context(), currentUser(r).ID, ws, prompt, req.ChatHistory)
+	text, err := s.indexer.EnhancePrompt(indexer.WithOperation(r.Context(), indexer.NewOperation(currentUser(r).ID, projectName)), currentUser(r).ID, ws, prompt, req.ChatHistory)
 	if err != nil {
 		refund()
 		if errors.Is(err, indexer.ErrEnhancerNotConfigured) {
@@ -669,6 +711,7 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordBCEUsage(r, "enhance", int64(len(text)/4))
+	s.recordTeamUsage(r, "enhance", project)
 	writeJSON(w, 200, map[string]any{"text": text, "enhanced": true})
 }
 
@@ -695,20 +738,28 @@ func (s *Server) adminBCEUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	names := map[string]string{}
+	byID := map[string]domain.User{}
 	if users, err := s.store.ListUsers(r.Context()); err == nil {
 		for _, u := range users {
-			names[u.ID] = u.Username
+			byID[u.ID] = u
+		}
+	}
+	teamNames := map[string]string{}
+	if teams, err := s.store.ListTeams(r.Context(), "", true); err == nil {
+		for _, t := range teams {
+			teamNames[t.ID] = t.Name
 		}
 	}
 	for i := range rows {
+		user, known := byID[rows[i].UserID]
 		switch {
 		case rows[i].UserID == "":
 			rows[i].Username = "shared-token"
-		case names[rows[i].UserID] != "":
-			rows[i].Username = names[rows[i].UserID]
+		case known:
+			rows[i].Username, rows[i].AvatarURL = user.Username, s.withAvatar(r.Context(), user).AvatarURL
 		default:
-			rows[i].Username = rows[i].UserID
+			// Calls made with a team's token count toward the team.
+			rows[i].Username = cmp.Or(teamNames[rows[i].UserID], rows[i].UserID)
 		}
 	}
 	daily, err := s.store.BCEUsageDaily(r.Context(), "", days)

@@ -87,20 +87,15 @@ func writeMissingBlobs(w http.ResponseWriter, missing []string) {
 	writeJSON(w, http.StatusConflict, map[string]any{"error": "upload the missing blobs, then publish again", "code": errMissingBlobs, "missing": missing})
 }
 
-// managedSnapshot resolves a caller-owned, token-granted managed project and
+// managedSnapshot resolves a managed project the caller and the token reach and
 // its published snapshot, writing the error response itself on failure.
 func (s *Server) managedSnapshot(w http.ResponseWriter, r *http.Request, projectID string) (domain.ManagedProject, domain.Snapshot, bool) {
 	if g := restrictedGrant(r); g != nil && !g.allows(projectID) {
 		writeErrorCode(w, http.StatusForbidden, errTokenScope, "API token is not granted this project")
 		return domain.ManagedProject{}, domain.Snapshot{}, false
 	}
-	project, err := s.store.ManagedProjectByID(r.Context(), currentUser(r).ID, projectID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "project not found")
-		} else {
-			writeError(w, 500, err.Error())
-		}
+	project, ok := s.managedProject(w, r, projectID, false)
+	if !ok {
 		return project, domain.Snapshot{}, false
 	}
 	if project.SnapshotID == "" {
@@ -143,13 +138,8 @@ func (s *Server) publishManagedProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "too many blob names in one publish")
 		return
 	}
-	project, err := s.store.ManagedProjectByID(ctx, user.ID, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		writeError(w, 500, err.Error())
+	project, ok := s.managedProject(w, r, id, true)
+	if !ok {
 		return
 	}
 	if project.Git != nil {
@@ -180,7 +170,7 @@ func (s *Server) publishManagedProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	prev, project, err := s.store.PublishManagedProject(ctx, user.ID, id, snapID, commit)
+	prev, project, err := s.store.PublishManagedProject(ctx, project.OwnerID, id, snapID, commit)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "project not found")
@@ -195,7 +185,7 @@ func (s *Server) publishManagedProject(w http.ResponseWriter, r *http.Request) {
 		}
 		// Detached: a client disconnect must not leave the pointer on a
 		// snapshot that lost blobs.
-		if rerr := s.store.RestoreManagedProject(context.WithoutCancel(ctx), user.ID, id, snapID, prev.SnapshotID, prev.Commit, prev.PublishedAt); rerr != nil {
+		if rerr := s.store.RestoreManagedProject(context.WithoutCancel(ctx), project.OwnerID, id, snapID, prev.SnapshotID, prev.Commit, prev.PublishedAt); rerr != nil {
 			s.logger.Warn("managed publish rollback failed", "user", user.Username, "project", id, "error", rerr)
 		}
 	}
@@ -227,22 +217,48 @@ func (s *Server) publishManagedProject(w http.ResponseWriter, r *http.Request) {
 		writeMissingBlobs(w, missing)
 		return
 	}
-	s.indexer.EnsureEmbeddingsAsync(req.BlobNames)
-	s.dropStorageCache(ctx, user.ID)
+	// Uploads are checked against whoever sends them, which for a team's project
+	// is not where the storage goes.
+	if project.TeamID != "" {
+		over, limit, err := s.overStorage(ctx, project)
+		if err != nil {
+			rollback()
+			writeError(w, 500, err.Error())
+			return
+		}
+		if over {
+			rollback()
+			writeErrorCode(w, http.StatusRequestEntityTooLarge, errStorageLimit, fmt.Sprintf("the team's storage limit is exceeded (%d MB); delete projects or ask an administrator to raise the limit", limit))
+			return
+		}
+	}
+	s.indexer.EnsureEmbeddingsAsync(project.Name, req.BlobNames)
+	s.dropStorageCache(ctx, project.Holder())
 	s.events.Publish("project.published", map[string]any{"user_id": user.ID, "project_id": id, "snapshot_id": snapID})
-	s.audit(ctx, user, "managed_project.publish", "managed_project", id, "success", map[string]any{"commit": commit, "files": len(req.BlobNames)})
+	s.auditIn(ctx, project.TeamID, user, "managed_project.publish", "managed_project", id, "success", map[string]any{"name": domain.BCEProjectLabel(project.Name, project.Branch), "commit": commit, "files": len(req.BlobNames)})
 	writeJSON(w, 200, map[string]any{"project_id": id, "snapshot_id": snapID, "commit": project.Commit, "published_at": project.PublishedAt})
 }
 
+// myManagedProjects lists the caller's own cloud projects, or with ?team= those
+// of a team they are in.
 func (s *Server) myManagedProjects(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
-	projects, err := s.indexer.ListManagedProjects(r.Context(), user.ID)
+	holder, manage := user.ID, true
+	if id := r.URL.Query().Get("team"); id != "" {
+		t, ok := s.teamByID(w, r, id, teamAnyone, false)
+		if !ok {
+			return
+		}
+		holder, manage = t.ID, t.Role != domain.TeamMember
+	}
+	projects, err := s.indexer.ListManagedProjects(r.Context(), holder)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
 	writeJSON(w, 200, map[string]any{
 		"projects":       projects,
+		"can_manage":     manage,
 		"create_enabled": s.ciProjectsEnabled(r.Context()),
 		"git_policy":     s.gitPolicyView(user),
 	})
@@ -254,6 +270,19 @@ func (s *Server) adminManagedProjects(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
+	// A team's project shows the team instead of whoever created it.
+	teams, err := s.store.ListTeams(r.Context(), "", true)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	for _, t := range teams {
+		for i := range projects {
+			if projects[i].TeamID == t.ID {
+				projects[i].OwnerUsername = t.Name
+			}
+		}
+	}
 	writeJSON(w, 200, map[string]any{"projects": projects})
 }
 
@@ -262,6 +291,8 @@ func (s *Server) createManagedProject(w http.ResponseWriter, r *http.Request) {
 		Name   string           `json:"name"`
 		Branch string           `json:"branch"`
 		Git    *gitProjectInput `json:"git"`
+		// TeamID creates the project in a team the caller manages.
+		TeamID string `json:"team_id"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -278,15 +309,20 @@ func (s *Server) createManagedProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "project name and branch must be 1-128 characters")
 		return
 	}
+	if req.TeamID != "" {
+		if _, ok := s.teamByID(w, r, req.TeamID, teamManagers, false); !ok {
+			return
+		}
+	}
 	if req.Git != nil {
-		s.createManagedGitProject(w, r, name, branch, *req.Git)
+		s.createManagedGitProject(w, r, req.TeamID, name, branch, *req.Git)
 		return
 	}
 	user := currentUser(r)
 	now := time.Now()
 	project := domain.ManagedProject{
 		BCEProject: domain.BCEProject{Name: name, Branch: branch, OwnerID: user.ID, OwnerUsername: user.Username, UpdatedAt: now},
-		ID:         identity.NewID("mp"), Kind: "managed", CreatedAt: now,
+		ID:         identity.NewID("mp"), TeamID: req.TeamID, Kind: "managed", CreatedAt: now,
 	}
 	if err := s.store.CreateManagedProject(r.Context(), project); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -296,18 +332,13 @@ func (s *Server) createManagedProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	s.audit(r.Context(), user, "managed_project.create", "managed_project", project.ID, "success", map[string]any{"name": domain.BCEProjectLabel(name, branch)})
+	s.auditIn(r.Context(), project.TeamID, user, "managed_project.create", "managed_project", project.ID, "success", map[string]any{"name": domain.BCEProjectLabel(name, branch)})
 	writeJSON(w, http.StatusCreated, project)
 }
 
 func (s *Server) managedProjectFiles(w http.ResponseWriter, r *http.Request) {
-	project, err := s.store.ManagedProjectByID(r.Context(), currentUser(r).ID, r.PathValue("id"))
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, 404, "project not found")
-			return
-		}
-		writeError(w, 500, err.Error())
+	project, ok := s.managedProject(w, r, r.PathValue("id"), false)
+	if !ok {
 		return
 	}
 	if project.SnapshotID == "" {
@@ -325,8 +356,15 @@ func (s *Server) deleteManagedProject(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	id := r.PathValue("id")
 	s.deleteMu.Lock()
-	before, beforeErr := s.store.UserStorageBytes(r.Context(), user.ID)
-	snapID, err := s.store.DeleteManagedProject(r.Context(), user.ID, id)
+	// Looked up under the lock: moving the project to a team changes both.
+	project, ok := s.managedProject(w, r, id, true)
+	if !ok {
+		s.deleteMu.Unlock()
+		return
+	}
+	holder := project.Holder()
+	before, beforeErr := s.store.UserStorageBytes(r.Context(), holder)
+	snapID, err := s.store.DeleteManagedProject(r.Context(), project.OwnerID, id)
 	if err != nil {
 		s.deleteMu.Unlock()
 		if errors.Is(err, store.ErrNotFound) {
@@ -336,13 +374,13 @@ func (s *Server) deleteManagedProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	s.dropStorageCache(r.Context(), user.ID)
-	s.clearQuotaBlock(r.Context(), user.ID)
-	if after, err := s.store.UserStorageBytes(r.Context(), user.ID); beforeErr == nil && err == nil && before > after {
-		_ = s.store.AddQuotaUsage(r.Context(), user.ID, "upload_bytes", after-before)
+	s.dropStorageCache(r.Context(), holder)
+	s.clearQuotaBlock(r.Context(), holder)
+	if after, err := s.store.UserStorageBytes(r.Context(), holder); beforeErr == nil && err == nil && before > after {
+		_ = s.store.AddQuotaUsage(r.Context(), holder, "upload_bytes", after-before)
 	}
 	s.deleteMu.Unlock()
-	s.audit(r.Context(), user, "managed_project.delete", "managed_project", id, "success", nil)
+	s.auditIn(r.Context(), project.TeamID, user, "managed_project.delete", "managed_project", id, "success", map[string]any{"name": domain.BCEProjectLabel(project.Name, project.Branch)})
 	if snapID != "" && s.stopCtx.Err() == nil {
 		s.bgWG.Add(1)
 		go func() {

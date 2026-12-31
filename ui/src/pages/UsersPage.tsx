@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { Key, Mail, Pause, Play, Sliders, UserPlus } from '@geist-ui/icons'
+import { Key, Mail, Pause, Play, Sliders, UserPlus } from '../icons'
 import { api, jsonBody } from '../api'
 import type { QuotaSettings, Role, User } from '../types'
 import { useI18n } from '../i18n'
+import { Avatar } from '../components/Avatar'
 import { PageHeader } from '../components/PageHeader'
 import { RowActions } from '../components/RowMenu'
 import { Status } from '../components/Status'
@@ -110,7 +111,7 @@ export function UsersPage(){
           <th>{t('User')}</th>
           <th className="wide-only">{t('Role')}</th>
           <th>{t('Status')}</th>
-          <th className="wide-only num">{t('Repositories')}</th>
+          <th className="wide-only num">{t('Projects')}</th>
           <th>{t('Storage')}</th>
           <th>{t('Today usage')}</th>
           <th className="mid-only">{t('Last active')}</th>
@@ -121,7 +122,7 @@ export function UsersPage(){
           const custom=user.role!=='admin'&&hasCustomQuota(user)
           return <tr key={user.id}>
             <td className="c-main"><div className="user-cell">
-              <span className="avatar">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
+              <Avatar user={user}/>
               <div><div className="cell-line"><strong title={user.username}>{user.username}</strong>
               {user.linuxdo_id!=null&&<span className="linuxdo-badge" title={`LinuxDo: ${user.linuxdo_username||''} · Lv${user.trust_level||0}`}><img src="/linuxdo.svg" alt="LinuxDo"/>Lv{user.trust_level||0}</span>}
               {custom&&<span className="custom-quota-badge" title={customQuotaSummary(user,t)}>{t('Custom quota')}</span>}

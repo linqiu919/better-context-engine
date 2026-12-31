@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react'
 import { Loading } from '@geist-ui/core'
-import { Eye } from '@geist-ui/icons'
+import { Eye } from '../icons'
 import { api } from '../api'
-import type { AuditEvent } from '../types'
+import type { AuditEvent, Team, TeamRole } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { RowActions } from '../components/RowMenu'
@@ -15,16 +15,30 @@ import { useFitRows } from '../hooks/useFitRows'
 import { formatDate, formatFull } from '../lib/format'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
+import { TEAM_ROLES, teamApi } from '../components/TeamModals'
 
 type AuditBatch={events:AuditEvent[];more:boolean}
-const loadBatch=(offset:number)=>api<AuditBatch>(`/api/v1/admin/audit-log?offset=${offset}`)
 const detailText=(v:unknown)=>typeof v==='string'?v||'—':JSON.stringify(v)
 
-// AuditPage lists audit events, newest first. The server hands them out in
-// batches; older ones load on request.
-export function AuditPage(){
+// What happens inside a team is worded for its administrators; the audit log of
+// the platform shows the action as recorded.
+const TEAM_ACTIONS:Record<string,string>={
+  'team.create':'Created the team','team.update':'Changed the team settings','team.transfer':'Handed over the team',
+  'team.member_add':'Added a member','team.member_role':'Changed a role','team.member_remove':'Removed a member','team.member_leave':'Left the team','team.member_join':'Joined the team',
+  'team.invite':'Created an invitation','team.invite_withdraw':'Withdrew an invitation',
+  'team.repo_add':'Added a repository','team.repo_remove':'Removed a repository','team.repo_address':'Added a repository address',
+  'managed_project.create':'Created a cloud project','managed_project.publish':'Published a version','managed_project.delete':'Deleted a cloud project',
+  'managed_project.sync':'Started a sync','managed_project.git_update':'Changed the sync settings','managed_project.git_sync':'Started a sync',
+  'managed_project.team_add':'Moved a project into the team','managed_project.team_remove':'Moved a project out of the team',
+  'api_token.create':'Created a token','api_token.revoke':'Revoked a token',
+}
+
+// AuditPage lists audit events, newest first, of the platform or of one team.
+// The server hands them out in batches; older ones load on request.
+export function AuditPage({team}:{team?:Team}){
   const {t,language}=useI18n()
-  const list=useResource(()=>loadBatch(0),[])
+  const loadBatch=(offset:number)=>api<AuditBatch>(`${team?teamApi(team.id,'/audit'):'/api/v1/admin/audit-log'}?offset=${offset}`)
+  const list=useResource(()=>loadBatch(0),[team?.id])
   const events=list.data?.events
   const [viewing,setViewing]=useState<AuditEvent|null>(null)
   const [loading,setLoading]=useState(false)
@@ -46,7 +60,8 @@ export function AuditPage(){
   }
   if(!events)return list.error?<LoadError error={list.error} onRetry={list.reload}/>:<Loading/>
   const ip=(e:AuditEvent)=>typeof e.metadata?.ip==='string'?e.metadata.ip:''
-  const target=(e:AuditEvent)=>e.target_id?`${e.target_type} / ${e.target_id}`:e.target_type
+  const text=(v:unknown)=>typeof v==='string'?v:''
+  const target=(e:AuditEvent)=>team?[text(e.metadata?.name)||text(e.metadata?.email),e.metadata?.role&&t(TEAM_ROLES[e.metadata.role as TeamRole]||'')].filter(Boolean).join(' · ')||'—':e.target_id?`${e.target_type} / ${e.target_id}`:e.target_type
   return <>
     <PageHeader title={t('Audit log')} description={t('Immutable record of authentication and privileged actions.')}/>
     <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Audit log')}>
@@ -55,7 +70,7 @@ export function AuditPage(){
         <tbody ref={body}>{paged.map(event=><tr key={event.id}>
           <td className="c-extra">{formatDate(event.created_at,language)}</td>
           <td className="c-meta" title={event.actor||ip(event)}>{event.actor||<span className="audit-anon">{t('Not signed in')}{ip(event)&&<code>{ip(event)}</code>}</span>}</td>
-          <td className="c-main"><code className="inline-code" title={event.action}>{event.action}</code></td>
+          <td className="c-main">{TEAM_ACTIONS[event.action]&&team?t(TEAM_ACTIONS[event.action]):<code className="inline-code" title={event.action}>{event.action}</code>}</td>
           <td title={target(event)}>{target(event)}</td>
           <td className="c-side"><Status value={event.result}/></td>
           <td className="c-act"><RowActions items={[{label:t('View'),icon:<Eye/>,onAction:()=>setViewing(event)}]}/></td>

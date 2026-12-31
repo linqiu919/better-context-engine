@@ -139,7 +139,9 @@ func (s *Server) linuxdoAccount(ctx context.Context, c ssoSettings, info map[str
 		// Refresh the mirrored forum profile on every login.
 		user.LinuxDoUsername = profile.Username
 		user.TrustLevel = profile.TrustLevel
-		user.AvatarURL = profile.avatarURL()
+		if !builtinAvatar(user.AvatarURL) {
+			user.AvatarURL = profile.avatarURL()
+		}
 		return user, "", nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {

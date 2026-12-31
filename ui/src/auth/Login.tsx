@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Input } from '@geist-ui/core'
-import { Key, UserCheck } from '@geist-ui/icons'
+import { Key, UserCheck } from '../icons'
 import { api, jsonBody } from '../api'
 import type { AuthConfig } from '../types'
 import { useI18n } from '../i18n'
@@ -28,7 +28,7 @@ const OAUTH_ERRORS:Record<string,string>={
   session_failed:'failed to start the session, please retry',
 }
 
-export function Login({onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{onLogin:(a:AuthState)=>void;onBack:()=>void;onRegister:()=>void;cfg:AuthConfig|null;dark:boolean;toggleTheme:()=>void}){
+export function Login({invited,onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{invited:boolean;onLogin:(a:AuthState)=>void;onBack:()=>void;onRegister:()=>void;cfg:AuthConfig|null;dark:boolean;toggleTheme:()=>void}){
   const {t}=useI18n()
   const [username,setUsername]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState<false|'password'|'passkey'>(false)
   const [tsToken,setTsToken]=useState(''),[tsReset,setTsReset]=useState(0)
@@ -61,7 +61,7 @@ export function Login({onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{onLogin:
   }
   return <LoginShell onBack={onBack} dark={dark} toggleTheme={toggleTheme} onSubmit={submit}>
     <span className="login-fields-title">{t('Sign in')}</span>
-    <p className="login-hint">{t('Sign in with your console account.')}</p>
+    <p className="login-hint">{t(invited?'Sign in to accept the team invitation.':'Sign in with your console account.')}</p>
     <Input crossOrigin="" width="100%" autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)}>{t('Username')}</Input>
     <Input.Password crossOrigin="" width="100%" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}>{t('Password')}</Input.Password>
     {cfg?.turnstile_site_key&&<Turnstile siteKey={cfg.turnstile_site_key} dark={dark} onToken={tok=>{setTsToken(tok);if(tok&&error==='Human verification failed to load, please refresh and retry')setError('')}} onLoadError={()=>setError('Human verification failed to load, please refresh and retry')} resetSignal={tsReset}/>}

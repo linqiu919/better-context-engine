@@ -1,25 +1,96 @@
-import { Activity, Archive, BarChart2, Bell, Command, Database, Search, Server, Settings, Sliders, TrendingUp, Users, Zap } from '@geist-ui/icons'
-import type { User } from './types'
+import type { Team, User } from './types'
 
-export type Page = 'overview'|'repositories'|'search'|'mcp-usage'|'account'|'users'|'analytics'|'all-repositories'|'mcp-admin'|'infrastructure'|'quota'|'announcements'|'audit'
-export type AuthState = { user:User; csrf_token:string; has_password:boolean; email_domains:string[]; passkey_origin:string }
-export type NavEntry = { page:Page; label:string; icon:typeof Archive }
+export type Release={version:string;notes:string;url:string}
+// client is the MCP client that last connected with the account; upgraded,
+// choose_usage and update are the one-time notes of the account menu.
+// model_content_days is set while requests to models are stored for review;
+// model_calls_missing (administrators) counts those the log could not store.
+// team_mode is set where teams exist; teams are the ones the user is in.
+export type AuthState={
+  user:User; csrf_token:string; has_password:boolean; email_domains:string[]; passkey_origin:string
+  client?:{version:string;latest:string;outdated:boolean;seen_at:string}; upgraded?:boolean; choose_usage?:boolean; update?:Release
+  model_content_days?:number; model_calls_missing?:number
+  team_mode?:boolean; can_create_team?:boolean; teams?:Team[]
+}
 
-export const userNav:NavEntry[] = [
-  {page:'overview',label:'Overview',icon:BarChart2},
-  {page:'repositories',label:'My projects',icon:Archive},
-  {page:'search',label:'Search inspect',icon:Search},
-  {page:'mcp-usage',label:'MCP usage',icon:Activity},
-  {page:'account',label:'Account settings',icon:Settings},
+export type SectionKey='profile'|'security'|'tokens'|'usage'|'general'|'users'|'projects'|'login'|'health'|'models'|'retrieval'|'notify'|'audit'|'teams'|'members'|'repos'|'team-tokens'|'team-audit'|'team'
+// Section is one entry of the settings. tabs are its parts, the first being
+// the one an address without a tab opens; finds names what the settings search
+// matches besides the label. All are i18n keys. manage limits a section of a
+// team to those who manage it.
+export type Section={key:SectionKey;label:string;tabs?:[string,string][];finds:string[];manage?:boolean}
+export const personalSections:Section[]=[
+  {key:'profile',label:'Profile',finds:['Avatar','Email','Max output per retrieval (tokens)','Auto-clean idle projects']},
+  {key:'security',label:'Sign-in & security',finds:['Email','Passkeys']},
+  {key:'tokens',label:'Access tokens',finds:['Personal token','Scopes','MCP client']},
+  {key:'usage',label:'My usage',tabs:[['','Usage'],['calls','Model calls']],finds:['MCP usage','Today’s quota','Storage','Model calls']},
 ]
-export const adminNav:NavEntry[] = [
-  {page:'users',label:'User management',icon:Users},
-  {page:'analytics',label:'Analytics',icon:TrendingUp},
-  {page:'all-repositories',label:'All projects',icon:Database},
-  {page:'mcp-admin',label:'MCP management',icon:Zap},
-  {page:'infrastructure',label:'System settings',icon:Server},
-  {page:'quota',label:'Quota & rate limits',icon:Sliders},
-  {page:'announcements',label:'Announcements',icon:Bell},
-  {page:'audit',label:'Audit log',icon:Command},
+// teamSections are the settings of the team whose space is open.
+export const teamSections:Section[]=[
+  {key:'members',label:'Members',finds:['Invite member','Role','Pending invitations']},
+  {key:'repos',label:'Repositories',finds:['Add repository']},
+  {key:'team-tokens',label:'Team tokens',finds:['Scopes','New token'],manage:true},
+  {key:'team-audit',label:'Activity',finds:['Actor'],manage:true},
+  {key:'team',label:'Team settings',finds:['Team name','Storage','Leave team','Dissolve team']},
 ]
-export const allNav:NavEntry[] = [...userNav,...adminNav]
+export const platformSections:Section[]=[
+  {key:'general',label:'General',finds:['How BCE is used','Company name','Company icon','Links','Allow creating cloud projects','Check for new versions']},
+  {key:'users',label:'Users',finds:['New user','Role','User quota']},
+  {key:'teams',label:'Teams',finds:['New team','Storage limit (MB)','Dissolve team']},
+  {key:'projects',label:'All projects',finds:['Vector coverage','Storage','Owner']},
+  {key:'login',label:'Login & signup',finds:['Allow self-service signup','Allowed email domains','OAuth2 login','LinuxDo']},
+  {key:'health',label:'Operations',tabs:[['','Performance'],['usage','Usage']],finds:['Latency','Cache hit rate','Per-user usage']},
+  {key:'models',label:'Model services',finds:['Embedding model','Reranker model','Enhancer model','Summary model','Language model provider']},
+  {key:'retrieval',label:'Search & quotas',tabs:[['','Search tuning'],['quota','Quotas']],finds:['RRF fusion weights','Retrieval strategy','Default quotas','Rate limits (per minute)']},
+  {key:'notify',label:'Notifications & announcements',tabs:[['','Notifications'],['announcements','Announcements']],finds:['Notification channels','Publish announcement']},
+  {key:'audit',label:'Audit',tabs:[['','Activity'],['calls','Model calls'],['config','Change history']],finds:['Audit log','Model calls','Log settings','Change history']},
+]
+export const isManager=(team?:Team)=>team?.role==='owner'||team?.role==='admin'
+// openSections groups the sections the user may open while in the space of team.
+export function openSections({user,team_mode}:AuthState,team?:Team):{personal:Section[];team:Section[];platform:Section[]}{
+  return {
+    personal:personalSections,
+    team:team?teamSections.filter(s=>!s.manage||isManager(team)):[],
+    platform:user.role==='admin'?platformSections.filter(s=>s.key!=='teams'||team_mode):[],
+  }
+}
+const allSections=[...personalSections,...teamSections,...platformSections]
+export const sectionOf=(key:SectionKey)=>allSections.find(s=>s.key===key)!
+
+export type ProjectTab=''|'search'|'settings'
+export type Route={view:'overview'}|{view:'projects'}|{view:'project';name:string;tab:ProjectTab}|{view:'settings';section:SectionKey;tab:string}
+
+// Addresses from before 0.6.0, so bookmarks keep working.
+const MOVED:Record<string,string>={
+  repositories:'projects',search:'projects',account:'settings/profile','mcp-usage':'settings/usage',users:'settings/users','all-repositories':'settings/projects',
+  analytics:'settings/health','mcp-admin':'settings/health/usage',infrastructure:'settings/general',quota:'settings/retrieval/quota',announcements:'settings/notify/announcements',audit:'settings/audit',
+}
+
+// parsePath reads a console address (the hash without '#'); null means it is
+// not one.
+export function parsePath(path:string):Route|null{
+  const [view,first='',second='']=(MOVED[path]||path).split('/')
+  if(view==='overview'&&!first)return {view}
+  if(view==='projects'){
+    if(!first)return {view}
+    try{return {view:'project',name:decodeURIComponent(first),tab:second==='search'||second==='settings'?second:''}}catch{return {view}}
+  }
+  if(view==='settings'){
+    const section=allSections.find(s=>s.key===(first||'profile'))
+    if(section)return {view,section:section.key,tab:section.tabs?.some(([key])=>key===second)?second:''}
+  }
+  return null
+}
+export const projectPath=(name:string,tab:ProjectTab='')=>`projects/${encodeURIComponent(name)}${tab&&`/${tab}`}`
+export const settingsPath=(section:SectionKey,tab='')=>`settings/${section}${tab&&`/${tab}`}`
+export const pathOf=(r:Route)=>r.view==='project'?projectPath(r.name,r.tab):r.view==='settings'?settingsPath(r.section,r.tab):r.view
+
+// configTab tells which part of the system configuration a route edits. These
+// parts share one draft and one save bar.
+export type ConfigTab='general'|'auth'|'models'|'tuning'|'notify'|'history'
+const CONFIG_TABS:Partial<Record<SectionKey,[string,ConfigTab]>>={general:['','general'],login:['','auth'],models:['','models'],retrieval:['','tuning'],notify:['','notify'],audit:['config','history']}
+export const configTab=(r:Route):ConfigTab|null=>{
+  const at=r.view==='settings'?CONFIG_TABS[r.section]:undefined
+  return at&&r.view==='settings'&&r.tab===at[0]?at[1]:null
+}
+export const configPath=(tab:ConfigTab)=>{const [section,[key]]=(Object.entries(CONFIG_TABS) as [SectionKey,[string,ConfigTab]][]).find(([,v])=>v[1]===tab)!;return settingsPath(section,key)}

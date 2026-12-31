@@ -44,6 +44,7 @@ const (
 //   - chunk_postings does not exist: nothing writes postings any more.
 type SQLite struct {
 	textCipher
+	sharedSQL
 	encryptModelKeys bool // see settingsecret.go
 
 	w, r  *sql.DB
@@ -106,6 +107,9 @@ func NewSQLite(ctx context.Context, databaseURL, encryptionSecret string, blobCa
 		blobCacheMB = sqliteBlobCacheMB
 	}
 	s := &SQLite{textCipher: sealer, w: w, cache: newBlobCache(blobCacheMB), statsPending: map[statsKey]struct{}{}}
+	s.sharedSQL = sharedSQL{conn: func() sqlConn { return liteConn{s.r} }, tx: func(ctx context.Context, fn func(sqlConn) error) error {
+		return s.write(ctx, func(tx *sql.Tx) error { return fn(liteConn{tx}) })
+	}}
 	if err := s.migrate(ctx); err != nil {
 		_ = w.Close()
 		return nil, err
@@ -178,6 +182,10 @@ func sqliteAdd(ctx context.Context, tx *sql.Tx) error {
 		{"announcements", "updated_at", `ALTER TABLE announcements ADD COLUMN updated_at INTEGER`},
 		{"users", "oauth_id", `ALTER TABLE users ADD COLUMN oauth_id TEXT NOT NULL DEFAULT ''`},
 		{"user_ace_projects", "protected", `ALTER TABLE user_ace_projects ADD COLUMN protected INTEGER NOT NULL DEFAULT 0`},
+		{"user_ace_projects", "repo_key", `ALTER TABLE user_ace_projects ADD COLUMN repo_key TEXT NOT NULL DEFAULT ''`},
+		{"managed_projects", "team_id", `ALTER TABLE managed_projects ADD COLUMN team_id TEXT NOT NULL DEFAULT ''`},
+		{"api_tokens", "team_id", `ALTER TABLE api_tokens ADD COLUMN team_id TEXT NOT NULL DEFAULT ''`},
+		{"audit_events", "team_id", `ALTER TABLE audit_events ADD COLUMN team_id TEXT NOT NULL DEFAULT ''`},
 	} {
 		var present int
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info(?1) WHERE name=?2`, add.table, add.column).Scan(&present); err != nil {
@@ -190,7 +198,10 @@ func sqliteAdd(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	_, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS users_oauth_id_unique ON users(oauth_id) WHERE oauth_id <> ''`)
+	_, err := tx.ExecContext(ctx, `CREATE UNIQUE INDEX IF NOT EXISTS users_oauth_id_unique ON users(oauth_id) WHERE oauth_id <> '';
+		CREATE UNIQUE INDEX IF NOT EXISTS managed_projects_team_unique ON managed_projects(team_id,name,branch) WHERE team_id <> '';
+		CREATE INDEX IF NOT EXISTS api_tokens_team_idx ON api_tokens(team_id) WHERE team_id <> '';
+		CREATE INDEX IF NOT EXISTS audit_team_idx ON audit_events(team_id, created_at DESC) WHERE team_id <> ''`)
 	return err
 }
 
@@ -388,6 +399,24 @@ const sqliteAdditions = `
 CREATE TABLE IF NOT EXISTS config_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS user_passkeys (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, credential TEXT NOT NULL, created_at INTEGER NOT NULL, last_used_at INTEGER);
 CREATE INDEX IF NOT EXISTS user_passkeys_user_idx ON user_passkeys(user_id);
+CREATE TABLE IF NOT EXISTS model_calls (id TEXT PRIMARY KEY, operation_id TEXT NOT NULL, attempt INTEGER NOT NULL, kind TEXT NOT NULL, purpose TEXT NOT NULL, model TEXT NOT NULL, host TEXT NOT NULL, user_id TEXT NOT NULL, project TEXT NOT NULL, shared_with TEXT NOT NULL, items INTEGER NOT NULL, dimensions INTEGER NOT NULL, input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, duration_ms INTEGER NOT NULL, status TEXT NOT NULL, http_status INTEGER NOT NULL, error TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS model_calls_created_idx ON model_calls(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS model_calls_user_idx ON model_calls(user_id, created_at DESC) WHERE user_id <> '';
+CREATE INDEX IF NOT EXISTS model_calls_operation_idx ON model_calls(operation_id);
+CREATE TABLE IF NOT EXISTS model_call_bodies (call_id TEXT PRIMARY KEY REFERENCES model_calls(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, content BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS model_call_bodies_created_idx ON model_call_bodies(created_at);
+CREATE TABLE IF NOT EXISTS teams (id TEXT PRIMARY KEY, org_id TEXT NOT NULL DEFAULT 'org_default', name TEXT NOT NULL, storage_limit_mb INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS team_members (team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, role TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY(team_id,user_id));
+CREATE INDEX IF NOT EXISTS team_members_user_idx ON team_members(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS team_members_owner_unique ON team_members(team_id) WHERE role='owner';
+CREATE TABLE IF NOT EXISTS team_invites (id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, email TEXT NOT NULL DEFAULT '', role TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, used_by TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS team_invites_team_idx ON team_invites(team_id);
+CREATE TABLE IF NOT EXISTS team_repos (id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS team_repos_team_idx ON team_repos(team_id);
+CREATE TABLE IF NOT EXISTS team_repo_keys (team_id TEXT NOT NULL, repo_key TEXT NOT NULL, repo_id TEXT NOT NULL REFERENCES team_repos(id) ON DELETE CASCADE, label TEXT NOT NULL, PRIMARY KEY(team_id,repo_key));
+CREATE INDEX IF NOT EXISTS team_repo_keys_key_idx ON team_repo_keys(repo_key);
+CREATE INDEX IF NOT EXISTS team_repo_keys_repo_idx ON team_repo_keys(repo_id);
+CREATE TABLE IF NOT EXISTS team_usage (team_id TEXT NOT NULL, user_id TEXT NOT NULL, day TEXT NOT NULL, endpoint TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(team_id,day,user_id,endpoint));
 `
 
 // sqliteSchema keeps Postgres' table and column names. In blobs and the vector

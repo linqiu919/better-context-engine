@@ -49,7 +49,15 @@ func main() {
 		password = identity.NewToken(15)
 		logger.Warn("generated one-time bootstrap administrator password", "username", cfg.BootstrapAdminUsername, "password", password)
 	}
+	existing, err := st.ListUsers(ctx)
+	if err != nil {
+		logger.Error("list users", "error", err)
+		os.Exit(1)
+	}
 	admin := ensureUser(ctx, st, cfg.BootstrapAdminUsername, password, domain.RoleAdmin)
+	if err := httpapi.MarkInstall(ctx, st, len(existing) == 0); err != nil {
+		logger.Warn("record installation", "error", err)
+	}
 	broker := events.New()
 	idx := indexer.New(st, broker, indexer.ModelDefaults{EmbeddingProvider: cfg.EmbeddingProvider, EmbeddingURL: cfg.EmbeddingURL, EmbeddingModel: cfg.EmbeddingModel, EmbeddingDimensions: cfg.EmbeddingDimensions, RerankerModel: cfg.RerankerModel, RerankerTopK: cfg.RerankerTopK, EnhancerURL: cfg.EnhancerURL, EnhancerModel: cfg.EnhancerModel, ExpansionConcurrency: cfg.ExpansionConcurrency, TFCacheMB: tfCacheMB, SummaryModel: cfg.SummaryModel, ModelAPIKey: cfg.ModelAPIKey})
 	if cfg.DemoData {

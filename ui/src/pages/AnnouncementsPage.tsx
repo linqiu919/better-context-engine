@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
-import { Bell, Edit2, Eye, List, Trash2 } from '@geist-ui/icons'
+import { Bell, Edit2, Eye, List, Trash2 } from '../icons'
 import { api, jsonBody } from '../api'
 import type { Announcement } from '../types'
 import { useI18n } from '../i18n'
@@ -74,7 +74,7 @@ export function AnnouncementsPage(){
           last publish outcome stale. */}
       <AnnouncementEditor key={round} value={draft} rows={8} onChange={next=>{setDraft(next);setPublished(false);setError('')}}/>
       {error&&<p className="form-error">{error}</p>}
-      <div className="settings-actions">{published&&<span role="status">{t('Announcement published')}</span>}<Button auto type="secondary" loading={busy} disabled={!draft.title.trim()||!draft.content.trim()} onClick={publish}>{t('Publish')}</Button></div>
+      <div className="settings-actions">{published&&<span role="status">{t('Announcement published')}</span>}<Button auto scale={.8} type="secondary" loading={busy} disabled={!draft.title.trim()||!draft.content.trim()} onClick={publish}>{t('Publish')}</Button></div>
     </Panel>
     <Panel title={t('Published announcements')} icon={List} flush actions={notice&&<span className="test-passed" role="status">{notice}</span>}>
       {list.error&&<div className="panel-note"><LoadError error={list.error} onRetry={list.reload}/></div>}

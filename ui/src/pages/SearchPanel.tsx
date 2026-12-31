@@ -1,41 +1,30 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Loading, Select } from '@geist-ui/core'
-import { Play } from '@geist-ui/icons'
 import { api, jsonBody } from '../api'
-import type { ManagedProject, ProjectRow, SearchResponse } from '../types'
+import type { ProjectRow, SearchResponse } from '../types'
 import { useI18n } from '../i18n'
-import { PageHeader } from '../components/PageHeader'
 import { Empty } from '../components/Empty'
 import { Score } from '../components/Score'
-import { compact, ms, projectLabel } from '../lib/format'
+import { compact, ms } from '../lib/format'
 import { useGlide } from '../hooks/useGlide'
-import { useResource, waiting } from '../hooks/useResource'
 import { indexState } from '../lib/indexState'
-import { LoadError } from '../components/LoadError'
+import { isManaged, rowKey } from '../lib/projects'
 
-const projectKey=(p:ProjectRow)=>p.kind==='managed'?'managed:'+p.id:(p.owner_id||'')+p.name+'\n'+(p.branch||'')
-
-// SearchPage runs a retrieval against one of the user's ready projects and
-// shows why each fragment was selected (BCE response + ranked hits).
-export function SearchPage(){
+// SearchPanel runs a retrieval against one branch of a project and shows why
+// each fragment was selected (BCE response + ranked hits).
+export function SearchPanel({projects}:{projects:ProjectRow[]}){
   const {t}=useI18n()
   const [selectedKey,setSelectedKey]=useState(''),[query,setQuery]=useState('')
   const [result,setResult]=useState<SearchResponse|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('')
   const runSeq=useRef(0)
   useEffect(()=>()=>{runSeq.current++},[])
   const isReady=(p:ProjectRow)=>indexState(p).kind==='ready'
-  // Same lifecycle reading as the projects table: an empty snapshot shows
-  // "—", never a perpetual "Indexing".
-  // Managed projects carry a source suffix so same-named MCP rows stay apart.
-  const optionLabel=(p:ProjectRow)=>{const s=indexState(p),name=projectLabel(p.name,p.branch)+(p.kind==='managed'?(p.git?' · Git':' · Push'):'');return s.kind==='ready'?name:s.kind==='indexing'?`${name} · ${t('Indexing')} ${s.pct}%`:`${name} · —`}
-  const list=useResource(()=>Promise.all([
-    api<{projects:ProjectRow[]}>('/api/v1/me/ace-projects'),
-    api<{projects:ManagedProject[]}>('/api/v1/me/managed-projects'),
-  ]).then(([mcp,managed])=>[...mcp.projects,...managed.projects as ProjectRow[]].filter(p=>p.snapshot_id)),[])
-  const projects=list.data||[]
-  // Until one is picked, the first searchable project is selected.
-  const selectedProject=projects.find(p=>projectKey(p)===selectedKey)||projects.find(isReady)
-  const snapshotID=selectedProject?.snapshot_id||''
+  // Cloud projects carry a source suffix so branches of the same name stay
+  // apart; an index that is not ready says how far it is.
+  const optionLabel=(p:ProjectRow)=>{const s=indexState(p),name=(p.branch||t('Default'))+(isManaged(p)?(p.git?' · Git':' · Push'):'');return s.kind==='ready'?name:s.kind==='indexing'?`${name} · ${t('Indexing')} ${s.pct}%`:`${name} · —`}
+  // Until one is picked, the first searchable branch is selected.
+  const selected=projects.find(p=>rowKey(p)===selectedKey)||projects.find(isReady)
+  const snapshotID=selected?.snapshot_id||''
   const run=async()=>{
     if(busy||!snapshotID||!query.trim())return
     const id=++runSeq.current
@@ -51,28 +40,23 @@ export function SearchPage(){
       if(id===runSeq.current)setBusy(false)
     }
   }
-  if(waiting(list))return <Loading/>
-  return <>
-    <PageHeader title={t('Search inspect')} description={t('See exactly why a context fragment was selected.')}/>
-    <div className="search-workbench">
-      <section className="query-panel">
-        <label>{t('Project')}</label>
-        <Select width="100%" value={selectedProject?projectKey(selectedProject):''} disabled={!projects.length} placeholder={list.data?t(projects.length?'Projects are being indexed; try again shortly.':'No BCE projects yet.'):''} onChange={v=>setSelectedKey(String(v))}>
-          {projects.map(p=><Select.Option key={projectKey(p)} value={projectKey(p)} disabled={!isReady(p)}>{optionLabel(p)}</Select.Option>)}
-        </Select>
-        {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
-        <label>{t('Information request')}</label>
-        <textarea value={query} onChange={e=>setQuery(e.target.value)} rows={7} placeholder={t('e.g. Where is authentication implemented?')}/>
-        <div className="query-actions"><Button auto type="secondary" icon={<Play/>} loading={busy} disabled={!snapshotID||!query.trim()} onClick={run}>{t('Run retrieval')}</Button></div>
-        {error&&<p className="form-error">{t(error)}</p>}
-      </section>
-      <section className="result-panel">
-        {busy?<div className="center"><Loading>{t('Running hybrid retrieval')}</Loading></div>
-        :result?<SearchResults result={result}/>
-        :<Empty title={t('No retrieval yet')} text={t('Choose a project and run a query to inspect ranked context.')}/>}
-      </section>
-    </div>
-  </>
+  return <div className="search-workbench">
+    <section className="query-panel">
+      <label>{t('Branch')}</label>
+      <Select width="100%" value={selected?rowKey(selected):''} disabled={!selected} placeholder={t('Projects are being indexed; try again shortly.')} onChange={v=>setSelectedKey(String(v))}>
+        {projects.map(p=><Select.Option key={rowKey(p)} value={rowKey(p)} disabled={!isReady(p)}>{optionLabel(p)}</Select.Option>)}
+      </Select>
+      <label>{t('Information request')}</label>
+      <textarea value={query} onChange={e=>setQuery(e.target.value)} rows={7} placeholder={t('e.g. Where is authentication implemented?')}/>
+      <div className="query-actions"><Button auto type="secondary" loading={busy} disabled={!snapshotID||!query.trim()} onClick={run}>{t('Run retrieval')}</Button></div>
+      {error&&<p className="form-error">{t(error)}</p>}
+    </section>
+    <section className="result-panel">
+      {busy?<div className="center"><Loading>{t('Running hybrid retrieval')}</Loading></div>
+      :result?<SearchResults result={result}/>
+      :<Empty title={t('No retrieval yet')} text={t('Choose a branch and run a query to inspect ranked context.')}/>}
+    </section>
+  </div>
 }
 
 function SearchResults({result}:{result:SearchResponse}){

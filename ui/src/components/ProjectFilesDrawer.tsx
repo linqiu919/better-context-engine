@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Loading } from '@geist-ui/core'
-import { Search, X } from '@geist-ui/icons'
+import { Search, X } from '../icons'
 import { api } from '../api'
 import type { ProjectInspect } from '../types'
 import { useI18n } from '../i18n'

@@ -64,7 +64,7 @@ export function ProjectGuideModal({project,onClose}:{project:ProjectRow;onClose:
     {isGit?<>
       <ol className="guide-steps">
         <li>{t('BCE pulls this remote repository shallowly and publishes each new commit atomically. Retrieval keeps serving the previous version until a sync finishes.')}</li>
-        <li>{t('In Account settings, create an access token with the Search scope (optionally limited to this project) for your agents.')}</li>
+        <li>{t('In Settings › Access tokens, create an access token with the Search scope (optionally limited to this project) for your agents.')}</li>
         <li>{t('Agents query the published version over HTTP with project_id; the response names the snapshot and commit it searched.')}</li>
       </ol>
       {project.git?.has_webhook&&<div className="guide-id">
@@ -78,7 +78,7 @@ export function ProjectGuideModal({project,onClose}:{project:ProjectRow;onClose:
       {project.git?.has_webhook&&<p className="modal-hint">{t('Supports GitHub / Gitea (X-Hub-Signature-256) and GitLab (X-Gitlab-Token) push webhooks. Rotate the secret in Remote Git settings if needed.')}</p>}
     </>:<>
       <ol className="guide-steps">
-        <li>{t('In Account settings, create an access token: one with the Push scope for pushing updates (save it as BCE_TOKEN in CI or your shell), one with the Search scope for your agents. Both can be limited to this project.')}</li>
+        <li>{t('In Settings › Access tokens, create an access token: one with the Push scope for pushing updates (save it as BCE_TOKEN in CI or your shell), one with the Search scope for your agents. Both can be limited to this project.')}</li>
         <li>{t('Add the workflow below or run bce-agent --once locally; every run uploads only changed files and publishes the new version atomically. Retrieval keeps serving the previous version until a publish succeeds.')}</li>
         <li>{t('Agents query the published version over HTTP with project_id; the response names the snapshot and commit it searched.')}</li>
       </ol>

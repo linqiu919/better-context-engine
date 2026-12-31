@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Info } from '@geist-ui/icons'
+import { Info } from '../icons'
 
 // InfoTip keeps a heading's explanation behind an "i": hover, keyboard focus
 // or a tap shows it. The bubble is fixed and rendered on <body>, because the

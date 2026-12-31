@@ -13,13 +13,13 @@ import (
 // Restricted API tokens and managed projects. Both are small tables created
 // by the startup schema; neither touches the large blob/chunk tables.
 
-const apiTokenColumns = `id, owner_id, name, token_prefix, token_hash, array_to_json(scopes)::text, array_to_json(project_ids)::text, expires_at, last_used_at, revoked_at, created_at`
+const apiTokenColumns = `id, owner_id, team_id, name, token_prefix, token_hash, array_to_json(scopes)::text, array_to_json(project_ids)::text, expires_at, last_used_at, revoked_at, created_at`
 
 func scanAPIToken(row interface{ Scan(...any) error }) (domain.APIToken, error) {
 	var t domain.APIToken
 	var scopes, projects string
 	var expires, used, revoked sql.NullTime
-	if err := row.Scan(&t.ID, &t.OwnerID, &t.Name, &t.TokenPrefix, &t.TokenHash, &scopes, &projects, &expires, &used, &revoked, &t.CreatedAt); err != nil {
+	if err := row.Scan(&t.ID, &t.OwnerID, &t.TeamID, &t.Name, &t.TokenPrefix, &t.TokenHash, &scopes, &projects, &expires, &used, &revoked, &t.CreatedAt); err != nil {
 		return t, mapSQLError(err)
 	}
 	if err := json.Unmarshal([]byte(scopes), &t.Scopes); err != nil {
@@ -47,14 +47,14 @@ func (p *Postgres) CreateAPIToken(ctx context.Context, t domain.APIToken) error 
 	if t.ProjectIDs == nil {
 		t.ProjectIDs = []string{}
 	}
-	_, err := p.db.ExecContext(ctx, `INSERT INTO api_tokens(id, owner_id, name, token_prefix, token_hash, scopes, project_ids, expires_at, created_at)
-		VALUES($1,$2,$3,$4,$5,$6::text[],$7::text[],$8,$9)`,
-		t.ID, t.OwnerID, t.Name, t.TokenPrefix, t.TokenHash, t.Scopes, t.ProjectIDs, t.ExpiresAt, t.CreatedAt)
+	_, err := p.db.ExecContext(ctx, `INSERT INTO api_tokens(id, owner_id, name, token_prefix, token_hash, scopes, project_ids, expires_at, created_at, team_id)
+		VALUES($1,$2,$3,$4,$5,$6::text[],$7::text[],$8,$9,$10)`,
+		t.ID, t.OwnerID, t.Name, t.TokenPrefix, t.TokenHash, t.Scopes, t.ProjectIDs, t.ExpiresAt, t.CreatedAt, t.TeamID)
 	return err
 }
 
-func (p *Postgres) ListAPITokens(ctx context.Context, ownerID string) ([]domain.APIToken, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT `+apiTokenColumns+` FROM api_tokens WHERE owner_id=$1 AND revoked_at IS NULL ORDER BY created_at DESC`, ownerID)
+func (p *Postgres) ListAPITokens(ctx context.Context, holderID string) ([]domain.APIToken, error) {
+	rows, err := p.db.QueryContext(ctx, `SELECT `+apiTokenColumns+` FROM api_tokens WHERE (team_id=$1 OR (team_id='' AND owner_id=$1)) AND revoked_at IS NULL ORDER BY created_at DESC`, holderID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,8 +70,8 @@ func (p *Postgres) ListAPITokens(ctx context.Context, ownerID string) ([]domain.
 	return out, rows.Err()
 }
 
-func (p *Postgres) RevokeAPIToken(ctx context.Context, ownerID, id string) error {
-	r, err := p.db.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=now() WHERE id=$1 AND owner_id=$2 AND revoked_at IS NULL`, id, ownerID)
+func (p *Postgres) RevokeAPIToken(ctx context.Context, holderID, id string) error {
+	r, err := p.db.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=now() WHERE id=$1 AND (team_id=$2 OR (team_id='' AND owner_id=$2)) AND revoked_at IS NULL`, id, holderID)
 	if err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func (p *Postgres) TouchAPIToken(ctx context.Context, id string, at time.Time) e
 
 const managedSelectFrom = `FROM managed_projects m JOIN users u ON u.id=m.owner_id LEFT JOIN managed_project_git g ON g.project_id=m.id`
 
-const managedColumns = `m.id, m.owner_id, u.username, m.name, m.branch, m.snapshot_id, m.commit_sha, m.published_at, m.created_at, m.updated_at,
+const managedColumns = `m.id, m.team_id, m.owner_id, u.username, m.name, m.branch, m.snapshot_id, m.commit_sha, m.published_at, m.created_at, m.updated_at,
 	g.project_id, coalesce(g.remote_url,''), coalesce(g.auth_type,''), coalesce(g.credential_cipher<>'',false), coalesce(g.webhook_secret_cipher<>'',false),
 	coalesce(g.sync_interval_min,0), coalesce(g.status,''), coalesce(g.last_error,''), g.last_sync_at, g.next_sync_at, g.sync_requested_at`
 
@@ -105,7 +105,7 @@ func scanManaged(row interface{ Scan(...any) error }) (domain.ManagedProject, er
 	var gitID sql.NullString
 	var g domain.ManagedProjectGit
 	if err := row.Scan(
-		&m.ID, &m.OwnerID, &m.OwnerUsername, &m.Name, &m.Branch, &m.SnapshotID, &m.Commit, &published, &m.CreatedAt, &m.UpdatedAt,
+		&m.ID, &m.TeamID, &m.OwnerID, &m.OwnerUsername, &m.Name, &m.Branch, &m.SnapshotID, &m.Commit, &published, &m.CreatedAt, &m.UpdatedAt,
 		&gitID, &g.RemoteURL, &g.AuthType, &g.HasCredential, &g.HasWebhook,
 		&g.SyncIntervalMin, &g.Status, &g.LastError, &lastSync, &nextSync, &syncReq,
 	); err != nil {
@@ -124,8 +124,8 @@ func scanManaged(row interface{ Scan(...any) error }) (domain.ManagedProject, er
 }
 
 func (p *Postgres) CreateManagedProject(ctx context.Context, m domain.ManagedProject) error {
-	r, err := p.db.ExecContext(ctx, `INSERT INTO managed_projects(id, owner_id, name, branch, created_at, updated_at) VALUES($1,$2,$3,$4,$5,$5)
-		ON CONFLICT (owner_id, name, branch) DO NOTHING`, m.ID, m.OwnerID, m.Name, m.Branch, m.CreatedAt)
+	r, err := p.db.ExecContext(ctx, `INSERT INTO managed_projects(id, owner_id, name, branch, created_at, updated_at, team_id) VALUES($1,$2,$3,$4,$5,$5,$6)
+		ON CONFLICT DO NOTHING`, m.ID, m.OwnerID, m.Name, m.Branch, m.CreatedAt, m.TeamID)
 	if err != nil {
 		return err
 	}
@@ -149,8 +149,8 @@ func (p *Postgres) CreateManagedProjectWithGit(ctx context.Context, m domain.Man
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	r, err := tx.ExecContext(ctx, `INSERT INTO managed_projects(id, owner_id, name, branch, created_at, updated_at) VALUES($1,$2,$3,$4,$5,$5)
-		ON CONFLICT (owner_id, name, branch) DO NOTHING`, m.ID, m.OwnerID, m.Name, m.Branch, m.CreatedAt)
+	r, err := tx.ExecContext(ctx, `INSERT INTO managed_projects(id, owner_id, name, branch, created_at, updated_at, team_id) VALUES($1,$2,$3,$4,$5,$5,$6)
+		ON CONFLICT DO NOTHING`, m.ID, m.OwnerID, m.Name, m.Branch, m.CreatedAt, m.TeamID)
 	if err != nil {
 		return err
 	}
@@ -191,13 +191,13 @@ func (p *Postgres) UpdateManagedProjectGit(ctx context.Context, ownerID, project
 		return domain.ManagedProject{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var curName, curBranch string
-	if err := tx.QueryRowContext(ctx, `SELECT m.name, m.branch FROM managed_projects m JOIN managed_project_git g ON g.project_id=m.id WHERE m.id=$1 AND m.owner_id=$2 FOR UPDATE OF m`, projectID, ownerID).Scan(&curName, &curBranch); err != nil {
+	var curName, curBranch, teamID string
+	if err := tx.QueryRowContext(ctx, `SELECT m.name, m.branch, m.team_id FROM managed_projects m JOIN managed_project_git g ON g.project_id=m.id WHERE m.id=$1 AND m.owner_id=$2 FOR UPDATE OF m`, projectID, ownerID).Scan(&curName, &curBranch, &teamID); err != nil {
 		return domain.ManagedProject{}, mapSQLError(err)
 	}
 	if branch != "" && branch != curBranch {
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM managed_projects WHERE owner_id=$1 AND name=$2 AND branch=$3 AND id<>$4)`, ownerID, curName, branch, projectID).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM managed_projects WHERE (owner_id=$1 OR ($5<>'' AND team_id=$5)) AND name=$2 AND branch=$3 AND id<>$4)`, ownerID, curName, branch, projectID, teamID).Scan(&exists); err != nil {
 			return domain.ManagedProject{}, err
 		}
 		if exists {
@@ -225,7 +225,7 @@ func (p *Postgres) UpdateManagedProjectGit(ctx context.Context, ownerID, project
 	if err := tx.Commit(); err != nil {
 		return domain.ManagedProject{}, err
 	}
-	return p.ManagedProjectByID(ctx, ownerID, projectID)
+	return p.ManagedProjectByID(ctx, "", projectID)
 }
 
 func (c textCipher) scanManagedGitFull(row interface{ Scan(...any) error }) (domain.ManagedProject, domain.ManagedProjectGit, error) {
@@ -234,7 +234,7 @@ func (c textCipher) scanManagedGitFull(row interface{ Scan(...any) error }) (dom
 	var published, lastSync, nextSync, syncReq sql.NullTime
 	var credCipher, hookCipher string
 	if err := row.Scan(
-		&m.ID, &m.OwnerID, &m.OwnerUsername, &m.Name, &m.Branch, &m.SnapshotID, &m.Commit, &published, &m.CreatedAt, &m.UpdatedAt,
+		&m.ID, &m.TeamID, &m.OwnerID, &m.OwnerUsername, &m.Name, &m.Branch, &m.SnapshotID, &m.Commit, &published, &m.CreatedAt, &m.UpdatedAt,
 		&g.ProjectID, &g.RemoteURL, &g.AuthType, &credCipher, &hookCipher,
 		&g.SyncIntervalMin, &g.Status, &g.LastError, &lastSync, &nextSync, &syncReq,
 	); err != nil {
@@ -260,7 +260,7 @@ func (c textCipher) scanManagedGitFull(row interface{ Scan(...any) error }) (dom
 	return m, g, nil
 }
 
-const managedGitFullSelect = `SELECT m.id, m.owner_id, u.username, m.name, m.branch, m.snapshot_id, m.commit_sha, m.published_at, m.created_at, m.updated_at,
+const managedGitFullSelect = `SELECT m.id, m.team_id, m.owner_id, u.username, m.name, m.branch, m.snapshot_id, m.commit_sha, m.published_at, m.created_at, m.updated_at,
 	g.project_id, g.remote_url, g.auth_type, g.credential_cipher, g.webhook_secret_cipher,
 	g.sync_interval_min, g.status, g.last_error, g.last_sync_at, g.next_sync_at, g.sync_requested_at
 	FROM managed_project_git g JOIN managed_projects m ON m.id=g.project_id JOIN users u ON u.id=m.owner_id`
@@ -387,12 +387,12 @@ func (p *Postgres) ListManagedGitSyncRuns(ctx context.Context, projectID string,
 	return out, total, rows.Err()
 }
 
-func (p *Postgres) ManagedProjectByID(ctx context.Context, ownerID, id string) (domain.ManagedProject, error) {
-	return scanManaged(p.db.QueryRowContext(ctx, `SELECT `+managedColumns+` `+managedSelectFrom+` WHERE m.id=$1 AND m.owner_id=$2`, id, ownerID))
+func (p *Postgres) ManagedProjectByID(ctx context.Context, holderID, id string) (domain.ManagedProject, error) {
+	return scanManaged(p.db.QueryRowContext(ctx, `SELECT `+managedColumns+` `+managedSelectFrom+` WHERE m.id=$1 AND ($2='' OR m.team_id=$2 OR (m.team_id='' AND m.owner_id=$2))`, id, holderID))
 }
 
-func (p *Postgres) ListManagedProjects(ctx context.Context, ownerID, modelID string) ([]domain.ManagedProject, error) {
-	return p.listManaged(ctx, ownerID, modelID)
+func (p *Postgres) ListManagedProjects(ctx context.Context, holderID, modelID string) ([]domain.ManagedProject, error) {
+	return p.listManaged(ctx, holderID, modelID)
 }
 
 func (p *Postgres) ListAllManagedProjects(ctx context.Context, modelID string) ([]domain.ManagedProject, error) {
@@ -401,10 +401,10 @@ func (p *Postgres) ListAllManagedProjects(ctx context.Context, modelID string) (
 
 // listManaged mirrors listBCEProjects: rows first, then per-snapshot stats
 // from the snapshot_stats cache only (never computed inside the request).
-func (p *Postgres) listManaged(ctx context.Context, ownerID, modelID string) ([]domain.ManagedProject, error) {
+func (p *Postgres) listManaged(ctx context.Context, holderID, modelID string) ([]domain.ManagedProject, error) {
 	filter, args := ``, []any{}
-	if ownerID != "" {
-		filter, args = ` WHERE m.owner_id=$1`, append(args, ownerID)
+	if holderID != "" {
+		filter, args = ` WHERE m.team_id=$1 OR (m.team_id='' AND m.owner_id=$1)`, append(args, holderID)
 	}
 	rows, err := p.db.QueryContext(ctx, `SELECT `+managedColumns+` `+managedSelectFrom+filter+` ORDER BY m.updated_at DESC`, args...)
 	if err != nil {
@@ -491,7 +491,7 @@ func (p *Postgres) PublishManagedProject(ctx context.Context, ownerID, id, snaps
 	for _, model := range seeded {
 		p.queueSnapshotStats(snapshotID, model)
 	}
-	updated, err := p.ManagedProjectByID(ctx, ownerID, id)
+	updated, err := p.ManagedProjectByID(ctx, "", id)
 	return prev, updated, err
 }
 

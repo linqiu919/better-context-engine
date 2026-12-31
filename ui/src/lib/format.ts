@@ -11,6 +11,8 @@ export const SITE_TZ='Asia/Shanghai'
 export const formatDate=(v:string,language:Language)=>{if(!v)return'—';const d=new Date(v);if(Number.isNaN(d.getTime()))return'—';return new Intl.DateTimeFormat(language==='zh'?'zh-CN':'en',{month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:SITE_TZ}).format(d)}
 // formatFull adds the year and the seconds, for detail views.
 export const formatFull=(v:string,language:Language)=>{const at=Date.parse(v);return Number.isNaN(at)?'—':new Intl.DateTimeFormat(language==='zh'?'zh-CN':'en',{dateStyle:'medium',timeStyle:'medium',timeZone:SITE_TZ}).format(at)}
+// formatStamp has the seconds but not the year, for rows of a log.
+export const formatStamp=(v:string,language:Language)=>{const at=Date.parse(v);return Number.isNaN(at)?'—':new Intl.DateTimeFormat(language==='zh'?'zh-CN':'en',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23',timeZone:SITE_TZ}).format(at)}
 // formatRecent names today and yesterday instead of dating them.
 export const formatRecent=(v:string,language:Language)=>{
   const at=Date.parse(v);if(Number.isNaN(at))return'—'

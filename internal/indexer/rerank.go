@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/linqiu919/better-context-engine/internal/domain"
 )
 
 // Reranker integration. Talks to a Jina/Cohere-compatible /rerank endpoint;
@@ -25,6 +27,7 @@ type RerankConfig struct {
 	APIKeys []string
 	TopK    int
 	balance balanceHook
+	log     *callLog
 }
 
 func (c RerankConfig) apiKey() string { return pickAPIKey(c.APIKeys) }
@@ -60,6 +63,7 @@ func (s *Service) rerankConfig(ctx context.Context) RerankConfig {
 		APIKeys: SplitAPIKeys(get("model_api_key", s.defaults.ModelAPIKey)),
 		TopK:    topK,
 		balance: s.balanceHook(ctx),
+		log:     s.calls,
 	}
 	// Same credential resolution as the embedding path: the dedicated key(s)
 	// of the shared provider win, empty falls back to the global model key.
@@ -137,7 +141,8 @@ func rerankDocuments(ctx context.Context, cfg RerankConfig, query string, docs [
 	}
 	body := map[string]any{"model": cfg.Model, "query": query, "documents": docs}
 	key := cfg.apiKey()
-	err := postJSON(ctx, url, key, body, &response)
+	call := callMeta{log: cfg.log, kind: callRerank, purpose: purposeRerank, model: cfg.Model, items: len(docs)}
+	err := postJSON(ctx, call, url, key, body, &response)
 	cfg.balance.check(err, "reranker", cfg.URL, cfg.Model, key)
 	if err != nil {
 		return nil, err
@@ -196,7 +201,7 @@ func (s *Service) applyRerank(ctx context.Context, query string, subQueries []st
 		return order, 0, false, false
 	}
 	topK := min(cfg.TopK, len(order))
-	docs := make([]string, topK)
+	docs, sent := make([]string, topK), make([]sentCode, topK)
 	for i := range topK {
 		c := candidates[order[i]]
 		doc := truncateUTF8(c.content, rerankDocMaxChars)
@@ -208,8 +213,9 @@ func (s *Service) applyRerank(ctx context.Context, query string, subQueries []st
 			header += " — " + c.chunk.Summary
 		}
 		docs[i] = header + "\n" + doc
+		sent[i] = sentCode{docs[i], []domain.CodeRef{chunkRef(c.path, c.chunk)}}
 	}
-	rctx, cancel := context.WithTimeout(ctx, budget)
+	rctx, cancel := context.WithTimeout(withSentCode(ctx, sent), budget)
 	defer cancel()
 	queries := append([]string{query}, subQueries...)
 	batches := make([][]float64, len(queries))

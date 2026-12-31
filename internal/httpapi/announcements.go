@@ -107,6 +107,10 @@ func (s *Server) getSystemSettings(w http.ResponseWriter, r *http.Request) {
 	view["registration_enabled"] = s.registrationEnabled(r.Context())
 	view["smtp_configured"] = s.smtpConfigured()
 	view["ci_projects_enabled"] = s.ciProjectsEnabled(r.Context())
+	view["update_check_enabled"] = s.updateCheckEnabled(r.Context())
+	values, _ := s.store.GetSettings(r.Context())
+	view[usageModeKey] = values[usageModeKey]
+	view[teamCreateOpenKey] = values[teamCreateOpenKey] == "true"
 	view[emailDomainsKey] = strings.Join(s.emailDomains(r.Context()), ", ")
 	writeJSON(w, http.StatusOK, view)
 }
@@ -115,6 +119,11 @@ func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RegistrationEnabled *bool `json:"registration_enabled"`
 		CIProjectsEnabled   *bool `json:"ci_projects_enabled"`
+		UpdateCheckEnabled  *bool `json:"update_check_enabled"`
+		// How the deployment is used: personal or team.
+		UsageMode *string `json:"usage_mode"`
+		// Whether everyone may create teams, not only administrators.
+		TeamCreateOpen *bool `json:"team_create_open"`
 		// An empty string clears the name or the icon.
 		CompanyName *string `json:"company_name"`
 		CompanyIcon *string `json:"company_icon"`
@@ -160,10 +169,28 @@ func (s *Server) updateSystemSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		brand[key], audited[key] = link, link
 	}
-	for key, v := range map[string]*bool{"nav_mcp": req.NavMCP, "nav_skill": req.NavSkill} {
+	for key, v := range map[string]*bool{"nav_mcp": req.NavMCP, "nav_skill": req.NavSkill, updateCheckKey: req.UpdateCheckEnabled, teamCreateOpenKey: req.TeamCreateOpen} {
 		if v != nil {
 			brand[key], audited[key] = strconv.FormatBool(*v), *v
 		}
+	}
+	if req.UsageMode != nil {
+		if *req.UsageMode != usagePersonal && *req.UsageMode != usageTeam {
+			writeError(w, http.StatusBadRequest, "usage mode must be personal or team")
+			return
+		}
+		if *req.UsageMode == usagePersonal {
+			teams, err := s.store.ListTeams(r.Context(), "", true)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			if len(teams) > 0 {
+				writeError(w, http.StatusConflict, "delete the existing teams before switching to personal use")
+				return
+			}
+		}
+		brand[usageModeKey], audited[usageModeKey] = *req.UsageMode, *req.UsageMode
 	}
 	if req.EmailDomains != nil {
 		domains, ok := parseEmailDomains(*req.EmailDomains)

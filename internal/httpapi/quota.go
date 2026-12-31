@@ -227,19 +227,21 @@ func (s *Server) meQuota(w http.ResponseWriter, r *http.Request) {
 }
 
 // quotaPage is what the quota page edits: the deployment-wide limits and the
-// idle-project window new accounts start with.
+// idle-project window new accounts start with. TeamStorageMB is what a team may
+// store unless it has a limit of its own.
 type quotaPage struct {
 	domain.QuotaSettings
 	AutoPurgeDays *int `json:"default_auto_purge_days"`
+	TeamStorageMB int  `json:"team_storage_mb"`
 }
 
 func (s *Server) getQuotaSettings(w http.ResponseWriter, r *http.Request) {
 	days := s.defaultAutoPurgeDays(r.Context())
-	writeJSON(w, 200, quotaPage{s.quotaSettings(r.Context()), &days})
+	writeJSON(w, 200, quotaPage{s.quotaSettings(r.Context()), &days, s.defaultTeamStorageMB(r.Context())})
 }
 
 func (s *Server) updateQuotaSettings(w http.ResponseWriter, r *http.Request) {
-	current := s.quotaSettings(r.Context())
+	current, teamStorage := s.quotaSettings(r.Context()), s.defaultTeamStorageMB(r.Context())
 	// Every limit is strictly positive, so zero doubles as "omitted" and the
 	// pointer-shadow pattern other settings need does not apply to them.
 	var req quotaPage
@@ -258,6 +260,7 @@ func (s *Server) updateQuotaSettings(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	if !merge(&current.StorageLimitMB, req.StorageLimitMB, 1, 1048576, "storage limit (MB)") ||
+		!merge(&teamStorage, req.TeamStorageMB, 1, 1048576, "team storage limit (MB)") ||
 		!merge(&current.DailyRetrieval, req.DailyRetrieval, 1, 1000000, "daily retrieval quota") ||
 		!merge(&current.DailyEnhance, req.DailyEnhance, 1, 1000000, "daily enhance quota") ||
 		!merge(&current.DailyUpload, req.DailyUpload, 1, 1000000, "daily upload quota") ||
@@ -275,6 +278,7 @@ func (s *Server) updateQuotaSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	values := map[string]string{
 		defaultAutoPurgeKey:     strconv.Itoa(days),
+		teamStorageKey:          strconv.Itoa(teamStorage),
 		"quota_storage_mb":      strconv.Itoa(current.StorageLimitMB),
 		"quota_daily_retrieval": strconv.Itoa(current.DailyRetrieval),
 		"quota_daily_enhance":   strconv.Itoa(current.DailyEnhance),
@@ -287,6 +291,6 @@ func (s *Server) updateQuotaSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	s.audit(r.Context(), currentUser(r), "quota_settings.update", "system", "quota", "success", map[string]any{"storage_mb": current.StorageLimitMB, "daily_retrieval": current.DailyRetrieval, defaultAutoPurgeKey: days})
-	writeJSON(w, 200, quotaPage{current, &days})
+	s.audit(r.Context(), currentUser(r), "quota_settings.update", "system", "quota", "success", map[string]any{"storage_mb": current.StorageLimitMB, "team_storage_mb": teamStorage, "daily_retrieval": current.DailyRetrieval, defaultAutoPurgeKey: days})
+	writeJSON(w, 200, quotaPage{current, &days, teamStorage})
 }

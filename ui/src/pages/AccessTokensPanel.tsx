@@ -1,14 +1,16 @@
 import { useEffect, useState } from 'react'
 import { Button, Input, Select } from '@geist-ui/core'
-import { Check, Copy, Eye, Plus, RefreshCw, Slash } from '@geist-ui/icons'
+import { Check, Copy, Eye, Plus, RefreshCw, Slash } from '../icons'
 import { api, jsonBody } from '../api'
-import type { ApiScope, ApiToken, ManagedProject } from '../types'
+import type { ApiScope, ApiToken, ManagedProject, Team } from '../types'
 import { useI18n } from '../i18n'
-import { Panel } from '../components/Panel'
+import { PageHeader } from '../components/PageHeader'
 import { RowActions } from '../components/RowMenu'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { DetailModal } from '../components/DetailModal'
+import { Empty } from '../components/Empty'
 import { LoadError } from '../components/LoadError'
+import { teamApi } from '../components/TeamModals'
 import { useCopy } from '../hooks/useCopy'
 import type { Resource } from '../hooks/useResource'
 import { TextSwap } from '../components/TextSwap'
@@ -29,8 +31,9 @@ const PURPOSES:Purpose[]=[
 // AccessTokensPanel lists every token of the account. The first row is the
 // personal "bce_" token of MCP clients, which can be copied again at any time.
 // The others are restricted "bcek_" tokens: shown once, limited to the chosen
-// scopes, optionally to some cloud projects, and revocable one by one.
-export function AccessTokensPanel({admin,personal,tokens,projects}:{admin:boolean;personal:Resource<string>;tokens:Resource<ApiToken[]>;projects:Resource<ManagedProject[]>}){
+// scopes, optionally to some cloud projects, and revocable one by one. With
+// team the list is the team's, which has restricted tokens only.
+export function AccessTokensPanel({admin=false,team,personal,tokens,projects}:{admin?:boolean;team?:Team;personal?:Resource<string>;tokens:Resource<ApiToken[]>;projects:Resource<ManagedProject[]>}){
   const {t,language}=useI18n()
   const [creating,setCreating]=useState(false)
   const [created,setCreated]=useState<{token:string;scopes:ApiScope[]}|null>(null)
@@ -38,26 +41,28 @@ export function AccessTokensPanel({admin,personal,tokens,projects}:{admin:boolea
   const [pendingRevoke,setPendingRevoke]=useState<ApiToken|null>(null)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
+  const path=team?teamApi(team.id,'/api-tokens'):'/api/v1/me/api-tokens'
   // A deleted project stays in the whitelist on purpose: dropping it could
   // empty the list, and an empty list grants every managed project.
   const projectName=(id:string)=>{const p=projects.data?.find(p=>p.id===id);return p?projectLabel(p.name,p.branch):projects.data?t('Deleted project'):id}
   const revoke=async()=>{
     if(!pendingRevoke||busy)return
     setBusy(true);setError('')
-    try{await api(`/api/v1/me/api-tokens/${encodeURIComponent(pendingRevoke.id)}`,{method:'DELETE'});setPendingRevoke(null);tokens.reload()}
+    try{await api(`${path}/${encodeURIComponent(pendingRevoke.id)}`,{method:'DELETE'});setPendingRevoke(null);tokens.reload()}
     catch(e){setError(t((e as Error).message))}
     finally{setBusy(false)}
   }
   const expired=(tok:ApiToken)=>!!tok.expires_at&&Date.parse(tok.expires_at)<=Date.now()
   const list=tokens.data
-  return <Panel title={t('Access tokens')} actions={<Button auto scale={.6} icon={<Plus/>} onClick={()=>setCreating(true)}>{t('New token')}</Button>}>
-    <p className="settings-intro">{t(admin?'MCP clients use the personal token. For CI, agents and managing the configuration, create restricted tokens that can be revoked one by one.':'MCP clients use the personal token. For CI and agents that access cloud projects, create restricted tokens that can be revoked one by one.')}</p>
+  return <>
+    <PageHeader title={t('Access tokens')} actions={<Button auto scale={.7} type="secondary" icon={<Plus/>} onClick={()=>setCreating(true)}>{t('New token')}</Button>}/>
+    <p className="settings-intro">{t(team?'For CI and agents that access the team’s cloud projects. They keep working when the person who created them leaves the team.':admin?'MCP clients use the personal token. For CI, agents and managing the configuration, create restricted tokens that can be revoked one by one.':'MCP clients use the personal token. For CI and agents that access cloud projects, create restricted tokens that can be revoked one by one.')}</p>
     {tokens.error&&<LoadError error={tokens.error} onRetry={tokens.reload}/>}
     <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Access tokens')}>
       <table className="data-table fixed-table card-table token-table">
         <thead><tr><th>{t('Name')}</th><th>{t('Token')}</th><th>{t('Scopes')}</th><th className="wide-only">{t('Projects')}</th><th>{t('Expires')}</th><th className="wide-only">{t('Last used')}</th><th/></tr></thead>
-        <tbody><PersonalTokenRow token={personal}/>{(list||[]).map(tok=><tr key={tok.id}>
-          <td className="c-main"><strong className="cut" title={tok.name}>{tok.name}</strong><small className="token-created">{t('Created')} {formatDate(tok.created_at,language)}</small></td>
+        <tbody>{personal&&<PersonalTokenRow token={personal}/>}{(list||[]).map(tok=><tr key={tok.id}>
+          <td className="c-main"><strong className="cut" title={tok.name}>{tok.name}</strong><small className="token-created cut">{tok.creator&&`${tok.creator} · `}{t('Created')} {formatDate(tok.created_at,language)}</small></td>
           <td><code className="inline-code">{tok.token_prefix}…</code></td>
           <td className="c-meta"><Scopes scopes={tok.scopes}/></td>
           <td className="wide-only">{tok.project_ids.length?<div className="cell-line"><span title={projectName(tok.project_ids[0])}>{projectName(tok.project_ids[0])}</span>{tok.project_ids.length>1&&<small>{t('{n} in total',{n:tok.project_ids.length})}</small>}</div>:t('All cloud projects')}</td>
@@ -69,8 +74,9 @@ export function AccessTokensPanel({admin,personal,tokens,projects}:{admin:boolea
           ]}/></td>
         </tr>)}</tbody>
       </table>
+      {team&&list?.length===0&&<Empty title={t('No team tokens yet.')} text={t('Create one for the CI or agent that works for the team.')}/>}
     </div>
-    {creating&&<CreateTokenModal admin={admin} projects={projects.data||[]} projectsError={projects.error} onRetryProjects={projects.reload} onClose={()=>setCreating(false)} onCreated={v=>{setCreating(false);setCreated(v);tokens.reload()}}/>}
+    {creating&&<CreateTokenModal path={path} team={team} admin={admin} projects={projects.data||[]} projectsError={projects.error} onRetryProjects={projects.reload} onClose={()=>setCreating(false)} onCreated={v=>{setCreating(false);setCreated(v);tokens.reload()}}/>}
     {created&&<TokenRevealModal token={created.token} scopes={created.scopes} onClose={()=>setCreated(null)}/>}
     {viewing&&<DetailModal title={t('Token details')} onClose={()=>setViewing(null)} rows={[
       [t('Name'),viewing.name],
@@ -78,6 +84,7 @@ export function AccessTokensPanel({admin,personal,tokens,projects}:{admin:boolea
       [t('Scopes'),viewing.scopes.map(s=>t(scopeLabel[s])).join(language==='zh'?'、':', ')],
       [t('Projects'),viewing.project_ids.length?<ul>{viewing.project_ids.map(id=><li key={id}>{projectName(id)}</li>)}</ul>:t('All cloud projects')],
       [t('Created'),formatFull(viewing.created_at,language)],
+      ...viewing.creator?[[t('Created by'),viewing.creator] as [string,React.ReactNode]]:[],
       [t('Expires'),viewing.expires_at?`${formatFull(viewing.expires_at,language)}${expired(viewing)?` · ${t('Expired')}`:''}`:t('Never')],
       [t('Last used'),viewing.last_used_at?formatFull(viewing.last_used_at,language):'—'],
     ]}/>}
@@ -86,7 +93,7 @@ export function AccessTokensPanel({admin,personal,tokens,projects}:{admin:boolea
       text={t('Every CI job, CLI script or agent using this token is rejected immediately. This cannot be undone.')}
       confirmLabel={t('Revoke')} danger busy={busy} error={error}
       onCancel={()=>{if(!busy){setPendingRevoke(null);setError('')}}} onConfirm={()=>void revoke()}/>}
-  </Panel>
+  </>
 }
 
 // Scopes shows the first permissions; the token's details list them all.
@@ -140,7 +147,7 @@ function PersonalTokenRow({token}:{token:Resource<string>}){
   </tr>
 }
 
-function CreateTokenModal({admin,projects,projectsError,onRetryProjects,onClose,onCreated}:{admin:boolean;projects:ManagedProject[];projectsError:string;onRetryProjects:()=>void;onClose:()=>void;onCreated:(created:{token:string;scopes:ApiScope[]})=>void}){
+function CreateTokenModal({path,team,admin,projects,projectsError,onRetryProjects,onClose,onCreated}:{path:string;team?:Team;admin:boolean;projects:ManagedProject[];projectsError:string;onRetryProjects:()=>void;onClose:()=>void;onCreated:(created:{token:string;scopes:ApiScope[]})=>void}){
   const {t}=useI18n()
   const [name,setName]=useState('')
   const [purpose,setPurpose]=useState(PURPOSES[0])
@@ -170,13 +177,13 @@ function CreateTokenModal({admin,projects,projectsError,onRetryProjects,onClose,
     if(busy||!name.trim()||!scopes.length)return
     setBusy(true);setError('')
     try{
-      const v=await api<{token:string}>('/api/v1/me/api-tokens',{method:'POST',...jsonBody({name:name.trim(),scopes,project_ids:projectIDs,expires_days:days})})
+      const v=await api<{token:string}>(path,{method:'POST',...jsonBody({name:name.trim(),scopes,project_ids:projectIDs,expires_days:days})})
       onCreated({token:v.token,scopes})
     }catch(err){setError(t((err as Error).message));setBusy(false)}
   }
   return <div className="modal-backdrop" onClick={cancel}><form className="modal-card" role="dialog" aria-modal="true" aria-label={t('New access token')} onClick={e=>e.stopPropagation()} onSubmit={submit}>
     <h3>{t('New access token')}</h3>
-    <p className="modal-text">{t('This creates a restricted token. Each account has one personal token, for MCP clients: copy or regenerate it in the first row of the list.')}</p>
+    <p className="modal-text">{team?t('It reaches the cloud projects of {team}, and nothing else.',{team:team.name}):t('This creates a restricted token. Each account has one personal token, for MCP clients: copy or regenerate it in the first row of the list.')}</p>
     <div className="modal-form">
       <div className="modal-field">
         <span>{t('Purpose')}</span>
@@ -199,7 +206,7 @@ function CreateTokenModal({admin,projects,projectsError,onRetryProjects,onClose,
           {projects.map(p=><Select.Option key={p.id} value={p.id}>{projectLabel(p.name,p.branch)}</Select.Option>)}
         </Select>
         {projectsError&&<LoadError error={projectsError} onRetry={onRetryProjects}/>}
-        <p className="modal-hint">{t('Leave empty to cover every cloud project you own, including future ones.')}</p>
+        <p className="modal-hint">{t(team?'Leave empty to cover every cloud project of the team, including future ones.':'Leave empty to cover every cloud project you own, including future ones.')}</p>
       </div>
       <div className="modal-field">
         <span>{t('Expires')}</span>

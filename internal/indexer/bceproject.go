@@ -34,6 +34,9 @@ type WorkspaceMeta struct {
 	// (resolved and ownership-checked by the caller); name-based lookup and
 	// the latest-checkpoint fallback are skipped when it is set.
 	SnapshotID string
+	// RepoKey fingerprints the repository's remote address, empty when the
+	// client did not send one.
+	RepoKey string
 }
 
 // ClipName normalizes a client-reported project name or branch to the form its
@@ -97,6 +100,7 @@ func (s *Service) ArchiveBCEProject(ctx context.Context, userID, snapshotID stri
 	// N+1 snapshot overlap scan and just refresh updated_at.
 	if name != "" && added+deleted == 0 {
 		if ref, err := s.BCEProjectRef(ctx, userID, name, branch); err == nil && ref.SnapshotID == snapshotID && ref.Worktree == worktree {
+			ref.RepoKey = ws.RepoKey
 			_ = s.store.SaveBCEProject(ctx, userID, ref)
 			return
 		}
@@ -141,7 +145,7 @@ func (s *Service) ArchiveBCEProject(ctx context.Context, userID, snapshotID stri
 			_ = s.store.RenameBCEJobs(ctx, userID, domain.BCEProjectLabel(prev.Name, prev.Branch), domain.BCEProjectLabel(name, branch))
 		}
 	}
-	_ = s.store.SaveBCEProject(ctx, userID, domain.BCEProjectRef{Name: name, Branch: branch, Worktree: worktree, SnapshotID: snapshotID})
+	_ = s.store.SaveBCEProject(ctx, userID, domain.BCEProjectRef{Name: name, Branch: branch, Worktree: worktree, SnapshotID: snapshotID, RepoKey: ws.RepoKey})
 	if protected {
 		_ = s.store.SetBCEProjectProtected(ctx, userID, name, branch, true)
 	}
@@ -167,7 +171,7 @@ func (s *Service) EnsurePendingBCEProject(ctx context.Context, userID string, ws
 	if name == "" || userID == "" {
 		return
 	}
-	ref := domain.BCEProjectRef{Name: name, Worktree: ws.Git && ws.Worktree}
+	ref := domain.BCEProjectRef{Name: name, Worktree: ws.Git && ws.Worktree, RepoKey: ws.RepoKey}
 	if ws.Git {
 		ref.Branch = ClipName(ws.Branch)
 	}

@@ -1,9 +1,7 @@
-import { Archive } from '@geist-ui/icons'
-import { useI18n } from '../i18n'
+import type { Icon } from '../icons'
 
-export function NavItem({label,icon:Icon,active,onClick}:{label:string;icon:typeof Archive;active:boolean;onClick:()=>void}){
-  const {t}=useI18n()
-  return <button className={`nav-item ${active?'active':''}`} onClick={onClick} title={t(label)} aria-current={active?'page':undefined}>
-    <Icon size={15}/><span>{t(label)}</span>
-  </button>
+export function NavItem({label,icon:Mark,active,href,onClick}:{label:string;icon?:Icon;active:boolean;href:string;onClick:()=>void}){
+  return <a className={`nav-item ${active?'active':''}`} href={href} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey)return;e.preventDefault();onClick()}} title={label} aria-current={active?'page':undefined}>
+    {Mark&&<Mark size={17} solid={active}/>}<span>{label}</span>
+  </a>
 }

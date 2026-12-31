@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button, Select } from '@geist-ui/core'
-import { Box, CheckInCircle, ChevronRight, List, MessageSquare, X, XCircle } from '@geist-ui/icons'
+import { Box, CheckInCircle, ChevronRight, List, MessageSquare, X, XCircle } from '../icons'
 import { api, jsonBody } from '../api'
 import type { ModelTestResult, RetrievalSettings } from '../types'
 import { useI18n } from '../i18n'

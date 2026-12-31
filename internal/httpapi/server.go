@@ -25,6 +25,7 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/identity"
 	"github.com/linqiu919/better-context-engine/internal/indexer"
 	"github.com/linqiu919/better-context-engine/internal/store"
+	"github.com/linqiu919/better-context-engine/internal/version"
 	webassets "github.com/linqiu919/better-context-engine/web"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
@@ -79,6 +80,9 @@ type Server struct {
 	// checkpoint + query + output cap + model fingerprint) into one pipeline
 	// run whose result all callers share.
 	searchGroup singleflight.Group
+	// searchOps are the operations of the runs in searchGroup, for the model
+	// call log: whoever joins one is noted as a recipient.
+	searchOps sync.Map
 
 	// deleteMu serializes project detach + storage-delta refund so concurrent
 	// deletes by one user cannot double-refund today's upload_bytes counter.
@@ -97,6 +101,17 @@ type Server struct {
 	notifyMu    sync.Mutex
 	notifyQuiet map[string]*notifyState
 	notifyEdit  sync.Mutex
+
+	// The latest releases read from the public release pages, and the client
+	// version each user last connected with (updates.go).
+	releaseMu     sync.Mutex
+	serverRelease release
+	clientRelease release
+	clientsSeen   sync.Map
+
+	// avatarOrder is each account's place in order of creation (avatars.go).
+	avatarMu    sync.Mutex
+	avatarOrder map[string]int
 
 	// gitWake signals the single-concurrency remote Git sync worker.
 	gitWake chan struct{}
@@ -193,8 +208,34 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/me/managed-projects/{id}/sync-runs", s.managedGitSyncRuns)
 	api.HandleFunc("GET /api/v1/me/managed-projects/{id}/files", s.managedProjectFiles)
 	api.HandleFunc("DELETE /api/v1/me/managed-projects/{id}", s.deleteManagedProject)
+	api.HandleFunc("PUT /api/v1/me/managed-projects/{id}/team", s.moveManagedProject)
+	api.HandleFunc("GET /api/v1/teams", s.listTeams)
+	api.HandleFunc("POST /api/v1/teams", s.createTeam)
+	api.HandleFunc("GET /api/v1/teams/{id}", s.getTeam)
+	api.HandleFunc("PATCH /api/v1/teams/{id}", s.updateTeam)
+	api.HandleFunc("DELETE /api/v1/teams/{id}", s.deleteTeam)
+	api.HandleFunc("GET /api/v1/teams/{id}/members", s.teamMembers)
+	api.HandleFunc("POST /api/v1/teams/{id}/members", s.adminOnly(s.addTeamMember))
+	api.HandleFunc("PATCH /api/v1/teams/{id}/members/{user}", s.updateTeamMember)
+	api.HandleFunc("DELETE /api/v1/teams/{id}/members/{user}", s.removeTeamMember)
+	api.HandleFunc("POST /api/v1/teams/{id}/transfer", s.transferTeam)
+	api.HandleFunc("GET /api/v1/teams/{id}/invites", s.teamInvites)
+	api.HandleFunc("POST /api/v1/teams/{id}/invites", s.createTeamInvite)
+	api.HandleFunc("DELETE /api/v1/teams/{id}/invites/{invite}", s.deleteTeamInvite)
+	api.HandleFunc("GET /api/v1/teams/{id}/repos", s.teamRepos)
+	api.HandleFunc("POST /api/v1/teams/{id}/repos", s.createTeamRepo)
+	api.HandleFunc("DELETE /api/v1/teams/{id}/repos/{repo}", s.deleteTeamRepo)
+	api.HandleFunc("POST /api/v1/teams/{id}/repos/{repo}/keys", s.addTeamRepoKey)
+	api.HandleFunc("GET /api/v1/teams/{id}/api-tokens", s.teamAPITokens)
+	api.HandleFunc("POST /api/v1/teams/{id}/api-tokens", s.createTeamAPIToken)
+	api.HandleFunc("DELETE /api/v1/teams/{id}/api-tokens/{token}", s.revokeTeamAPIToken)
+	api.HandleFunc("GET /api/v1/teams/{id}/usage", s.teamUsage)
+	api.HandleFunc("GET /api/v1/teams/{id}/audit", s.teamAudit)
+	api.HandleFunc("POST /api/v1/invites/preview", s.previewInvite)
+	api.HandleFunc("POST /api/v1/invites/accept", s.acceptInvite)
 	api.HandleFunc("GET /api/v1/me/auto-purge/preview", s.autoPurgePreview)
 	api.HandleFunc("GET /api/v1/me/ace-usage", s.myBCEUsage)
+	api.HandleFunc("GET /api/v1/me/model-calls", s.myModelCalls)
 	api.HandleFunc("GET /api/v1/me/quota", s.meQuota)
 	api.HandleFunc("GET /api/v1/me/announcement", s.myAnnouncement)
 	api.HandleFunc("POST /api/v1/me/announcement/dismiss", s.dismissAnnouncement)
@@ -248,15 +289,29 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/admin/settings/notifications/channels", s.adminOnly(s.createNotifyChannel))
 	api.HandleFunc("PATCH /api/v1/admin/settings/notifications/channels/{id}", s.adminOnly(s.updateNotifyChannel))
 	api.HandleFunc("DELETE /api/v1/admin/settings/notifications/channels/{id}", s.adminOnly(s.deleteNotifyChannel))
+	api.HandleFunc("POST /api/v1/admin/update/skip", s.adminOnly(s.skipUpdate))
 	api.HandleFunc("GET /api/v1/admin/announcements", s.adminOnly(s.adminListAnnouncements))
 	api.HandleFunc("POST /api/v1/admin/announcements", s.adminOnly(s.adminCreateAnnouncement))
 	api.HandleFunc("PATCH /api/v1/admin/announcements/{id}", s.adminOnly(s.adminUpdateAnnouncement))
 	api.HandleFunc("DELETE /api/v1/admin/announcements/{id}", s.adminOnly(s.adminDeleteAnnouncement))
 	api.HandleFunc("GET /api/v1/admin/audit-log", s.adminOnly(s.auditLog))
+	api.HandleFunc("GET /api/v1/admin/model-calls", s.adminOnly(s.modelCalls))
+	api.HandleFunc("GET /api/v1/admin/model-calls/export", s.adminOnly(s.exportModelCalls))
+	api.HandleFunc("GET /api/v1/admin/model-calls/{id}", s.adminOnly(s.modelCall))
+	api.HandleFunc("GET /api/v1/admin/model-calls/{id}/content", s.adminOnly(s.modelCallContent))
+	api.HandleFunc("GET /api/v1/admin/settings/model-log", s.adminOnly(s.getModelLogSettings))
+	api.HandleFunc("PATCH /api/v1/admin/settings/model-log", s.adminOnly(s.updateModelLogSettings))
 	mux.Handle("/api/v1/", s.authenticate(api))
 	mux.Handle("/", webassets.Handler())
 	s.handler = securityHeaders(cfg.CookieSecure, requestLogger(logger, mux))
 	s.bgWG.Add(2)
+	if version.Version != devVersion {
+		s.bgWG.Add(1)
+		go func() {
+			defer s.bgWG.Done()
+			s.updateLoop()
+		}()
+	}
 	go func() {
 		defer s.bgWG.Done()
 		s.autoPurgeLoop()
@@ -438,7 +493,42 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // with it, so the console knows what the account page offers before it opens.
 // email_domains lists the providers the account may change its email to.
 func (s *Server) accountView(ctx context.Context, user domain.User, session domain.Session) map[string]any {
-	return map[string]any{"user": user, "csrf_token": session.CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(ctx), "passkey_origin": s.passkeyOrigin()}
+	view := map[string]any{"user": s.withAvatar(ctx, user), "csrf_token": session.CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(ctx), "passkey_origin": s.passkeyOrigin()}
+	if client := s.clientView(user.ID); client != nil {
+		view["client"] = client
+	}
+	values, err := s.store.GetSettings(ctx)
+	if err != nil {
+		s.logger.Warn("account view settings lookup failed", "error", err)
+		return view
+	}
+	if values[usageModeKey] == usageTeam {
+		view["team_mode"], view["can_create_team"] = true, canCreateTeam(user, values)
+		if teams, err := s.store.ListTeams(ctx, user.ID, false); err != nil {
+			s.logger.Warn("account view teams lookup failed", "error", err)
+		} else {
+			view["teams"] = teams
+		}
+	}
+	// Accounts from before the new layout get one note about it.
+	if at, err := time.Parse(time.RFC3339, values[upgradedAtKey]); err == nil && user.CreatedAt.Before(at) && time.Since(at) < upgradeNoteStays {
+		view["upgraded"] = true
+	}
+	// Users are told when what they send to the models is kept, and how long.
+	if values[indexer.CallLogContentKey] == "true" {
+		_, contents := indexer.CallLogRetention(values)
+		view["model_content_days"] = int(contents / (24 * time.Hour))
+	}
+	if user.Role == domain.RoleAdmin {
+		if n := s.missingModelCalls(values); n > 0 {
+			view["model_calls_missing"] = n
+		}
+		view["choose_usage"] = values[usageModeKey] == usagePending
+		if update := s.availableUpdate(values); update != nil {
+			view["update"] = update
+		}
+	}
+	return view
 }
 
 // updateMySettings lets a user edit their own preferences: the per-retrieval
@@ -448,6 +538,8 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		MaxOutputTokens *int `json:"max_output_tokens"`
 		AutoPurgeDays   *int `json:"auto_purge_days"`
+		// Avatar is one of the built-in characters; empty restores the default.
+		Avatar *string `json:"avatar"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -472,11 +564,21 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 		}
 		user.AutoPurgeDays = *req.AutoPurgeDays
 	}
+	if req.Avatar != nil {
+		user.AvatarURL = ""
+		if *req.Avatar != "" {
+			if !slices.Contains(avatarNames, *req.Avatar) {
+				writeError(w, 400, "unknown avatar")
+				return
+			}
+			user.AvatarURL = avatarPath + *req.Avatar + ".png"
+		}
+	}
 	if err := s.store.UpdateUser(r.Context(), user); err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"user": user})
+	writeJSON(w, 200, map[string]any{"user": s.withAvatar(r.Context(), user)})
 }
 
 func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
@@ -532,7 +634,13 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) audit(ctx context.Context, actor domain.User, action, targetType, targetID, result string, metadata map[string]any) {
-	_ = s.store.CreateAudit(ctx, domain.AuditEvent{ID: identity.NewID("audit"), ActorID: actor.ID, Actor: actor.Username, Action: action, TargetType: targetType, TargetID: targetID, Result: result, Metadata: metadata, CreatedAt: time.Now()})
+	s.auditIn(ctx, "", actor, action, targetType, targetID, result, metadata)
+}
+
+// auditIn records something that happened inside a team, or outside with an
+// empty teamID.
+func (s *Server) auditIn(ctx context.Context, teamID string, actor domain.User, action, targetType, targetID, result string, metadata map[string]any) {
+	_ = s.store.CreateAudit(ctx, domain.AuditEvent{ID: identity.NewID("audit"), TeamID: teamID, ActorID: actor.ID, Actor: actor.Username, Action: action, TargetType: targetType, TargetID: targetID, Result: result, Metadata: metadata, CreatedAt: time.Now()})
 }
 
 func decode(w http.ResponseWriter, r *http.Request, target any) bool {

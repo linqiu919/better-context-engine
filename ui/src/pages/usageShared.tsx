@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Activity } from '@geist-ui/icons'
+import { Activity } from '../icons'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
@@ -59,14 +59,14 @@ function StackSegment({x=0,y=0,width=0,height=0,fill,top}:{x?:number;y?:number;w
   const y0=y+gap,bottom=y+height
   return <path fill={fill} d={`M${x} ${bottom}V${y0+r}Q${x} ${y0} ${x+r} ${y0}H${x+width-r}Q${x+width} ${y0} ${x+width} ${y0+r}V${bottom}Z`}/>
 }
-export function UsageTrend({rows,only='all',measure='calls'}:{rows:UsageDay[];only?:UsageFilter;measure?:Measure}){
+export function UsageTrend({rows,only='all',measure='calls',endpoints=USAGE_ENDPOINTS}:{rows:UsageDay[];only?:UsageFilter;measure?:Measure;endpoints?:readonly UsageEndpoint[]}){
   const {t,language}=useI18n()
   const label=(v:number)=>new Intl.DateTimeFormat(language==='zh'?'zh-CN':'en',{month:'short',day:'2-digit',timeZone:'UTC'}).format(v)
   // Up to 14 days are all named; a narrow card gives the month only once.
   const [width,setWidth]=useState(0)
   const all=rows.length<=14,brief=all&&width<rows.length*chartPx(36)+chartPx(54)
   const tick=(v:number,i:number)=>{const d=new Date(v),day=d.getUTCDate();return brief&&i>0&&day>1?`${day}`:`${d.getUTCMonth()+1}/${day}`}
-  const shown=USAGE_ENDPOINTS.filter(e=>only==='all'||e===only)
+  const shown=endpoints.filter(e=>only==='all'||e===only)
   return <div className="usage-chart">
     <div className="chart-area">
       {usageTotal(rows,only,measure)===0?<div className="chart-empty">{t('No calls in this period.')}</div>:
@@ -81,7 +81,7 @@ export function UsageTrend({rows,only='all',measure='calls'}:{rows:UsageDay[];on
         </BarChart>
       </ResponsiveContainer>}
     </div>
-    {only==='all'&&<div className="usage-legend">{USAGE_ENDPOINTS.map(e=><span key={e}><i className="usage-dot" style={{background:usageColor[e]}}/>{t(e)}</span>)}</div>}
+    {only==='all'&&<div className="usage-legend">{endpoints.map(e=><span key={e}><i className="usage-dot" style={{background:usageColor[e]}}/>{t(e)}</span>)}</div>}
   </div>
 }
 

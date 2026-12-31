@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button } from '@geist-ui/core'
-import { ArrowDown, Download } from '@geist-ui/icons'
+import { ArrowDown, Download } from '../icons'
 import { useI18n } from '../i18n'
 import { prefersReducedMotion } from '../lib/motion'
 import { useCopy } from '../hooks/useCopy'

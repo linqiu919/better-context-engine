@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
-import { List } from '@geist-ui/icons'
+import { List } from '../icons'
 import { api } from '../api'
 import type { BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
@@ -14,7 +14,9 @@ import { RangeSwitch, USAGE_ENDPOINTS, UsageCell, UsageSummary, usageDays, usage
 
 const FIRST_DAYS=7
 
-export function McpUsagePage(){
+// McpUsagePage shows the caller's own calls; ready holds it back until what it
+// shows below them (children) has loaded too.
+export function McpUsagePage({ready,children}:{ready:boolean;children:React.ReactNode}){
   const {t,language}=useI18n()
   const [days,setDays]=useState(7)
   const [showAll,setShowAll]=useState(false)
@@ -23,7 +25,8 @@ export function McpUsagePage(){
   // them on the new one, and a late response for an earlier pick is dropped.
   // Twice the window is loaded, to compare with the one before.
   const usage=useResource(()=>api<{daily:BceUsageDay[]}>(`/api/v1/me/ace-usage?days=${days*2}`).then(v=>({days,daily:v.daily||[]})),[days])
-  if(!usage.data)return usage.error?<LoadError error={usage.error} onRetry={usage.reload}/>:<Loading/>
+  if(!usage.data&&usage.error)return <LoadError error={usage.error} onRetry={usage.reload}/>
+  if(!usage.data||!ready)return <Loading/>
   const {daily,days:shown}=usage.data
   const rows=usageDays(daily,shown).reverse()
   const listed=showAll?rows:rows.slice(0,FIRST_DAYS)
@@ -46,5 +49,6 @@ export function McpUsagePage(){
         {listed.length<rows.length&&<div className="panel-foot"><Button auto scale={.7} onClick={()=>setShowAll(true)}>{t('Show all')}</Button></div>}
       </Panel>
     </>}
+    {children}
   </div>
 }

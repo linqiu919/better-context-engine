@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@geist-ui/core'
-import { Clock, Eye, RotateCcw } from '@geist-ui/icons'
+import { Clock, Eye, RotateCcw } from '../icons'
 import { api, jsonBody } from '../api'
 import type { ConfigRevision, ConfigRevisions, RetrievalSettings } from '../types'
 import { useI18n } from '../i18n'

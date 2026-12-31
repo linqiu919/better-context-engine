@@ -1,27 +1,26 @@
 import { useEffect, useState } from 'react'
 import { Button, Loading } from '@geist-ui/core'
-import { Filter, GitMerge } from '@geist-ui/icons'
+import { Filter, GitMerge } from '../icons'
 import { api, jsonBody } from '../api'
 import type { ConfigRevisions, NotifySettings, OAuthSettings, RetrievalSettings, SystemSettings } from '../types'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
 import { SettingRow, Toggle } from '../components/SettingRow'
-import { Tabs } from '../components/Tabs'
 import { NoticeMenu } from '../components/NoticeMenu'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { useSite } from '../components/Site'
 import { keyEditsPayload, type KeyEdits } from '../components/ApiKeysField'
 import { LoadError } from '../components/LoadError'
 import { useResource, waiting } from '../hooks/useResource'
-import { CompanyPanel, LinksPanel, SwitchesPanel, type SiteDraft } from './settingsGeneral'
+import type { ConfigTab as Tab } from '../nav'
+import { CompanyPanel, LinksPanel, SwitchesPanel, UsageModePanel, type SiteDraft } from './settingsGeneral'
 import { OAuthPanels, SignupPanel, type OAuthDraft } from './settingsAuth'
 import { NOTIFY_PATH, NotifyPanels } from './settingsNotify'
 import { invalidOverrides, ModelPanels } from './settingsModels'
 import { ConfigRevisionsPanel, REVISIONS_PATH } from './ConfigRevisionsPanel'
 import { DEFAULT_RRF_DRAFT, isDefaultRRFWeights, rrfWeightsToDraft, validateRRFWeights, type RRFWeightDraft, type RRFWeightKey } from '../lib/rrfWeights'
 
-type Tab='general'|'auth'|'models'|'tuning'|'notify'|'history'
 type FieldKey=keyof SiteDraft|`oauth_${Exclude<keyof OAuthDraft,'client_secret_set'|'redirect_uri'>}`|Exclude<keyof RetrievalSettings,'version'|'updated_at'|'rrf_weights'|'embedding_api_keys'|'reranker_api_keys'|'enhancer_api_keys'>|`rrf_${RRFWeightKey}`
 // Every field the save bar covers: where it lives and what the bar calls it.
 const FIELDS:Record<FieldKey,[Tab,string]>={
@@ -85,14 +84,14 @@ const API_KEYS=['embedding_api_key','reranker_api_key','enhancer_api_key'] as co
 const RRF_PATHS=[['lexical','var(--c3)','BM25 lexical'],['structural','var(--c2)','Code structure'],['semantic','var(--c1)','Vector semantic']] as const
 const NAMES_SHOWN=3
 
-// InfrastructurePage edits the system settings in six tabs. Edits from every
-// tab collect in one save bar; only the feature switches and the notification
-// channels apply on their own.
+// InfrastructurePage edits the system configuration, one part at a time; tab
+// comes from the settings menu and onOpen moves to another one. Edits from
+// every part collect in one save bar; only the feature switches and the
+// notification channels apply on their own.
 // onDirty tells the shell to ask before leaving with unsaved edits.
-export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
+export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;onOpen:(tab:Tab)=>void;onDirty:(dirty:boolean)=>void;onTeams:()=>Promise<void>}){
   const {t,language}=useI18n()
   const {setSite}=useSite()
-  const [tab,setTab]=useState<Tab>('general')
   const system=useResource(()=>api<SystemSettings>('/api/v1/admin/settings/system'),[])
   const applySystem=(next:SystemSettings)=>{system.setData(next);setSite(next)}
   const oauth=useResource(()=>api<OAuthSettings>('/api/v1/admin/settings/oauth'),[])
@@ -139,7 +138,6 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
   },[unsaved])
   useEffect(()=>{if(!saved)return;const timer=window.setTimeout(()=>setSaved(false),4000);return()=>window.clearTimeout(timer)},[saved])
 
-  const open=(next:Tab)=>{setTab(next);document.querySelector('.main')?.scrollTo(0,0)}
   // An edit makes the last save outcome stale: drop the "saved" / error line.
   const edited=()=>{setSaved(false);setError('')}
   const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);edited()}
@@ -203,7 +201,6 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
   const total=RRF_PATHS.reduce((sum,[path])=>sum+(rrf.weights?.[path]||0),0)
   const coarse=settings.vector_coarse_mode!=='off'
   const site={value:{...system.data!,...siteDraft},changed:(key:keyof SiteDraft)=>dirty.has(key),onChange:(patch:Partial<SiteDraft>)=>{setSiteDraft(current=>({...current,...patch}));edited()}}
-  const item=(key:Tab,label:string,count?:number)=>({key,label:t(label),count,dot:dirtyKeys.some(k=>FIELDS[k][0]===key)?t('Unsaved changes'):undefined})
   return <>
     <PageHeader title={t('System settings')}
       actions={tab!=='history'&&pending.length>0&&<NoticeMenu label={t('{n} to confirm',{n:pending.length})} items={pending.map(r=>{
@@ -211,14 +208,14 @@ export function InfrastructurePage({onDirty}:{onDirty:(dirty:boolean)=>void}){
         const only=fields.length===1&&fields[0]!=='rrf_weights'?changes[0]?.[1]:undefined
         return {key:String(r.id),tone:'warn' as const,title:t('Agent proposes changing {names}',{names:fields.slice(0,NAMES_SHOWN).map(label).join(comma)}),
           text:only?t('{from} → {to}. Takes effect once confirmed.',{from:only.from||t('(empty)'),to:only.to||t('(empty)')}):t('Takes effect once confirmed.'),action:t('View'),onAction:()=>open('history')}
-      })}/>}
-      tabs={<Tabs value={tab} label={t('System settings')} onChange={open} items={[item('general','General'),item('auth','Login'),item('models','Model services'),item('tuning','Search tuning'),item('notify','Notifications'),item('history','Change history',pending.length)]}/>}/>
+      })}/>}/>
     <div className={`settings-column ${tab}`}>
       {tab==='general'&&(!system.data?<LoadError error={system.error} onRetry={system.reload}/>:<>
+        <UsageModePanel settings={system.data} onChange={applySystem} onSaved={()=>void onTeams()}/>
         <CompanyPanel {...site}/><LinksPanel {...site}/>
-        <SwitchesPanel settings={system.data} onChange={applySystem}/>
+        <SwitchesPanel group="general" settings={system.data} onChange={applySystem}/>
       </>)}
-      {tab==='auth'&&system.data&&<SignupPanel {...site}/>}
+      {tab==='auth'&&system.data&&<><SwitchesPanel group="signup" settings={system.data} onChange={applySystem}/><SignupPanel {...site}/></>}
       {tab==='auth'&&(!oauth.data?<LoadError error={oauth.error} onRetry={oauth.reload}/>
         :<OAuthPanels value={{...oauth.data,client_secret:'',...oauthDraft}} stored={oauth.data} changed={key=>dirty.has(`oauth_${key}`)} onChange={patch=>{setOAuthDraft(current=>({...current,...patch}));edited()}}/>)}
       {tab==='models'&&<ModelPanels settings={settings} stored={stored} keyEdits={keyEdits} dirty={dirty} update={update} onKeyEdit={(name,edit)=>{setKeyEdits(current=>({...current,[name]:edit}));edited()}}/>}
