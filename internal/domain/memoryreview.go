@@ -29,6 +29,9 @@ const (
 	SuggestionStale   = "stale"
 )
 
+// ReviewWeekly is the source of a MemoryReview nobody started by hand.
+const ReviewWeekly = "weekly"
+
 // ArchiveUnused is the SuggestionContent.Cause of a memory nobody used or
 // confirmed for long, which takes no model to see.
 const ArchiveUnused = "unused"
@@ -42,7 +45,7 @@ type MemoryReview struct {
 	ProjectKey string `json:"project_key"`
 	Project    string `json:"project"`
 	StartedBy  string `json:"-"`
-	Source     string `json:"source"` // MemoryFromUser or MemoryFromAgent
+	Source     string `json:"source"` // MemoryFromUser, MemoryFromAgent or ReviewWeekly
 	Status     string `json:"status"`
 	Model      string `json:"-"`
 	Error      string `json:"-"`
@@ -106,14 +109,8 @@ type SavedFlag struct {
 
 // MemoryState tells whether a memory has been touched since.
 type MemoryState struct {
-	ID      string `json:"id"`
-	Version int    `json:"version"`
-	Status  string `json:"status"`
-	TeamID  string `json:"team_id,omitempty"`
-}
-
-func (m ProjectMemory) State() MemoryState {
-	return MemoryState{m.ID, m.Version, m.Status, m.TeamID}
+	ID       string `json:"id"`
+	Revision int    `json:"revision"`
 }
 
 type MemorySuggestion struct {
@@ -151,8 +148,8 @@ type MemoryBatch struct {
 	Save       []ProjectMemory
 	State      []ProjectMemory
 	Settled    []string
-	Delete     []string
+	Delete     []MemoryState
 	Flags      []MemoryFlag
 	Rule       *DevRule
-	DropRule   string
+	DropRule   *DevRule
 }

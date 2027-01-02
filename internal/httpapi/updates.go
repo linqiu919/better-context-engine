@@ -33,7 +33,7 @@ const (
 	clientReleaseURL = "https://api.github.com/repos/linqiu919/bce-tool-rs/releases/latest"
 
 	updateWarmup     = time.Minute
-	updateRetry      = time.Hour // also how soon a changed switch is noticed
+	updateRetry      = time.Hour // also how soon a changed switch is noticed; doubles with each failure
 	updateCheckEvery = 24 * time.Hour
 	releaseNotesMax  = 16 << 10
 
@@ -54,7 +54,7 @@ const (
 	usagePending     = "pending"
 	usagePersonal    = "personal"
 	usageTeam        = "team"
-	upgradedAtKey    = "layout_upgraded_at"
+	versionsKey      = "version_history"
 	upgradeNoteStays = 30 * 24 * time.Hour
 )
 
@@ -71,18 +71,83 @@ type clientSeen struct {
 	at      time.Time
 }
 
-// MarkInstall records, once per deployment, whether it is new or was upgraded
-// from a version without this record. Only a new one stores the content of model
-// calls from the start; after an upgrade the administrator decides.
+// installed is a release this deployment has run and since when. The one a new
+// deployment starts with has no time: nobody used anything before it.
+type installed struct {
+	Version string    `json:"version"`
+	At      time.Time `json:"at"`
+}
+
+func versionHistory(values map[string]string) (history []installed) {
+	_ = json.Unmarshal([]byte(values[versionsKey]), &history)
+	return history
+}
+
+// MarkInstall records whether the deployment is new or was upgraded, and every
+// newer release it starts with. A new one opens the setup guide and stores the
+// content of model calls from the start; after an upgrade everything stays as
+// it was and the administrator decides.
 func MarkInstall(ctx context.Context, st store.Store, fresh bool) error {
 	values, err := st.GetSettings(ctx)
-	if err != nil || values[usageModeKey] != "" {
+	if err != nil {
 		return err
 	}
-	if fresh {
-		return st.SetSettings(ctx, map[string]string{usageModeKey: usagePending, indexer.CallLogContentKey: "true"})
+	changes := map[string]string{}
+	if values[usageModeKey] == "" {
+		if fresh {
+			changes[usageModeKey], changes[setupStateKey], changes[indexer.CallLogContentKey] = usagePending, setupOpen, "true"
+		} else {
+			changes[usageModeKey] = usagePersonal
+		}
 	}
-	return st.SetSettings(ctx, map[string]string{usageModeKey: usagePersonal, upgradedAtKey: time.Now().UTC().Format(time.RFC3339)})
+	history := versionHistory(values)
+	if version.Version != devVersion && (len(history) == 0 || newerVersion(version.Version, history[len(history)-1].Version)) {
+		entry := installed{Version: version.Version}
+		if !fresh {
+			entry.At = time.Now().UTC()
+		}
+		raw, err := json.Marshal(append(history, entry))
+		if err != nil {
+			return err
+		}
+		changes[versionsKey] = string(raw)
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	return st.SetSettings(ctx, changes)
+}
+
+// newsSince tells whether the user has news to read after an upgrade, and the
+// release they know: the last one they read about or, when newer, the one that
+// was running when the account was created. Empty is one from before 0.6.0.
+func newsSince(user domain.User, values map[string]string) (since string, unread bool) {
+	history := versionHistory(values)
+	if len(history) == 0 {
+		return "", false
+	}
+	since = user.SeenVersion
+	for _, v := range history {
+		if !v.At.After(user.CreatedAt) && (since == "" || newerVersion(v.Version, since)) {
+			since = v.Version
+		}
+	}
+	current := history[len(history)-1]
+	return since, time.Since(current.At) < upgradeNoteStays && (since == "" || newerVersion(current.Version, since))
+}
+
+// newsSeen records that the user has read about the running version.
+func (s *Server) newsSeen(w http.ResponseWriter, r *http.Request) {
+	user, err := s.store.UserByID(r.Context(), currentUser(r).ID)
+	if err == nil && version.Version != devVersion {
+		user.SeenVersion = version.Version
+		err = s.store.UpdateUser(r.Context(), user)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // newerVersion compares "v1.2.3" style versions. Anything else, pre-releases
@@ -111,15 +176,23 @@ func parseVersion(v string) (out [3]int, ok bool) {
 func (s *Server) updateLoop() {
 	timer := time.NewTimer(updateWarmup)
 	defer timer.Stop()
-	var last time.Time
+	var next time.Time
+	wait := updateRetry
 	for {
 		select {
 		case <-timer.C:
 		case <-s.stopCtx.Done():
 			return
 		}
-		if time.Since(last) >= updateCheckEvery && s.updateCheckEnabled(s.stopCtx) && s.checkReleases(s.stopCtx) {
-			last = time.Now()
+		switch {
+		case !s.updateCheckEnabled(s.stopCtx):
+			next, wait = time.Time{}, updateRetry
+		case time.Now().Before(next):
+		case s.checkReleases(s.stopCtx):
+			next, wait = time.Now().Add(updateCheckEvery), updateRetry
+		default:
+			// A deployment without internet access ends up trying once a day.
+			next, wait = time.Now().Add(wait), min(2*wait, updateCheckEvery)
 		}
 		timer.Reset(updateRetry)
 	}

@@ -212,10 +212,14 @@ func (s *Service) OrganizeMemories(ctx context.Context, task OrganizeTask) ([]Me
 	var answer ChatAnswer
 	var err error
 	for attempt := 0; ; attempt++ {
+		began := time.Now()
 		answer, err = m.ask(withSentCode(ctx, code), purposeOrganize, fmt.Sprintf(organizePrompt, extra), text)
 		var refused *modelHTTPError
 		known := errors.As(err, &refused)
-		if err == nil || attempt == 1 || !isRateLimited(err) && !(known && refused.StatusCode >= 500) {
+		// A broken connection is worth another try, a request that ran into its
+		// time limit would only do so again.
+		broken := !known && isConnectionError(err) && time.Since(began) < organizeTTL/2
+		if err == nil || attempt == 1 || !isRateLimited(err) && !(known && refused.StatusCode >= 500) && !broken {
 			break
 		}
 		// Somebody else needs the model, or it is not well; nobody waits for this.

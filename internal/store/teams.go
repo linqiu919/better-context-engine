@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -182,6 +183,15 @@ func (s sharedSQL) ListAudit(ctx context.Context, f domain.AuditFilter) ([]domai
 	return sqlList(ctx, s.conn(), query+` ORDER BY created_at DESC,id DESC LIMIT `+arg(f.Limit), args, scanAudit)
 }
 
+// ---- users ----
+
+func (s sharedSQL) TouchUser(ctx context.Context, id string, at time.Time) error {
+	return s.tx(ctx, func(c sqlConn) error {
+		n, err := c.exec(ctx, `UPDATE users SET last_active_at=$2 WHERE id=$1`, id, at)
+		return orMissing(ErrNotFound, n, err)
+	})
+}
+
 // ---- teams and members ----
 
 const teamSelect = `SELECT t.id,t.org_id,t.name,t.storage_limit_mb,t.share_review,t.created_at,
@@ -233,6 +243,9 @@ func (s sharedSQL) DeleteTeam(ctx context.Context, id string) error {
 		if _, err = c.exec(ctx, `DELETE FROM team_usage WHERE team_id=$1`, id); err != nil {
 			return err
 		}
+		if _, err = c.exec(ctx, `DELETE FROM project_usage WHERE owner_id=$1`, id); err != nil {
+			return err
+		}
 		if err := deleteTeamRules(ctx, c, id); err != nil {
 			return err
 		}
@@ -274,8 +287,17 @@ func (s sharedSQL) SetTeamMember(ctx context.Context, teamID, userID, role strin
 	return s.tx(ctx, func(c sqlConn) error {
 		n, err := c.exec(ctx, `INSERT INTO team_members AS m(team_id,user_id,role,joined_at) VALUES($1,$2,$3,$4)
 			ON CONFLICT(team_id,user_id) DO UPDATE SET role=excluded.role WHERE m.role<>'owner'`, teamID, userID, role, time.Now())
-		return orMissing(ErrConflict, n, err)
+		if err = orMissing(ErrConflict, n, err); err != nil || role != domain.TeamMember {
+			return err
+		}
+		return withdrawInvites(ctx, c, teamID, userID)
 	})
+}
+
+// withdrawInvites ends what someone who no longer manages the team sent.
+func withdrawInvites(ctx context.Context, c sqlConn, teamID, userID string) error {
+	_, err := c.exec(ctx, `DELETE FROM team_invites WHERE team_id=$1 AND created_by=$2 AND used_at IS NULL`, teamID, userID)
+	return err
 }
 
 func (s sharedSQL) RemoveTeamMember(ctx context.Context, teamID, userID string) error {
@@ -288,12 +310,20 @@ func (s sharedSQL) RemoveTeamMember(ctx context.Context, teamID, userID string) 
 			return ErrConflict
 		}
 		n, err := c.exec(ctx, `DELETE FROM team_members WHERE team_id=$1 AND user_id=$2 AND role<>'owner'`, teamID, userID)
-		return orMissing(ErrConflict, n, err)
+		if err = orMissing(ErrConflict, n, err); err != nil {
+			return err
+		}
+		return withdrawInvites(ctx, c, teamID, userID)
 	})
 }
 
 func (s sharedSQL) TransferTeam(ctx context.Context, teamID, userID string) error {
 	return s.tx(ctx, func(c sqlConn) error {
+		// Only an owner may invite administrators.
+		if _, err := c.exec(ctx, `DELETE FROM team_invites WHERE team_id=$1 AND role='admin' AND used_at IS NULL
+			AND created_by IN (SELECT user_id FROM team_members WHERE team_id=$1 AND role='owner' AND user_id<>$2)`, teamID, userID); err != nil {
+			return err
+		}
 		n, err := c.exec(ctx, `UPDATE team_members SET role='admin' WHERE team_id=$1 AND role='owner'`, teamID)
 		if err = orMissing(ErrNotFound, n, err); err != nil {
 			return err
@@ -443,6 +473,23 @@ func usageDay(ago int) string {
 	return QuotaDay(time.Now()).AddDate(0, 0, -ago).Format(time.DateOnly)
 }
 
+func (s sharedSQL) RecordProjectUsage(ctx context.Context, ownerID, project string) error {
+	return s.tx(ctx, func(c sqlConn) error {
+		_, err := c.exec(ctx, `INSERT INTO project_usage AS u(owner_id,project,day,calls) VALUES($1,$2,$3,1)
+			ON CONFLICT(owner_id,project,day) DO UPDATE SET calls=u.calls+1`, ownerID, project, usageDay(0))
+		return err
+	})
+}
+
+func (s sharedSQL) ProjectUsage(ctx context.Context, ownerID, project string, days int) ([]domain.ProjectUsageDay, error) {
+	return sqlList(ctx, s.conn(), `SELECT project,day,calls FROM project_usage WHERE owner_id=$1 AND ($2='' OR project=$2) AND day>$3
+		ORDER BY day,project`, []any{ownerID, project, usageDay(days)}, func(row scanner) (domain.ProjectUsageDay, error) {
+		var u domain.ProjectUsageDay
+		err := row.Scan(&u.Project, &u.Day, &u.Count)
+		return u, err
+	})
+}
+
 func (s sharedSQL) RecordTeamUsage(ctx context.Context, teamID, userID, endpoint string) error {
 	return s.tx(ctx, func(c sqlConn) error {
 		_, err := c.exec(ctx, `INSERT INTO team_usage AS u(team_id,user_id,day,endpoint,calls) VALUES($1,$2,$3,$4,1)
@@ -525,6 +572,7 @@ func (m *Memory) DeleteTeam(_ context.Context, id string) error {
 			}
 		}
 		delete(m.teams, id)
+		maps.DeleteFunc(m.projectUsage, func(key [3]string, _ int64) bool { return key[0] == id })
 	m.deleteTeamRules(id)
 		m.deleteTeamMemories(id)
 		now := time.Now()
@@ -601,6 +649,9 @@ func (m *Memory) SetTeamMember(_ context.Context, teamID, userID, role string) e
 		}
 		member.Role = role
 		t.members[userID] = member
+		if role == domain.TeamMember {
+			t.withdrawInvites(userID, false)
+		}
 		return nil
 	})
 }
@@ -615,16 +666,24 @@ func (m *Memory) RemoveTeamMember(_ context.Context, teamID, userID string) erro
 			return ErrConflict
 		}
 		delete(t.members, userID)
+		t.withdrawInvites(userID, false)
 		return nil
+	})
+}
+
+func (t *memoryTeam) withdrawInvites(userID string, adminsOnly bool) {
+	maps.DeleteFunc(t.invites, func(_ string, v domain.TeamInvite) bool {
+		return v.CreatedBy == userID && v.UsedAt == nil && (!adminsOnly || v.Role == domain.TeamAdmin)
 	})
 }
 
 func (m *Memory) TransferTeam(_ context.Context, teamID, userID string) error {
 	return m.changeTeam(teamID, func(t *memoryTeam) error {
 		for id, member := range t.members {
-			if member.Role == domain.TeamOwner {
+			if member.Role == domain.TeamOwner && id != userID {
 				member.Role = domain.TeamAdmin
 				t.members[id] = member
+				t.withdrawInvites(id, true)
 			}
 		}
 		member, ok := t.members[userID]
@@ -800,6 +859,28 @@ func (m *Memory) MoveManagedProject(_ context.Context, id, ownerID, teamID strin
 	}
 	m.managed[id] = p
 	return nil
+}
+
+func (m *Memory) RecordProjectUsage(_ context.Context, ownerID, project string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.projectUsage[[3]string{ownerID, project, usageDay(0)}]++
+	return nil
+}
+
+func (m *Memory) ProjectUsage(_ context.Context, ownerID, project string, days int) ([]domain.ProjectUsageDay, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := []domain.ProjectUsageDay{}
+	for key, n := range m.projectUsage {
+		if key[0] == ownerID && (project == "" || key[1] == project) && key[2] > usageDay(days) {
+			out = append(out, domain.ProjectUsageDay{Project: key[1], Day: key[2], Count: n})
+		}
+	}
+	slices.SortFunc(out, func(a, b domain.ProjectUsageDay) int {
+		return cmp.Or(strings.Compare(a.Day, b.Day), strings.Compare(a.Project, b.Project))
+	})
+	return out, nil
 }
 
 func (m *Memory) RecordTeamUsage(_ context.Context, teamID, userID, endpoint string) error {

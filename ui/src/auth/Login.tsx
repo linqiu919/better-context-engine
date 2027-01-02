@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Button, Input } from '@geist-ui/core'
+import { Button } from '../components/Button'
 import { Key, UserCheck } from '../icons'
 import { api, jsonBody } from '../api'
 import type { AuthConfig } from '../types'
 import { useI18n } from '../i18n'
+import { FieldError, TextField } from '../components/Field'
+import { useCheck } from '../hooks/useCheck'
+import { need, needSecret } from '../lib/checks'
 import type { AuthState } from '../nav'
 import { LoginShell } from './LoginShell'
 import { Turnstile } from './Turnstile'
@@ -44,11 +47,16 @@ export function Login({invited,onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{
       history.replaceState(null,'',location.pathname+location.hash)
     }
   },[])
+  const check=useCheck({
+    username:need(t,t('Username or email'),username),
+    password:needSecret(t,t('Password'),password),
+    human:!!cfg?.turnstile_site_key&&!tsToken&&t('Complete the human verification first.'),
+  })
   const submit=async(e:React.FormEvent)=>{
-    // Enter in a field still submits while the button only shows `loading` or
-    // `disabled`, so both guards live here. Success unmounts this screen.
+    // Enter in a field still submits while the button only shows `loading`.
+    // Success unmounts this screen.
     e.preventDefault()
-    if(busy||(!!cfg?.turnstile_site_key&&!tsToken))return
+    if(busy||!check.ok())return
     setBusy('password');setError('')
     try{onLogin(await api<AuthState>('/api/v1/auth/login',{method:'POST',...jsonBody({username,password,turnstile_token:tsToken})}))}
     catch(e){setError((e as Error).message);setTsToken('');setTsReset(v=>v+1);setBusy(false)}
@@ -62,7 +70,7 @@ export function Login({invited,onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{
       onLogin(await api<AuthState>('/api/v1/auth/passkey',{method:'POST',...jsonBody({credential})}))
     }catch(e){setError((e as Error).message);setBusy(false)}
   }
-  const oauth=(primary:boolean)=><a className={`oauth-btn${primary?' primary':''}`} href="/api/v1/auth/oauth">{cfg!.oauth_linuxdo?<img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>:<Key size={16}/>}{t('Sign in with {name}',{name:cfg!.oauth_name!})}</a>
+  const oauth=(primary:boolean)=><a className={`oauth-btn${primary?' primary':''}`} href="/api/v1/auth/oauth">{cfg!.oauth_linuxdo?<img className="oauth-icon" src="/linuxdo.svg" alt="" aria-hidden="true"/>:<Key size={16}/>}{t('Sign in with {name}',{name:/^[ -~]+$/.test(cfg!.oauth_name!)?` ${cfg!.oauth_name} `:cfg!.oauth_name!})}</a>
   if(only)return <LoginShell onBack={onBack} dark={dark} toggleTheme={toggleTheme} onSubmit={e=>e.preventDefault()}>
     <span className="login-fields-title">{t('Sign in')}</span>
     <p className="login-hint">{t(invited?'Sign in to accept the team invitation.':'Sign in to continue.')}</p>
@@ -73,11 +81,12 @@ export function Login({invited,onLogin,onBack,onRegister,cfg,dark,toggleTheme}:{
   return <LoginShell onBack={onBack} dark={dark} toggleTheme={toggleTheme} onSubmit={submit}>
     <span className="login-fields-title">{t('Sign in')}</span>
     <p className="login-hint">{t(asAdmin?'Only administrators can sign in with a password or passkey.':invited?'Sign in to accept the team invitation.':'Sign in with your console account.')}</p>
-    <Input crossOrigin="" width="100%" autoComplete="username" value={username} onChange={e=>setUsername(e.target.value)}>{t('Username')}</Input>
-    <Input.Password crossOrigin="" width="100%" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}>{t('Password')}</Input.Password>
+    <TextField label={t('Username or email')} autoComplete="username" value={username} onChange={setUsername} error={check.of('username')}/>
+    <TextField secret label={t('Password')} autoComplete="current-password" value={password} onChange={setPassword} error={check.of('password')}/>
     {cfg?.turnstile_site_key&&<Turnstile siteKey={cfg.turnstile_site_key} dark={dark} onToken={tok=>{setTsToken(tok);if(tok&&error==='Human verification failed to load, please refresh and retry')setError('')}} onLoadError={()=>setError('Human verification failed to load, please refresh and retry')} resetSignal={tsReset}/>}
+    <FieldError text={check.of('human')}/>
     {error&&<p className="form-error" role="alert">{t(error)}</p>}
-    <Button htmlType="submit" type="secondary" className="brand-btn" width="100%" loading={busy==='password'} disabled={busy==='passkey'||(!!cfg?.turnstile_site_key&&!tsToken)}>{t('Sign in')}</Button>
+    <Button htmlType="submit" type="secondary" className="brand-btn" width="100%" loading={busy==='password'} disabled={busy==='passkey'}>{t('Sign in')}</Button>
     {(cfg?.oauth_name||passkey)&&<div className="login-divider"><span>{t('or')}</span></div>}
     {passkey&&<button type="button" className="oauth-btn" disabled={!!busy} onClick={()=>void passkeySignIn()}><UserCheck size={16}/>{t('Sign in with a passkey')}</button>}
     {cfg?.oauth_name&&oauth(false)}

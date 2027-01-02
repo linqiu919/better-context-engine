@@ -1,12 +1,11 @@
 import { useState } from 'react'
-import { Activity } from '../icons'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
 import { Panel } from '../components/Panel'
 import { Segmented } from '../components/Segmented'
 import { chartPx, chartXAxis, chartAxis, chartTooltip } from '../components/chartTheme'
-import { compact } from '../lib/format'
+import { chartDay, compact } from '../lib/format'
 
 // MCP usage, shared by the overview and both usage pages. Each endpoint keeps
 // one chart color everywhere it appears.
@@ -61,7 +60,7 @@ function StackSegment({x=0,y=0,width=0,height=0,fill,top}:{x?:number;y?:number;w
 }
 export function UsageTrend({rows,only='all',measure='calls',endpoints=USAGE_ENDPOINTS}:{rows:UsageDay[];only?:UsageFilter;measure?:Measure;endpoints?:readonly UsageEndpoint[]}){
   const {t,language}=useI18n()
-  const label=(v:number)=>new Intl.DateTimeFormat(language==='zh'?'zh-CN':'en',{month:'short',day:'2-digit',timeZone:'UTC'}).format(v)
+  const label=(v:number)=>chartDay(v,language)
   // Up to 14 days are all named; a narrow card gives the month only once.
   const [width,setWidth]=useState(0)
   const all=rows.length<=14,brief=all&&width<rows.length*chartPx(36)+chartPx(54)
@@ -81,7 +80,7 @@ export function UsageTrend({rows,only='all',measure='calls',endpoints=USAGE_ENDP
         </BarChart>
       </ResponsiveContainer>}
     </div>
-    {only==='all'&&<div className="usage-legend">{endpoints.map(e=><span key={e}><i className="usage-dot" style={{background:usageColor[e]}}/>{t(e)}</span>)}</div>}
+    {only==='all'&&usageTotal(rows,only,measure)>0&&<div className="usage-legend">{endpoints.map(e=><span key={e}><i className="usage-dot" style={{background:usageColor[e]}}/>{t(e)}</span>)}</div>}
   </div>
 }
 
@@ -102,7 +101,7 @@ export function UsageSummary({daily,days,note}:{daily:BceUsageDay[];days:number;
   </button>
   return <>
     <div className="kpi-row">{card('all')}{USAGE_ENDPOINTS.map(card)}</div>
-    <Panel title={t(only==='all'?'Daily calls':`Daily ${only}`)} icon={Activity} info={t('Select a card above to filter by type.')}
+    <Panel title={t(only==='all'?'Daily calls':`Daily ${only}`)} info={t('Select a card above to filter by type.')}
       actions={only!=='all'&&<Segmented value={measure} onChange={setMeasure} label={t('Measure')} options={[['calls',t('Calls')],['units',t(usageUnit[only])]] as const}/>}>
       <UsageTrend rows={rows} only={only} measure={measure}/>
     </Panel>
@@ -111,5 +110,5 @@ export function UsageSummary({daily,days,note}:{daily:BceUsageDay[];days:number;
 // UsageCell is a table cell with the calls and, under them, the volume.
 export function UsageCell({endpoint,calls,units}:{endpoint:UsageEndpoint;calls:number;units:number}){
   const {t}=useI18n()
-  return <td className="num c-use" data-label={t(endpoint)}>{calls.toLocaleString('en')}<small>{compact(units)} {t(usageUnit[endpoint])}</small></td>
+  return <td className={`num c-use${calls?'':' none'}`} data-label={t(endpoint)}>{calls.toLocaleString('en')}{calls>0&&<small>{compact(units)} {t(usageUnit[endpoint])}</small>}</td>
 }

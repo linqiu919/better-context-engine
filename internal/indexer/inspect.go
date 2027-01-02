@@ -74,6 +74,13 @@ type ProjectFileStat struct {
 	NoiseReason   string `json:"noise_reason,omitempty"`
 }
 
+// ProjectLanguage is what a snapshot holds of one language.
+type ProjectLanguage struct {
+	Name      string `json:"name"`
+	FileCount int    `json:"file_count"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
 type ProjectInspect struct {
 	SnapshotID      string            `json:"snapshot_id"`
 	ModelID         string            `json:"model_id"`
@@ -86,6 +93,7 @@ type ProjectInspect struct {
 	UnembeddedCount int               `json:"unembedded_count"`
 	IgnorePatterns  []string          `json:"ignore_patterns,omitempty"`
 	Directories     []ProjectDirStat  `json:"directories"`
+	Languages       []ProjectLanguage `json:"languages"`
 	Files           []ProjectFileStat `json:"files"`
 }
 
@@ -122,6 +130,7 @@ func buildProjectInspect(snapshotID, modelID string, rawFiles []domain.SnapshotF
 		ModelID:     modelID,
 		FileCount:   len(rawFiles),
 		Directories: []ProjectDirStat{},
+		Languages:   []ProjectLanguage{},
 		Files:       make([]ProjectFileStat, 0, len(rawFiles)),
 	}
 
@@ -134,6 +143,7 @@ func buildProjectInspect(snapshotID, modelID string, rawFiles []domain.SnapshotF
 	}
 	dirs := map[string]*dirAcc{}
 	patternBytes := map[string]int64{}
+	languages := map[string]ProjectLanguage{}
 
 	for _, f := range rawFiles {
 		norm := normalizeInspectPath(f.Path)
@@ -162,6 +172,11 @@ func buildProjectInspect(snapshotID, modelID string, rawFiles []domain.SnapshotF
 			Noisy:         noisy,
 			NoiseReason:   reason,
 		})
+
+		lang := languages[language(norm)]
+		lang.FileCount++
+		lang.SizeBytes += f.SizeBytes
+		languages[language(norm)] = lang
 
 		dk := topDirKey(norm)
 		acc := dirs[dk]
@@ -207,6 +222,14 @@ func buildProjectInspect(snapshotID, modelID string, rawFiles []domain.SnapshotF
 		dirList = dirList[:inspectMaxDirs]
 	}
 	res.Directories = dirList
+	for name, lang := range languages {
+		lang.Name = name
+		res.Languages = append(res.Languages, lang)
+	}
+	sort.Slice(res.Languages, func(i, j int) bool {
+		a, b := res.Languages[i], res.Languages[j]
+		return a.SizeBytes > b.SizeBytes || a.SizeBytes == b.SizeBytes && a.Name < b.Name
+	})
 
 	if len(patternBytes) > 0 {
 		type patScore struct {

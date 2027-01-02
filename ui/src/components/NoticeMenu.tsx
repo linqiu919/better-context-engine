@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown } from '../icons'
+import { useEscape } from '../hooks/useEscape'
 
 export type Notice={key:string;tone:'warn'|'bad';title:string;text:string;action:string;onAction:()=>void}
 
@@ -8,12 +9,12 @@ export type Notice={key:string;tone:'warn'|'bad';title:string;text:string;action
 export function NoticeMenu({label,items}:{label:string;items:Notice[]}){
   const root=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null)
   const [open,setOpen]=useState(false)
+  useEscape(()=>{setOpen(false);trigger.current?.focus()},false,open)
   useEffect(()=>{
     if(!open)return
-    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'){setOpen(false);trigger.current?.focus()}}
     const onPointer=(e:PointerEvent)=>{if(!root.current?.contains(e.target as Node))setOpen(false)}
-    document.addEventListener('keydown',onKey);document.addEventListener('pointerdown',onPointer)
-    return()=>{document.removeEventListener('keydown',onKey);document.removeEventListener('pointerdown',onPointer)}
+    document.addEventListener('pointerdown',onPointer)
+    return()=>document.removeEventListener('pointerdown',onPointer)
   },[open])
   if(!items.length)return null
   const tone=items.some(i=>i.tone==='bad')?'bad':'warn'

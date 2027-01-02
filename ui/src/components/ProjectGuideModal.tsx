@@ -1,11 +1,11 @@
-import { useEffect } from 'react'
-import { Button } from '@geist-ui/core'
+import { Button } from './Button'
 import type { ProjectRow } from '../types'
 import { useI18n } from '../i18n'
 import { useCopy } from '../hooks/useCopy'
 import { TextSwap } from './TextSwap'
 import { siteBaseUrl } from '../site/mcpConfig'
 import { projectLabel } from '../lib/format'
+import { useEscape } from '../hooks/useEscape'
 
 // The server image ships bce-agent; CI runs it once per push to publish the
 // checked-out tree. safe.directory lets git inside the container read the
@@ -53,7 +53,7 @@ export function ProjectGuideModal({project,onClose}:{project:ProjectRow;onClose:
   const [copiedFlow,copyFlow]=useCopy()
   const [copiedCurl,copyCurl]=useCopy()
   const [copiedHook,copyHook]=useCopy()
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[onClose])
+  useEscape(onClose)
   return <div className="modal-backdrop" onClick={onClose}><div className="modal-card guide-modal" role="dialog" aria-modal="true" aria-label={t('Integration guide')} onClick={e=>e.stopPropagation()}>
     <h3>{t('Integration guide')}</h3>
     <p className="modal-target">{projectLabel(project.name,project.branch)}</p>

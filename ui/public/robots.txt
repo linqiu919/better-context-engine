@@ -1,4 +1,4 @@
-# Better Context Engine — robots policy
+# Better Context Everywhere — robots policy
 # AI 训练与 AI 检索类爬虫一律拒绝抓取；传统搜索引擎（Googlebot/Bingbot）不受影响。
 # Grouped user-agents share the single Disallow below (RFC 9309).
 

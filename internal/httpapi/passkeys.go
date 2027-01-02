@@ -38,7 +38,7 @@ func newPasskeys(publicURL string) *webauthn.WebAuthn {
 	timeout := webauthn.TimeoutConfig{Enforce: true, Timeout: passkeyTTL}
 	w, err := webauthn.New(&webauthn.Config{
 		RPID:                  strings.ToLower(u.Hostname()),
-		RPDisplayName:         "Better Context Engine",
+		RPDisplayName:         "Better Context Everywhere",
 		RPOrigins:             []string{u.Scheme + "://" + strings.ToLower(u.Host)},
 		AttestationPreference: protocol.PreferNoAttestation,
 		// Stored on the device with the account, so signing in needs no
@@ -207,7 +207,7 @@ func (s *Server) passkeyLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to start the session, please retry")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
+	s.setSessionCookie(w, raw, session)
 	s.audit(ctx, user, "auth.login", "user", user.ID, "success", map[string]any{"method": "passkey"})
 	writeJSON(w, http.StatusOK, s.accountView(ctx, user, session))
 }

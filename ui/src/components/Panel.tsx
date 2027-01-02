@@ -1,12 +1,10 @@
-import type { Icon } from '../icons'
 import { InfoTip } from './InfoTip'
 
 // Panel is a titled card. sub is a line under the title, info an explanation
 // behind an "i"; flush drops the body padding for tables and setting rows.
-export function Panel({title,icon:Mark,sub,info,meta,actions,flush,children}:{title:string;icon?:Icon;sub?:string;info?:string;meta?:string;actions?:React.ReactNode;flush?:boolean;children?:React.ReactNode}){
-  return <section className="panel">
+export function Panel({title,sub,info,meta,actions,flush,className,children}:{title:string;sub?:string;info?:string;meta?:string;actions?:React.ReactNode;flush?:boolean;className?:string;children?:React.ReactNode}){
+  return <section className={`panel${className?` ${className}`:''}`}>
     <div className={`panel-head${sub?' with-sub':''}`}>
-      {Mark&&<Mark size={16}/>}
       <div className="panel-title"><h2>{title}</h2>{info&&<InfoTip text={info}/>}{sub&&<p>{sub}</p>}</div>
       {meta&&<span>{meta}</span>}{actions}
     </div>

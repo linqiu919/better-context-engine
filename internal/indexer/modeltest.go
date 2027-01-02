@@ -38,7 +38,10 @@ type ModelCheck struct {
 	Effort string `json:"effort,omitempty"`
 }
 
-const modelTestTTL = 20 * time.Second
+const (
+	modelTestTTL = 20 * time.Second
+	slowTestTTL  = time.Minute // for a model that thinks before it answers
+)
 
 // blockedProbePrefixes blocks cloud metadata and link-local/unspecified
 // addresses while still allowing loopback and RFC1918 hosts for self-hosted
@@ -167,6 +170,8 @@ var probeHTTP = &http.Client{
 	},
 }
 
+var slowProbeHTTP = &http.Client{Timeout: slowTestTTL, CheckRedirect: probeHTTP.CheckRedirect, Transport: probeHTTP.Transport}
+
 type probeSettingsKey struct{}
 
 // WithProbeSettings makes connectivity tests under ctx take values as the
@@ -224,12 +229,16 @@ func (s *Service) separateProbeKeys(ctx context.Context, dedicated, targetURL, s
 }
 
 func runCheck(ctx context.Context, name, model string, probe func(context.Context) (string, error)) ModelCheck {
+	return runCheckWith(ctx, probeHTTP, name, model, probe)
+}
+
+func runCheckWith(ctx context.Context, client *http.Client, name, model string, probe func(context.Context) (string, error)) ModelCheck {
 	check := ModelCheck{Name: name, Model: model}
 	if strings.TrimSpace(model) == "" {
 		check.Detail = "model is not configured"
 		return check
 	}
-	cctx, cancel := context.WithTimeout(withHTTPClient(testOperation(ctx), probeHTTP), modelTestTTL)
+	cctx, cancel := context.WithTimeout(withHTTPClient(testOperation(ctx), client), client.Timeout)
 	defer cancel()
 	started := time.Now()
 	detail, err := probe(cctx)
@@ -319,10 +328,7 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 	cfg := s.languageProbeConfig(ctx, rs)
 	chat := func(model string, reasoning Reasoning, overrides string) func(context.Context) (string, error) {
 		return func(ctx context.Context) (string, error) {
-			url := strings.TrimSuffix(cfg.URL, "/")
-			if !strings.HasSuffix(url, "/v1") {
-				url += "/v1"
-			}
+			url := ChatBaseURL(FormatOpenAI, cfg.URL)
 			var response struct {
 				Model   string `json:"model"`
 				Choices []struct {

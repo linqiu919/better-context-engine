@@ -33,7 +33,7 @@ const (
 	rulePathsMax   = 20
 	ruleTopicsMax  = 12
 	ruleTopicChars = 80
-	maxRules       = 500 // per company, team or person
+	maxRules       = 500 // per company, team, person or project
 	maxRuleImport  = 200
 
 	// ruleTextMax bounds a document to import, in bytes.
@@ -184,6 +184,14 @@ func (s *Server) ruleProjects(ctx context.Context, user domain.User, teams []dom
 	}
 	for _, p := range out {
 		p.Files = len(p.snapshots) > 0
+		// As in requestKeys, a workspace is also known by its name, unless that is
+		// another project's only key.
+		for _, name := range p.Workspaces {
+			key := nameRuleKey(name)
+			if !slices.ContainsFunc(out, func(o *ruleProject) bool { return o.TeamID == p.TeamID && slices.Contains(o.Keys, key) }) {
+				p.Keys = append(p.Keys, key)
+			}
+		}
 	}
 	return out, nil
 }
@@ -207,16 +215,20 @@ type ruleAccess struct {
 }
 
 func (s *Server) ruleAccess(w http.ResponseWriter, r *http.Request, projects bool) (ruleAccess, bool) {
-	a := ruleAccess{user: currentUser(r)}
-	var err error
-	if a.teams, a.org, err = s.ruleTeams(r.Context(), a.user); err == nil && projects {
-		a.projects, err = s.ruleProjects(r.Context(), a.user, a.teams)
-	}
+	a, err := s.accessOf(r.Context(), currentUser(r), projects)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return a, false
 	}
 	return a, true
+}
+
+func (s *Server) accessOf(ctx context.Context, user domain.User, projects bool) (a ruleAccess, err error) {
+	a.user = user
+	if a.teams, a.org, err = s.ruleTeams(ctx, user); err == nil && projects {
+		a.projects, err = s.ruleProjects(ctx, user, a.teams)
+	}
+	return a, err
 }
 
 func (a ruleAccess) teamIDs() []string {
@@ -292,7 +304,7 @@ func (s *Server) listRules(w http.ResponseWriter, r *http.Request) {
 	for i, t := range a.teams {
 		teams[i] = teamRef{t.ID, t.Name, slices.Contains(teamManagers, t.Role)}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rules": out, "projects": a.projects, "teams": teams, "org": a.org, "can_edit_org": a.mayEdit(true, "", "")})
+	writeJSON(w, http.StatusOK, map[string]any{"rules": out, "projects": a.projects, "teams": teams, "org": a.org, "can_edit_org": a.mayEdit(true, "", ""), "always_limit": indexer.RuleAlwaysTokens})
 }
 
 // rule loads the rule in the path; only those who can see it learn it exists.
@@ -433,6 +445,17 @@ func validRuleStatus(w http.ResponseWriter, status string) bool {
 	return ok
 }
 
+// ruleCount counts the rules that share a limit with one for target: those of
+// the same project, or those a company, team or person has for all projects.
+func ruleCount(rules []domain.DevRule, target domain.DevRule) (n int) {
+	for _, r := range rules {
+		if r.Scope == target.Scope && r.ProjectKey == target.ProjectKey {
+			n++
+		}
+	}
+	return n
+}
+
 // roomForRules checks the limit of whoever the new rules belong to.
 func (s *Server) roomForRules(w http.ResponseWriter, r *http.Request, target domain.DevRule, more int) bool {
 	filter := domain.RuleFilter{Org: target.Scope == domain.RuleOrg, UserID: target.UserID}
@@ -443,7 +466,7 @@ func (s *Server) roomForRules(w http.ResponseWriter, r *http.Request, target dom
 	switch {
 	case err != nil:
 		writeError(w, 500, err.Error())
-	case len(rules)+more > maxRules:
+	case ruleCount(rules, target)+more > maxRules:
 		writeError(w, http.StatusConflict, fmt.Sprintf("there can be at most %d rules; delete some first", maxRules))
 	default:
 		return true
@@ -552,6 +575,9 @@ func (s *Server) updateRule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) setRuleStatus(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Status string `json:"status"`
+		// Version is the one the caller has seen: nobody publishes a text they
+		// have not read.
+		Version int `json:"version"`
 	}
 	if !decode(w, r, &req) || !validRuleStatus(w, req.Status) {
 		return
@@ -560,11 +586,15 @@ func (s *Server) setRuleStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.store.SetRuleStatus(r.Context(), rule.ID, req.Status); err != nil {
-		writeStoreError(w, err, "rule not found", "")
+	if req.Version != rule.Version {
+		writeError(w, http.StatusConflict, ruleChanged)
 		return
 	}
 	rule.Status = req.Status
+	if err := s.store.SetRuleStatus(r.Context(), rule); err != nil {
+		writeStoreError(w, err, "rule not found", ruleChanged)
+		return
+	}
 	s.auditRule(r, rule, "rule.status", map[string]any{"status": req.Status})
 	writeJSON(w, http.StatusOK, map[string]any{"rule": a.view(rule)})
 }
@@ -704,6 +734,8 @@ func (s *Server) ruleFiles(w http.ResponseWriter, r *http.Request) {
 // document is a file of a project, an uploaded file or pasted text.
 func (s *Server) parseRules(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		// Project has the file at Path; otherwise it is the one the rules are
+		// probably for.
 		Project string `json:"project"`
 		Path    string `json:"path"`
 		Name    string `json:"name"`
@@ -770,10 +802,14 @@ func (s *Server) parseRules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	existing = slices.DeleteFunc(existing, func(v domain.DevRule) bool { return v.Status == domain.RuleDisabled })
+	// The rules of other projects are no reason to leave one out.
+	about := a.project(req.Project)
+	existing = slices.DeleteFunc(existing, func(v domain.DevRule) bool {
+		return v.Status == domain.RuleDisabled || v.Scope == domain.RuleProject && (about == nil || !ruleApplies(v, about.TeamID, about.Keys))
+	})
 	text, preset := indexer.ReadRuleHeader(req.Path, text)
-	drafts, byModel := s.indexer.SplitRules(indexer.WithOperation(ctx, indexer.NewOperation(a.user.ID, "")), text, preset, existing)
-	writeJSON(w, http.StatusOK, map[string]any{"name": name, "text": text, "hash": hash, "drafts": drafts, "by_model": byModel})
+	drafts, byModel, partly := s.indexer.SplitRules(indexer.WithOperation(ctx, indexer.NewOperation(a.user.ID, "")), text, preset, existing)
+	writeJSON(w, http.StatusOK, map[string]any{"name": name, "text": text, "hash": hash, "drafts": drafts, "by_model": byModel, "partly": partly})
 }
 
 // importRules publishes checked drafts together. Without any it only notes that
@@ -784,7 +820,8 @@ func (s *Server) importRules(w http.ResponseWriter, r *http.Request) {
 		Status string `json:"status"`
 		Rules  []struct {
 			domain.RuleSettings
-			// ReplaceID is the existing rule this one takes the place of.
+			// ReplaceID is the existing rule this one takes the place of, if it
+			// belongs to the same and the import is not just a draft.
 			ReplaceID string `json:"replace_id"`
 		} `json:"rules"`
 		// Source is set when the rules come from a file of a project.
@@ -821,6 +858,11 @@ func (s *Server) importRules(w http.ResponseWriter, r *http.Request) {
 			Ref: req.Source.Project, Path: req.Source.Path, Hash: req.Source.Hash, CreatedBy: a.user.ID, UpdatedAt: now}
 		target.SourceID = source.ID
 	}
+	existing, err := s.visibleRules(r.Context(), a)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
 	created, replaced := 0, map[string]bool{}
 	rules := make([]domain.DevRule, 0, len(req.Rules))
 	for _, in := range req.Rules {
@@ -828,11 +870,12 @@ func (s *Server) importRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rule := target
-		if in.ReplaceID != "" {
-			old, _, ok := s.rule(w, r, in.ReplaceID, true)
-			if !ok {
-				return
-			}
+		at := slices.IndexFunc(existing, func(o domain.DevRule) bool {
+			return in.ReplaceID != "" && o.ID == in.ReplaceID && o.Scope == target.Scope && o.TeamID == target.TeamID && o.UserID == target.UserID && o.ProjectKey == target.ProjectKey &&
+				(req.Status != domain.RuleDraft || o.Status == domain.RuleDraft)
+		})
+		if at >= 0 {
+			old := existing[at]
 			if replaced[old.ID] {
 				writeError(w, http.StatusBadRequest, "two rules replace the same one")
 				return
@@ -922,7 +965,7 @@ func (s *Server) rulesFor(ctx context.Context, user domain.User, project domain.
 	if err != nil {
 		return nil, err
 	}
-	filter := domain.RuleFilter{Org: org, UserID: user.ID, ActiveOnly: true}
+	filter := domain.RuleFilter{Org: org, UserID: user.ID, ProjectKeys: keys, ActiveOnly: true}
 	if teamID != "" {
 		filter.TeamIDs = []string{teamID}
 	}
@@ -941,7 +984,7 @@ func (s *Server) requestKeys(ctx context.Context, user domain.User, project doma
 	inTeams := values[usageModeKey] == usageTeam
 	teamID = project.TeamID
 	if project.ID != "" {
-		keys = append(keys, cloudRuleKey(project), nameRuleKey(project.Name))
+		keys = append(keys, cloudRuleKey(project))
 	} else {
 		if repoKey != "" {
 			keys = append(keys, repoKey)
@@ -1104,6 +1147,7 @@ func (s *Server) countUses(ids []string, record func(context.Context, []string) 
 	if len(ids) == 0 || s.stopCtx.Err() != nil {
 		return
 	}
+	slices.Sort(ids) // rows are locked in the same order by everybody
 	s.bgWG.Add(1)
 	go func() {
 		defer s.bgWG.Done()
@@ -1134,37 +1178,42 @@ func (g *ruleSessions) dropOldLocked(now time.Time) {
 // given IDs, in full where they fit.
 func (s *Server) loadRules(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Task        string   `json:"task"`
-		Files       []string `json:"files"`
-		IDs         []string `json:"ids"`
-		ProjectName string   `json:"project_name"`
-		Git         *gitMeta `json:"git"`
-		ProjectID   string   `json:"project_id"`
+		Task  string   `json:"task"`
+		Files []string `json:"files"`
+		IDs   []string `json:"ids"`
+		// All lists every rule and memory instead, to find one to change.
+		All bool `json:"all"`
+		agentProject
 	}
 	if !decode(w, r, &req) || !ruleTaskFits(w, req.Task, req.Files, req.IDs) {
-		return
-	}
-	projectID, ok := managedProjectParam(w, r, req.ProjectID, "", req.ProjectName != "" || req.Git != nil)
-	if !ok {
 		return
 	}
 	ctx, user := r.Context(), currentUser(r)
 	if !s.enforceRPM(w, r, "rules", s.userQuotaSettings(ctx, user).RPMRetrieval, "rules") {
 		return
 	}
-	var project domain.ManagedProject
-	if projectID != "" {
-		if g := restrictedGrant(r); g != nil && !g.allows(projectID) {
-			writeErrorCode(w, http.StatusForbidden, errTokenScope, "API token is not granted this project")
-			return
-		}
-		if project, ok = s.managedProject(w, r, projectID, false); !ok {
-			return
-		}
+	project, ws, ok := req.resolve(s, w, r)
+	if !ok {
+		return
+	}
+	isMemory := func(id string) bool { return strings.HasPrefix(id, "mem_") }
+	memoryIDs := slices.DeleteFunc(slices.Clone(req.IDs), func(id string) bool { return !isMemory(id) })
+	var found <-chan pendingMemories
+	about := !req.All && (strings.TrimSpace(req.Task) != "" || len(req.Files) > 0)
+	if about {
+		found = s.findMemories(r, project, req.ProjectName, req.Task)
 	}
 	rules, err := s.rulesFor(ctx, user, project, requestRepoKey(r), req.ProjectName)
+	var memories string
+	if err == nil && (req.All || len(memoryIDs) > 0) {
+		memories, err = s.memoriesByID(r, project, ws, req.ProjectName, memoryIDs)
+	}
 	if err != nil {
 		writeError(w, 500, err.Error())
+		return
+	}
+	if req.All {
+		writeJSON(w, http.StatusOK, map[string]any{"rules": joinTexts(indexer.ListRules(rules), memories), "count": len(rules), "matches": []ruleHit{}})
 		return
 	}
 	var named []domain.DevRule
@@ -1172,14 +1221,29 @@ func (s *Server) loadRules(w http.ResponseWriter, r *http.Request) {
 		rules = slices.DeleteFunc(rules, func(v domain.DevRule) bool { return !slices.Contains(req.IDs, v.ID) })
 	}
 	ctx = indexer.WithOperation(ctx, indexer.NewOperation(user.ID, cmp.Or(project.Name, req.ProjectName)))
-	matches := indexer.SelectRules(rules, indexer.RuleTask{Text: req.Task, Files: req.Files, IDs: req.IDs, Topics: s.indexer.MatchRuleTopics(ctx, rules, req.Task)})
+	matches := indexer.SelectRules(rules, indexer.RuleTask{Text: req.Task, Files: req.Files, IDs: req.IDs, Asked: true, Topics: s.indexer.MatchRuleTopics(ctx, rules, req.Task)})
 	for _, rule := range rules {
 		if rule.Trigger == domain.RuleManual && !slices.ContainsFunc(matches, func(m indexer.RuleMatch) bool { return m.Rule.ID == rule.ID }) {
 			named = append(named, rule)
 		}
 	}
 	s.gaveRules(r, matches)
-	writeJSON(w, http.StatusOK, map[string]any{"rules": indexer.RenderRules(matches, named), "count": len(matches), "matches": ruleHits(matches)})
+	text := indexer.RenderRules(matches, named)
+	unknown := slices.DeleteFunc(slices.Clone(req.IDs), func(id string) bool {
+		return isMemory(id) || slices.ContainsFunc(rules, func(v domain.DevRule) bool { return v.ID == id })
+	})
+	if len(unknown) > 0 {
+		text = strings.TrimSpace(text + "\n\nNo rule in force for this project has the ID " + strings.Join(unknown, ", ") + ".")
+	}
+	if about {
+		q := searched{task: req.Task, files: make([]string, len(req.Files)), snapshotID: s.indexer.CurrentSnapshot(ctx, user.ID, ws), branch: ws.Branch}
+		for i, f := range req.Files {
+			q.files[i] = indexer.CleanCodePath(f)
+		}
+		memories = joinTexts(memories, s.memoriesText(r, found, q))
+	}
+	text = joinTexts(text, memories)
+	writeJSON(w, http.StatusOK, map[string]any{"rules": text, "count": len(matches), "matches": ruleHits(matches)})
 }
 
 // features tells a client which of its tools this server supports.
@@ -1187,9 +1251,6 @@ func (s *Server) features(w http.ResponseWriter, r *http.Request) {
 	out := []string{"rules", "save_rule"}
 	if !currentUser(r).MemoryOff {
 		out = append(out, "memory")
-		if _, ok := s.indexer.OrganizerModel(r.Context()); ok {
-			out = append(out, "memory_organize")
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"features": out})
 }

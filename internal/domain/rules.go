@@ -57,6 +57,7 @@ type DevRule struct {
 	Project    string    `json:"project,omitempty"` // its name, for display
 	Status     string    `json:"status"`
 	Version    int       `json:"version"`
+	Revision   int       `json:"-"` // see ProjectMemory.Revision
 	SourceID   string    `json:"source_id,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
@@ -78,6 +79,8 @@ type RuleFilter struct {
 	Org     bool
 	TeamIDs []string
 	UserID  string
+	// ProjectKeys leaves out the rules of other projects when not empty.
+	ProjectKeys []string
 	// ActiveOnly leaves out drafts and disabled rules.
 	ActiveOnly bool
 }

@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { Button } from '@geist-ui/core'
+import { Button } from './Button'
 import { api, jsonBody } from '../api'
 import type { Handover, User } from '../types'
 import { useI18n } from '../i18n'
 import { FormModal } from './FormModal'
 import { TEAM_ROLES } from './TeamModals'
+import { Select, type Option } from './Select'
 
 export const handoverPath=(id:string)=>`/api/v1/admin/users/${encodeURIComponent(id)}/handover`
 
@@ -22,7 +23,10 @@ export function DisableModal({user,users,start,onChanged,onClose}:{user:User;use
   const [revoke,setRevoke]=useState(false)
   const [leave,setLeave]=useState(true)
   // Projects can only go to a team, so without one there is nothing to choose.
-  const something=has.teams.length>0
+  const teams:Option[]=[...has.teams.map((v):Option=>[v.id,v.name,false,t('Their teams')]),...has.other_teams.map((v):Option=>[v.id,v.name,false,t('Other teams')])]
+  const movable=has.projects.length>0&&teams.length>0
+  // Tokens stay behind in teams the person has left, too.
+  const inTeams=has.teams.length>0,something=inTeams||has.tokens.length>0||movable
   const others=users.filter(u=>!u.disabled&&u.id!==user.id)
   const submit=async()=>{
     if(!disabled){
@@ -41,28 +45,23 @@ export function DisableModal({user,users,start,onChanged,onClose}:{user:User;use
   }
   if(disabled&&!something)return <div className="modal-backdrop" onClick={onClose}><div className="modal-card" role="dialog" aria-modal="true" aria-label={t('Handover')} onClick={e=>e.stopPropagation()}>
     <h3>{t('Handover')}</h3><p className="modal-target">{user.username}</p>
-    <p className="modal-text">{t(has.projects.length?'This account is in no team. Add it to the team that is to get its cloud projects first.':'Nothing to hand over: this account is in no team.')}</p>
+    <p className="modal-text">{t(has.projects.length?'Its cloud projects can only go to a team, and there is none yet. Create one first.':'This account has nothing that others still need.')}</p>
     <div className="modal-actions"><Button auto scale={.8} onClick={onClose}>{t('Close')}</Button></div>
   </div></div>
   return <FormModal title={t(disabled?'Handover':'Disable account')} target={user.username} wide={something}
     text={t(disabled?'What others still need from this account.':'The account can no longer log in and its tokens stop working. You can enable it again at any time.')}
     submitLabel={t(disabled?'Handover':something?'Disable and hand over':'Disable')} onClose={onClose} onSubmit={submit}>
     {something&&<>
-      {owned.map(v=><label key={v.id} className="modal-field"><span>{t('New owner of {team}',{team:v.name})}</span>
-        <select className="files-select" value={owners[v.id]||''} onChange={e=>setOwners(cur=>({...cur,[v.id]:e.target.value}))}>
-          <option value="">{t('Decide later')}</option>
-          {v.members.length>0&&<optgroup label={t('In the team')}>{v.members.map(m=><option key={m.user_id} value={m.user_id}>{m.username} · {t(TEAM_ROLES[m.role])}</option>)}</optgroup>}
-          <optgroup label={t('Everyone else')}>{others.filter(u=>!v.members.some(m=>m.user_id===u.id)).map(u=><option key={u.id} value={u.id}>{u.username}</option>)}</optgroup>
-        </select></label>)}
-      {has.projects.length>0&&<label className="modal-field"><span>{t('{n} cloud projects of their own go to',{n:has.projects.length})}</span>
-        <select className="files-select" value={projectsTeam} onChange={e=>setProjectsTeam(e.target.value)}>
-          <option value="">{t('Stay with the account; syncing stops')}</option>
-          {has.teams.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}
-        </select><p className="modal-hint">{has.projects.slice(0,5).map(p=>p.name).join(', ')}{has.projects.length>5&&' …'}</p></label>}
+      {owned.map(v=><div key={v.id} className="modal-field"><span>{t('New owner of {team}',{team:v.name})}</span>
+        <Select field label={t('New owner of {team}',{team:v.name})} value={owners[v.id]||''} onChange={id=>setOwners(cur=>({...cur,[v.id]:id}))} options={[['',t('Decide later')],
+          ...v.members.map((m):Option=>[m.user_id,`${m.username} · ${t(TEAM_ROLES[m.role])}`,false,t('In the team')]),
+          ...others.filter(u=>!v.members.some(m=>m.user_id===u.id)).map((u):Option=>[u.id,u.username,false,t('Everyone else')])]}/></div>)}
+      {movable&&<div className="modal-field"><span>{t('{n} cloud projects of their own go to',{n:has.projects.length})}</span>
+        <Select field label={t('{n} cloud projects of their own go to',{n:has.projects.length})} value={projectsTeam} options={[['',t('Stay with the account; syncing stops')],...teams]} onChange={setProjectsTeam}/><p className="modal-hint">{has.projects.slice(0,5).map(p=>p.name).join(', ')}{has.projects.length>5&&' …'}</p></div>}
       {has.tokens.length>0&&<label className="modal-check"><input type="checkbox" checked={revoke} onChange={e=>setRevoke(e.target.checked)}/>
         <span>{t('Revoke the {n} team tokens this person made',{n:has.tokens.length})}<small>{t('They keep working otherwise: {names}. Automatic publishing may be using them.',{names:has.tokens.map(v=>v.name).join(', ')})}</small></span></label>}
-      <label className="modal-check"><input type="checkbox" checked={leave} onChange={e=>setLeave(e.target.checked)}/>
-        <span>{t('Take them out of their teams')}<small>{has.teams.map(v=>v.name).join(', ')}</small></span></label>
+      {inTeams&&<label className="modal-check"><input type="checkbox" checked={leave} onChange={e=>setLeave(e.target.checked)}/>
+        <span>{t('Take them out of their teams')}<small>{has.teams.map(v=>v.name).join(', ')}</small></span></label>}
     </>}
   </FormModal>
 }

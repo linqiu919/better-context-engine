@@ -18,9 +18,9 @@ func (s *SQLite) CreateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	_, err = sqliteExec(ctx, s.w, `INSERT INTO users(`+userColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)`,
+	_, err = sqliteExec(ctx, s.w, `INSERT INTO users(`+userColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)`,
 		u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, token, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.CreatedAt, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays,
-		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID, u.MemoryOff)
+		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID, u.MemoryOff, u.SeenVersion, u.EmailUnverified)
 	return err
 }
 
@@ -29,9 +29,9 @@ func (s *SQLite) UpdateUser(ctx context.Context, u domain.User) error {
 	if err != nil {
 		return err
 	}
-	return mustAffect(sqliteExec(ctx, s.w, `UPDATE users SET username=?2,role=?3,disabled=?4,password_hash=?5,ace_token_hash=?6,ace_token_cipher=?7,email=?8,avatar_url=?9,linuxdo_id=?10,linuxdo_username=?11,trust_level=?12,last_active_at=?13,max_output_tokens=?14,auto_purge_days=?15,quota_storage_mb=?16,quota_daily_retrieval=?17,quota_daily_enhance=?18,quota_daily_upload=?19,rpm_retrieval=?20,rpm_upload=?21,rpm_enhance=?22,oauth_id=?23,memory_off=?24 WHERE id=?1`,
+	return mustAffect(sqliteExec(ctx, s.w, `UPDATE users SET username=?2,role=?3,disabled=?4,password_hash=?5,ace_token_hash=?6,ace_token_cipher=?7,email=?8,avatar_url=?9,linuxdo_id=?10,linuxdo_username=?11,trust_level=?12,last_active_at=?13,max_output_tokens=?14,auto_purge_days=?15,quota_storage_mb=?16,quota_daily_retrieval=?17,quota_daily_enhance=?18,quota_daily_upload=?19,rpm_retrieval=?20,rpm_upload=?21,rpm_enhance=?22,oauth_id=?23,memory_off=?24,seen_version=?25,email_unverified=?26 WHERE id=?1`,
 		u.ID, u.Username, u.Role, u.Disabled, u.PasswordHash, u.BCETokenHash, token, u.Email, u.AvatarURL, u.LinuxDoID, u.LinuxDoUsername, u.TrustLevel, u.LastActiveAt, u.MaxOutputTokens, u.AutoPurgeDays,
-		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID, u.MemoryOff))
+		u.QuotaStorageMB, u.QuotaDailyRetrieval, u.QuotaDailyEnhance, u.QuotaDailyUpload, u.RPMRetrieval, u.RPMUpload, u.RPMEnhance, u.OAuthID, u.MemoryOff, u.SeenVersion, u.EmailUnverified))
 }
 
 func (s *SQLite) userBy(ctx context.Context, column string, value any) (domain.User, error) {
@@ -89,6 +89,9 @@ func (s *SQLite) DeleteUserSessions(ctx context.Context, userID string) error {
 	_, err := sqliteExec(ctx, s.w, `DELETE FROM sessions WHERE user_id=?1`, userID)
 	return err
 }
+func (s *SQLite) DeleteOtherSessions(ctx context.Context, userID, keep string) (int64, error) {
+	return sqliteExec(ctx, s.w, `DELETE FROM sessions WHERE user_id=?1 AND token_hash<>?2 AND expires_at>?3`, userID, keep, time.Now())
+}
 func (s *SQLite) DeleteExpiredSessions(ctx context.Context) error {
 	_, err := sqliteExec(ctx, s.w, `DELETE FROM sessions WHERE expires_at<=?1`, time.Now())
 	return err
@@ -100,11 +103,17 @@ const sqliteTokenColumns = `id, owner_id, team_id, name, token_prefix, token_has
 
 func (s *SQLite) CreateAPIToken(ctx context.Context, t domain.APIToken) error {
 	_, err := sqliteExec(ctx, s.w, `INSERT INTO api_tokens(id,owner_id,name,token_prefix,token_hash,scopes,project_ids,expires_at,created_at,team_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`,
-		t.ID, t.OwnerID, t.Name, t.TokenPrefix, t.TokenHash, t.Scopes, t.ProjectIDs, t.ExpiresAt, t.CreatedAt, t.TeamID)
+		t.ID, t.OwnerID, t.Name, t.TokenPrefix, t.TokenHash, t.Scopes, storedProjects(t), t.ExpiresAt, t.CreatedAt, t.TeamID)
 	return err
 }
 func (s *SQLite) ListAPITokens(ctx context.Context, holderID string) ([]domain.APIToken, error) {
-	return sqliteList(ctx, s.r, `SELECT `+sqliteTokenColumns+` FROM api_tokens WHERE (team_id=?1 OR (team_id='' AND owner_id=?1)) AND revoked_at IS NULL ORDER BY created_at DESC`, []any{holderID}, func(row scanner) (domain.APIToken, error) { return scanAPIToken(row) })
+	return s.listTokens(ctx, `(team_id=?1 OR (team_id='' AND owner_id=?1))`, holderID)
+}
+func (s *SQLite) ListTeamTokensBy(ctx context.Context, userID string) ([]domain.APIToken, error) {
+	return s.listTokens(ctx, `owner_id=?1 AND team_id<>''`, userID)
+}
+func (s *SQLite) listTokens(ctx context.Context, which, id string) ([]domain.APIToken, error) {
+	return sqliteList(ctx, s.r, `SELECT `+sqliteTokenColumns+` FROM api_tokens WHERE `+which+` AND revoked_at IS NULL ORDER BY created_at DESC`, []any{id}, func(row scanner) (domain.APIToken, error) { return scanAPIToken(row) })
 }
 func (s *SQLite) RevokeAPIToken(ctx context.Context, holderID, id string) error {
 	return mustAffect(sqliteExec(ctx, s.w, `UPDATE api_tokens SET revoked_at=?3 WHERE id=?1 AND (team_id=?2 OR (team_id='' AND owner_id=?2)) AND revoked_at IS NULL`, id, holderID, time.Now()))

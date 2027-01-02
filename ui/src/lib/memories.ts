@@ -16,18 +16,26 @@ export const memoriesOfProject=(list:MemoryList,p?:RuleProject)=>list.memories.f
 // about its projects, the user's own has everything.
 export const inSpace=(m:ProjectMemory,list:MemoryList,teamID='')=>!teamID||m.team_id===teamID||m.share_team_id===teamID||!m.team_id&&list.projects.some(p=>p.id===m.project_id&&p.team_id===teamID)
 
-// notice is what is up with a memory; todo when the user can settle it.
+// What a team knows is never archived by itself; somebody looks at it now and
+// then instead.
+const RECHECK_DAYS=180
+
+// notice is what is up with a memory; todo when the user can settle it. Agents
+// look after the code of personal memories themselves; only a team's are for a
+// person to check.
 export function notice(m:ProjectMemory):{text:string;todo:boolean}|undefined{
   const say=(text:string,todo=m.can_edit)=>({text,todo})
   return m.status==='archived'?undefined
     :m.can_review?say('Wants to be shared',true)
     :m.status==='pending'?say('Waiting to be confirmed')
     :m.status==='outdated'||m.wrong>0?say('Reported as outdated')
-    :m.check?.state==='changed'?say('Its code has changed')
-    :m.check?.state==='gone'?say('Its code is gone')
+    :m.check?.state==='changed'?say('Its code has changed',m.can_edit&&!!m.team_id)
+    :m.check?.state==='gone'?say('Its code is gone',m.can_edit&&!!m.team_id)
+    :m.team_id&&Date.now()-Date.parse(m.confirmed_at)>RECHECK_DAYS*86400000?say('Not confirmed for 180 days')
     :m.share_state==='suggested'?say('Share with the team?')
     :m.share_state==='requested'?say('Waiting for the team',false):undefined
 }
+export const isPending=(m:ProjectMemory)=>m.status==='pending'&&m.can_edit&&!m.can_review
 export const isTodo=(m:ProjectMemory)=>!!notice(m)?.todo
 export const kept=(memories:ProjectMemory[])=>memories.filter(m=>m.status!=='archived')
 

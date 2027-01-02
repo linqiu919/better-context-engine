@@ -923,21 +923,53 @@ func latencyHours(metrics []domain.MetricPoint) []domain.LatencyHour {
 	return hours
 }
 
-// projectSearchMetric is recorded once per retrieval, with the project's name
-// as its scope.
-const projectSearchMetric = "project_search"
-
-func (s *Server) recordProjectSearch(ctx context.Context, userID, project string) {
-	if project != "" && len(project) <= 256 {
-		_ = s.store.RecordMetric(ctx, domain.MetricPoint{Scope: project, UserID: userID, Name: projectSearchMetric, Value: 1, Timestamp: time.Now()})
+// recordProjectSearch counts a search for its caller and, in a team's project,
+// for the team. A team's own token is the team.
+func (s *Server) recordProjectSearch(r *http.Request, name string, project domain.ManagedProject) {
+	if name == "" || len(name) > 256 {
+		return
+	}
+	userID := currentUser(r).ID
+	_ = s.store.RecordProjectUsage(r.Context(), userID, name)
+	if project.TeamID != "" && project.TeamID != userID {
+		_ = s.store.RecordProjectUsage(r.Context(), project.TeamID, name)
 	}
 }
 
+// projectUsageDays is a year in whole weeks, as the project page draws it.
+const projectUsageDays = 53 * 7
+
+// myProjectUsage gives the caller's daily searches of one project, and
+// teamProjectUsage those of everybody in the team.
+func (s *Server) myProjectUsage(w http.ResponseWriter, r *http.Request) {
+	s.writeProjectUsage(w, r, currentUser(r).ID)
+}
+
+func (s *Server) teamProjectUsage(w http.ResponseWriter, r *http.Request) {
+	if t, ok := s.team(w, r, teamAnyone, true); ok {
+		s.writeProjectUsage(w, r, t.ID)
+	}
+}
+
+func (s *Server) writeProjectUsage(w http.ResponseWriter, r *http.Request, ownerID string) {
+	name := r.URL.Query().Get("project")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "project not found")
+		return
+	}
+	days, err := s.store.ProjectUsage(r.Context(), ownerID, name, projectUsageDays)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"days": days})
+}
+
 func (s *Server) projectSearches(ctx context.Context, userID string) []domain.ProjectCount {
-	metrics, _ := s.store.UserMetrics(ctx, userID, projectSearchMetric, time.Now().AddDate(0, 0, -7), 10000)
+	days, _ := s.store.ProjectUsage(ctx, userID, "", 7)
 	counts := map[string]int{}
-	for _, m := range metrics {
-		counts[m.Scope]++
+	for _, d := range days {
+		counts[d.Project] += int(d.Count)
 	}
 	out := make([]domain.ProjectCount, 0, len(counts))
 	for name, count := range counts {

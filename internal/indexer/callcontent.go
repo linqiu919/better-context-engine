@@ -25,15 +25,18 @@ const callContentBytes = 512 << 10
 func (r *callRecord) content() *domain.ModelCallContent {
 	out := &domain.ModelCallContent{}
 	hide := &secretFilter{key: r.key}
-	code := &codeFilter{sent: r.code, whole: map[string]int{}, out: out, off: r.fullCode, purpose: r.call.Purpose}
-	for i, piece := range r.code {
+	// The longest first: replacing a piece would break a longer one around it.
+	sent := slices.Clone(r.code)
+	slices.SortStableFunc(sent, func(a, b sentCode) int { return len(b.text) - len(a.text) })
+	code := &codeFilter{sent: sent, whole: map[string]int{}, out: out, off: r.fullCode, purpose: r.call.Purpose}
+	for i, piece := range sent {
 		code.whole[piece.text] = i
 	}
 	clean := func(s string) string { return hide.text(code.text(s)) }
 
-	var sent any
-	if json.Unmarshal(r.sent, &sent) == nil {
-		out.Request = jsonText(mapStrings(sent, code.request, clean))
+	var request any
+	if json.Unmarshal(r.sent, &request) == nil {
+		out.Request = jsonText(mapStrings(request, code.request, clean))
 	}
 	switch {
 	case len(r.answer) == 0:
@@ -232,8 +235,10 @@ var (
 	}, "|"))
 	// A credential by its name: the value is group 2.
 	namedSecretRE = regexp.MustCompile(`(?i)((?:password|passwd|pwd|secret|token|api_?key|access_?key|private_?key|credentials?)["']?\s*(?::=|=>|[:=])\s*["'` + "`" + `]?)([^\s"'` + "`" + `,;(){}<>\[\]$]{8,})`)
-	bearerRE      = regexp.MustCompile(`(?i)(\b(?:bearer|basic)\s+)([0-9A-Za-z._~+/=-]{16,})`)
-	urlLoginRE    = regexp.MustCompile(`(://[^\s:/@"']*:)([^\s/@"']{3,})(@)`)
+	// A password need not have a digit; in quotes it is no identifier either.
+	quotedPasswordRE = regexp.MustCompile(`(?i)^(?:password|passwd|pwd|secret).*["'` + "`" + `]$`)
+	bearerRE         = regexp.MustCompile(`(?i)(\b(?:bearer|basic)\s+)([0-9A-Za-z._~+/=-]{16,})`)
+	urlLoginRE       = regexp.MustCompile(`(://[^\s:/@"']*:)([^\s/@"']{3,})(@)`)
 )
 
 func (f *secretFilter) text(s string) string {
@@ -253,7 +258,7 @@ func (f *secretFilter) text(s string) string {
 	for _, re := range []*regexp.Regexp{namedSecretRE, bearerRE, urlLoginRE} {
 		s = re.ReplaceAllStringFunc(s, func(match string) string {
 			m := re.FindStringSubmatch(match)
-			if m[2] == hiddenSecret || re == namedSecretRE && !strings.ContainsAny(m[2], "0123456789") {
+			if m[2] == hiddenSecret || re == namedSecretRE && !strings.ContainsAny(m[2], "0123456789") && !quotedPasswordRE.MatchString(m[1]) {
 				return match // code that names a credential without holding one
 			}
 			f.found++

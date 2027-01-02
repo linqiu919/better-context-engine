@@ -242,16 +242,12 @@ func (s *Server) getQuotaSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) updateQuotaSettings(w http.ResponseWriter, r *http.Request) {
 	current, teamStorage := s.quotaSettings(r.Context()), s.defaultTeamStorageMB(r.Context())
-	// Every limit is strictly positive, so zero doubles as "omitted" and the
-	// pointer-shadow pattern other settings need does not apply to them.
-	var req quotaPage
+	// Limits left out keep their value; a zero that was sent is out of range.
+	req := quotaPage{QuotaSettings: current, TeamStorageMB: teamStorage}
 	if !decode(w, r, &req) {
 		return
 	}
 	merge := func(dst *int, v, minV, maxV int, name string) bool {
-		if v == 0 {
-			return true
-		}
 		if v < minV || v > maxV {
 			writeError(w, 400, fmt.Sprintf("%s must be between %d and %d", name, minV, maxV))
 			return false

@@ -1,5 +1,5 @@
 import React from 'react'
-import { Button } from '@geist-ui/core'
+import { Button } from './Button'
 
 type Props = {
   children: React.ReactNode

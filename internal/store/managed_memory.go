@@ -42,11 +42,19 @@ func (m *Memory) CreateAPIToken(_ context.Context, t domain.APIToken) error {
 }
 
 func (m *Memory) ListAPITokens(_ context.Context, holderID string) ([]domain.APIToken, error) {
+	return m.listTokens(func(t domain.APIToken) bool { return tokenHolder(t) == holderID })
+}
+
+func (m *Memory) ListTeamTokensBy(_ context.Context, userID string) ([]domain.APIToken, error) {
+	return m.listTokens(func(t domain.APIToken) bool { return t.OwnerID == userID && t.TeamID != "" })
+}
+
+func (m *Memory) listTokens(which func(domain.APIToken) bool) ([]domain.APIToken, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := []domain.APIToken{}
 	for _, t := range m.apiTokens {
-		if tokenHolder(t) == holderID && t.RevokedAt == nil {
+		if which(t) && t.RevokedAt == nil {
 			out = append(out, t)
 		}
 	}

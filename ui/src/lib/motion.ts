@@ -16,10 +16,11 @@ function transition(before:Names,change:()=>void,after:()=>Names){
   doc.startViewTransition(()=>{name(before,false);flushSync(change);next=after();name(next,true)}).finished.finally(()=>name(next,false))
 }
 
-// morph lets one element grow into another, such as a card into its panel.
+// morph lets one element grow into another, such as a card into its panel. That
+// is how the other one enters: its own entrance must not play after it.
 export const morph=(from:HTMLElement|null|undefined,change:()=>void,to:()=>HTMLElement|null|undefined)=>{
   const named=(el:HTMLElement|null|undefined):Names=>el?[[el,'opened']]:[]
-  transition(named(from),change,()=>named(to()))
+  transition(named(from),change,()=>{const el=to();if(el)el.style.animation='none';return named(el)})
 }
 
 // rearrange lets everything with an attribute data-item move to its new place.

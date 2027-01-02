@@ -203,10 +203,7 @@ func (s *Service) startDecompose(ctx context.Context, query string) <-chan []str
 
 // callDecompose is the bare model call, shared with the settings test.
 func callDecompose(ctx context.Context, cfg EnhanceConfig, query string, persistMandatory bool) (subs []string, finish string, err error) {
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	var response struct {
 		Choices []struct {
 			Message struct {

@@ -233,6 +233,7 @@ type callRecord struct {
 	dims    func() int
 	key     string
 	started time.Time
+	gone    <-chan struct{} // closed when nobody waits for the request
 
 	keep, fullCode bool // keep the content, with the code in full
 	sent           []byte
@@ -259,7 +260,7 @@ func (m callMeta) begin(ctx context.Context, address, key string, sent []byte) *
 	if u, err := url.Parse(address); err == nil {
 		host = u.Host
 	}
-	r := &callRecord{log: m.log, op: op, dims: m.dims, key: key, started: time.Now(), call: domain.ModelCall{
+	r := &callRecord{log: m.log, op: op, dims: m.dims, key: key, started: time.Now(), gone: ctx.Done(), call: domain.ModelCall{
 		ID: identity.NewID("req"), OperationID: op.id, Attempt: max(1, m.attempt), Kind: m.kind, Purpose: purpose,
 		Model: m.model, Host: host, UserID: op.user, Project: op.project, Items: m.items,
 	}}
@@ -309,9 +310,13 @@ func (r *callRecord) finish(status int, err error) {
 	}
 	r.call.DurationMS = time.Since(r.started).Milliseconds()
 	r.call.HTTPStatus = status
-	r.call.InputTokens, r.call.OutputTokens, r.call.ReasoningTokens = tokenUsage(r.tail)
-	if r.call.InputTokens == 0 && r.call.OutputTokens == 0 {
-		r.call.InputTokens, r.call.OutputTokens, r.call.ReasoningTokens = tokenUsage(r.head)
+	answer := r.tail
+	if r.call.InputTokens, r.call.OutputTokens, r.call.ReasoningTokens, r.call.CachedTokens = tokenUsage(answer); r.call.InputTokens == 0 && r.call.OutputTokens == 0 {
+		answer = r.head
+		r.call.InputTokens, r.call.OutputTokens, r.call.ReasoningTokens, r.call.CachedTokens = tokenUsage(answer)
+	}
+	if isOpenRouter(r.call.Host) {
+		r.call.Cost = openRouterCost(answer)
 	}
 	r.call.Status, r.call.Error = callOutcome(err)
 	if err == nil && r.dims != nil {
@@ -350,15 +355,20 @@ func callOutcome(err error) (status, message string) {
 	return status, message
 }
 
-var tokenRE = regexp.MustCompile(`"(prompt_tokens|input_tokens|prompt_eval_count|completion_tokens|output_tokens|eval_count|total_tokens|reasoning_tokens|thinking_tokens|promptTokenCount|candidatesTokenCount|thoughtsTokenCount|totalTokenCount)"\s*:\s*(\d+)`)
+var tokenRE = regexp.MustCompile(`"(prompt_tokens|input_tokens|prompt_eval_count|completion_tokens|output_tokens|eval_count|total_tokens|reasoning_tokens|thinking_tokens|promptTokenCount|candidatesTokenCount|thoughtsTokenCount|totalTokenCount|cached_tokens|prompt_cache_hit_tokens|cachedContentTokenCount|cache_read_input_tokens|cache_creation_input_tokens)"\s*:\s*(\d+)`)
 
 // tokenUsage reads the token counts every provider dialect puts next to its
 // result. Embedding and rerank services often report only a total. reasoning
 // is the part of output spent on thinking, which Gemini counts next to it.
-func tokenUsage(answer []byte) (input, output, reasoning int) {
-	total, apart := 0, 0
+// cached is the part of input read from a cache; Claude counts that, and what
+// it writes to the cache, next to its input.
+func tokenUsage(answer []byte) (input, output, reasoning, cached int) {
+	total, apart, read, written := 0, 0, 0, 0
 	for _, m := range tokenRE.FindAllSubmatch(answer, -1) {
 		n, _ := strconv.Atoi(string(m[2]))
+		if n == 0 {
+			continue // some relays add the names of the other dialect with zeros
+		}
 		switch string(m[1]) {
 		case "prompt_tokens", "input_tokens", "prompt_eval_count", "promptTokenCount":
 			input = n
@@ -368,12 +378,48 @@ func tokenUsage(answer []byte) (input, output, reasoning int) {
 			reasoning = n
 		case "thoughtsTokenCount":
 			reasoning, apart = n, n
+		case "cached_tokens", "prompt_cache_hit_tokens", "cachedContentTokenCount":
+			cached = n
+		case "cache_read_input_tokens":
+			read = n
+		case "cache_creation_input_tokens":
+			written = n
 		default:
 			output = n
 		}
 	}
 	output += apart
-	return cmp.Or(input, max(0, total-output)), output, reasoning
+	input += read + written
+	return cmp.Or(input, max(0, total-output)), output, reasoning, cmp.Or(read, cached)
+}
+
+var (
+	costRE     = regexp.MustCompile(`"cost"\s*:\s*(\d[\d.eE+-]*)`)
+	upstreamRE = regexp.MustCompile(`"upstream_inference_cost"\s*:\s*(\d[\d.eE+-]*)`)
+	ownKeyRE   = regexp.MustCompile(`"is_byok"\s*:\s*true`)
+)
+
+// openRouterCost reads what OpenRouter charged in US dollars. For a request with
+// the account's own provider key that is only the fee, so what the provider
+// charged is added. Other services do not return money, or not in which currency.
+func openRouterCost(answer []byte) *float64 {
+	read := func(re *regexp.Regexp) (float64, bool) {
+		m := re.FindSubmatch(answer)
+		if m == nil {
+			return 0, false
+		}
+		n, err := strconv.ParseFloat(string(m[1]), 64)
+		return n, err == nil
+	}
+	cost, ok := read(costRE)
+	if !ok {
+		return nil
+	}
+	if ownKeyRE.Match(answer) {
+		upstream, _ := read(upstreamRE)
+		cost += upstream
+	}
+	return &cost
 }
 
 // ---- writing ----
@@ -389,7 +435,8 @@ type callLog struct {
 	room    chan struct{} // closed when records were written
 	started bool
 	closed  bool
-	missing int // not stored, and not yet counted in the settings
+	failing bool // the last batch could not be stored
+	missing int  // not stored, and not yet counted in the settings
 	// Requests without an answer yet.
 	active map[*callRecord]domain.ModelCall
 
@@ -423,16 +470,32 @@ func signal(ch chan struct{}) {
 	}
 }
 
+// add queues a record. A full queue holds the request up, unless the database
+// does not take records anyway or the request is over: then the record is lost.
 func (l *callLog) add(r *callRecord) {
 	size := r.size()
 	l.mu.Lock()
-	for !l.closed && l.held > 0 && (l.held >= callQueueMax || l.bytes+size > callQueueBytes) {
+	lost := false
+	for !l.closed && !lost && l.held > 0 && (l.held >= callQueueMax || l.bytes+size > callQueueBytes) {
+		if l.failing {
+			lost = true
+			break
+		}
 		room := l.room
 		l.mu.Unlock()
-		<-room
+		select {
+		case <-room:
+		case <-r.gone:
+			lost = true
+		}
 		l.mu.Lock()
 	}
 	delete(l.active, r)
+	if lost && !l.closed {
+		l.missing++
+		l.mu.Unlock()
+		return
+	}
 	if l.closed { // close recorded it as interrupted
 		l.mu.Unlock()
 		return
@@ -501,7 +564,7 @@ func (l *callLog) writeBatch() bool {
 	}
 	err := l.write(calls)
 	l.mu.Lock()
-	if err != nil {
+	if l.failing = err != nil; l.failing {
 		l.missing += len(calls)
 	}
 	missing := l.missing

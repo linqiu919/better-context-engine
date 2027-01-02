@@ -1,4 +1,6 @@
 import type { DevRule, ProjectRow, RuleList, RuleProject, RuleSettings, RuleTrigger } from '../types'
+import type { Problem } from '../hooks/useCheck'
+import { need } from './checks'
 import { isManaged } from './projects'
 
 // When a rule is given to an agent: the name and what it means.
@@ -51,6 +53,12 @@ const lines=(v?:string[])=>(v||[]).map(x=>x.trim()).filter(Boolean)
 // cleanRule drops blank lines and what the chosen trigger does not use.
 export const cleanRule=(r:RuleSettings):RuleSettings=>({title:r.title.trim(),body:r.body.trim(),trigger:r.trigger,must:r.must,paths:r.trigger==='files'?lines(r.paths):[],topics:r.trigger==='topic'?lines(r.topics):[],reason:r.reason?.trim(),origin:r.origin})
 export const complete=(r:RuleSettings)=>{const c=cleanRule(r);return !!c.title&&(c.trigger!=='files'||!!c.paths!.length)&&(c.trigger!=='topic'||!!c.topics!.length)}
+// ruleProblems says what keeps a rule from being complete, by field.
+export const ruleProblems=(t:T,r:RuleSettings):Record<string,Problem>=>{const c=cleanRule(r);return {
+  title:need(t,t('Title'),c.title),
+  topics:c.trigger==='topic'&&!c.topics!.length&&t('Describe at least one task.'),
+  paths:c.trigger==='files'&&!c.paths!.length&&t('Enter at least one file pattern.'),
+}}
 
 // textLines are the first lines of a rule's text without its markup.
 export const textLines=(r:RuleSettings,max:number)=>r.body.split('\n').filter(l=>!l.trim().startsWith('```')).map(l=>l.replace(/^\s*(?:[-*+]|\d+[.)]|#+|>)\s+(?:\[[ xX]\]\s+)?/,'').replace(/\*\*|`/g,'').trim()).filter(l=>l&&l!==r.title).slice(0,max)
@@ -66,3 +74,15 @@ export function overlap(text:string,topic:string):[number,number]|null{
 }
 // exampleFile is a path the pattern matches.
 export const exampleFile=(pattern:string)=>pattern.replace(/\{([^,}]*)[^}]*\}/g,'$1').replace(/\*\*\/(?=.)/g,'').replace(/\/$/,'/**').replace(/\*+/g,'example')
+
+export function ruleHas(r:DevRule,query:string){
+  const text=[r.title,r.body,r.reason,r.project,...r.topics||[],...r.paths||[]].join('\n').toLowerCase()
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every(w=>text.includes(w))
+}
+// crowded finds the project whose rules for every task are more than an agent
+// gets in full, the worst one when there are several.
+export function crowded(list:RuleList,rules:DevRule[],project?:RuleProject){
+  const always=rules.filter(r=>r.status==='active'&&r.trigger==='always')
+  const loads=(project?[project]:list.projects).map(p=>{const own=always.filter(r=>applies(r,p));return {project:p.label,count:own.length,tokens:own.reduce((n,r)=>n+r.tokens,0)}})
+  return loads.filter(v=>v.count>1&&v.tokens>list.always_limit).sort((a,b)=>b.tokens-a.tokens)[0]
+}

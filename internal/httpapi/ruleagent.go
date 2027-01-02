@@ -33,9 +33,7 @@ type agentRule struct {
 	// Force saves a rule although there are similar ones.
 	Force bool `json:"force"`
 
-	ProjectName string   `json:"project_name"`
-	Git         *gitMeta `json:"git"`
-	ProjectID   string   `json:"project_id"`
+	agentProject
 }
 
 func (q agentRule) apply(v *domain.RuleSettings) {
@@ -93,11 +91,11 @@ func (s *Server) saveAgentRule(w http.ResponseWriter, r *http.Request) {
 			rule.Status = domain.RuleDraft
 		}
 	} else {
-		if rule, _, ok = s.rule(w, r, req.ID, true); !ok {
+		if rule, _, ok = s.rule(w, r, req.ID, false); !ok {
 			return
 		}
-		if rule.UserID == "" && (rule.Status != domain.RuleDraft || req.Enabled != nil) {
-			writeError(w, http.StatusForbidden, "this rule applies to other people as well, so it can only be changed, published or turned off in the BCE console")
+		if !a.canEdit(rule) || rule.UserID == "" && (rule.Status != domain.RuleDraft || req.Enabled != nil) {
+			writeError(w, http.StatusForbidden, "this rule applies to other people as well, so it can only be changed, published or turned off on the Rules page of the BCE console; tell the user")
 			return
 		}
 		action = "rule.update"
@@ -217,18 +215,20 @@ func (a ruleAccess) requestProject(cloudID, repoKey, workspace string) *ruleProj
 			return p
 		}
 	}
+	// A project that is known to be of another repository only shares the name.
 	return find(func(p *ruleProject) bool {
-		return p.TeamID == "" && workspace != "" && (slices.Contains(p.Keys, nameRuleKey(workspace)) || repoKey == "" && slices.Contains(p.Workspaces, workspace))
+		return p.TeamID == "" && workspace != "" && (p.Key == nameRuleKey(workspace) ||
+			repoKey == "" && (slices.Contains(p.Keys, nameRuleKey(workspace)) || slices.Contains(p.Workspaces, workspace)))
 	})
 }
 
 func savedText(rule domain.DevRule) string {
+	if rule.Status == domain.RuleDisabled {
+		return fmt.Sprintf("Turned off %s: %s\nAgents do not get it any more, and you should not go by it either. The user can turn it on again or delete it on the Rules page of the BCE console.", rule.ID, rule.Title)
+	}
 	text := fmt.Sprintf("Saved %s: %s\n", rule.ID, rule.Title)
-	switch rule.Status {
-	case domain.RuleDraft:
+	if rule.Status == domain.RuleDraft {
 		return text + "It applies to other people as well, so it is a draft until somebody publishes it on the Rules page of the BCE console. Tell the user."
-	case domain.RuleDisabled:
-		return text + "It is turned off and no longer given to agents."
 	}
 	whose := "in all projects of the user"
 	if rule.Scope == domain.RuleProject {
@@ -259,6 +259,6 @@ func similarText(a ruleAccess, similar []domain.DevRule) string {
 			b.WriteString(o.Body + "\n")
 		}
 	}
-	b.WriteString("\nIf one of them already says it, there is nothing to do. To change one, call save_rule with its id. If yours is really a different rule, call save_rule again with force set to true.")
+	b.WriteString("\nIf one of them already says it, there is nothing to do. If the user has changed their mind about one or adds to it, call save_rule with its id and what changes. If yours is really a different rule, call save_rule again with force set to true.")
 	return b.String()
 }

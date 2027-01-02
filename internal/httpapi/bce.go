@@ -52,7 +52,8 @@ func (s *Server) currentBCEToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"token": user.BCEToken})
+	// A token can exist without its text, which is then no longer readable.
+	writeJSON(w, 200, map[string]any{"token": user.BCEToken, "exists": user.BCETokenHash != ""})
 }
 
 func (s *Server) myBCEProjects(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +115,22 @@ func (s *Server) serveSnapshotFiles(w http.ResponseWriter, r *http.Request, snap
 // deleteMyBCEProject purges one project row; ?branch= selects the row of a
 // git-aware client (empty for rows archived without branch tracking).
 func (s *Server) deleteMyBCEProject(w http.ResponseWriter, r *http.Request) {
-	err := s.removeBCEProject(r.Context(), currentUser(r), r.PathValue("name"), r.URL.Query().Get("branch"), nil, nil)
+	user := currentUser(r)
+	s.deleteBCEProject(w, r, user, user.ID, nil)
+}
+
+// adminDeleteBCEProject purges a project row of any user.
+func (s *Server) adminDeleteBCEProject(w http.ResponseWriter, r *http.Request) {
+	owner, err := s.store.UserByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err, "user not found", "")
+		return
+	}
+	s.deleteBCEProject(w, r, currentUser(r), owner.ID, map[string]any{"owner": owner.Username})
+}
+
+func (s *Server) deleteBCEProject(w http.ResponseWriter, r *http.Request, by domain.User, ownerID string, meta map[string]any) {
+	err := s.removeBCEProject(r.Context(), by, ownerID, r.PathValue("name"), r.URL.Query().Get("branch"), nil, meta)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, 404, "project not found")
 		return
@@ -152,28 +168,28 @@ func (s *Server) setBCEProjectProtection(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// removeBCEProject deletes one of the user's project rows and refunds its
+// removeBCEProject deletes one of the owner's project rows and refunds its
 // share of today's upload volume. Only the row removal happens before it
 // returns; the snapshot/blob cascade, which takes seconds on large workspaces,
 // finishes in the background. allow, when given, may refuse the deletion; it
 // runs under the lock, so what it checked still holds when the row goes.
-func (s *Server) removeBCEProject(ctx context.Context, user domain.User, name, branch string, allow func() error, meta map[string]any) error {
-	snapID, err := s.detachBCEProject(ctx, user.ID, name, branch, allow)
+func (s *Server) removeBCEProject(ctx context.Context, by domain.User, ownerID, name, branch string, allow func() error, meta map[string]any) error {
+	snapID, err := s.detachBCEProject(ctx, ownerID, name, branch, allow)
 	if err != nil {
 		return err
 	}
 	label := domain.BCEProjectLabel(name, branch)
-	s.audit(ctx, user, "ace_project.delete", "ace_project", label, "success", meta)
+	s.audit(ctx, by, "ace_project.delete", "ace_project", label, "success", meta)
 	if s.stopCtx.Err() == nil {
 		s.bgWG.Add(1)
 		go func() {
 			defer s.bgWG.Done()
 			start := time.Now()
-			if err := s.indexer.PurgeBCESnapshot(s.stopCtx, user.ID, snapID); err != nil {
-				s.logger.Warn("ace project purge", "user", user.Username, "project", label, "error", err)
+			if err := s.indexer.PurgeBCESnapshot(s.stopCtx, ownerID, snapID); err != nil {
+				s.logger.Warn("ace project purge", "user", by.Username, "project", label, "error", err)
 				return
 			}
-			s.logger.Info("ace project purge", "user", user.Username, "project", label, "duration_ms", time.Since(start).Milliseconds())
+			s.logger.Info("ace project purge", "user", by.Username, "project", label, "duration_ms", time.Since(start).Milliseconds())
 		}()
 	}
 	return nil
@@ -542,7 +558,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	// The rules and memories are the caller's, so they are added to what is
 	// cached and shared.
 	complete := func(files []string, spans []indexer.CodeSpan, retrieval string) string {
-		return s.withMemories(r, memories, searched{req.InformationRequest, spans, checkpointID, blobs}, s.withRules(r, rules, req.InformationRequest, files, retrieval))
+		return s.withMemories(r, memories, searched{req.InformationRequest, spans, nil, checkpointID, blobs, workspaceMeta(r, "", req.Git).Branch}, s.withRules(r, rules, req.InformationRequest, files, retrieval))
 	}
 	// Same workspace content + same question + same output cap + same model
 	// settings = same answer: any file or model change misses naturally.
@@ -554,7 +570,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 1, Timestamp: time.Now()})
 		s.recordBCEUsage(r, "retrieval", entry.Tokens)
 		s.recordTeamUsage(r, "retrieval", project)
-		s.recordProjectSearch(r.Context(), currentUser(r).ID, projectName)
+		s.recordProjectSearch(r, projectName, project)
 		writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": complete(entry.Files, entry.Spans, entry.Formatted), "retrieval_status": retrievalStatus{Cached: true}}))
 		return
 	}
@@ -618,7 +634,7 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		"budget_left_ms", result.Stages.BudgetLeftMS)
 	s.recordBCEUsage(r, "retrieval", int64(result.TokenEstimate))
 	s.recordTeamUsage(r, "retrieval", project)
-	s.recordProjectSearch(r.Context(), currentUser(r).ID, projectName)
+	s.recordProjectSearch(r, projectName, project)
 	writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": complete(hitFiles(result), hitSpans(result), result.FormattedRetrieval), "retrieval_status": newRetrievalStatus(result)}))
 }
 
@@ -721,8 +737,13 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 		ctx = indexer.WithRules(ctx, indexer.RenderRules(indexer.SelectRules(found.rules, indexer.RuleTask{Text: prompt, Topics: found.topics}), nil))
 	}
 	if found := <-memories; len(found.memories) > 0 {
-		fit, _ := indexer.FitMemories(indexer.RankMemories(found.memories, indexer.MemoryTask{Text: prompt, Close: found.closeness}), nil, false)
-		ctx = indexer.WithMemories(ctx, indexer.RenderMemories(fit, nil, nil))
+		ranked := indexer.RankMemories(found.memories, indexer.MemoryTask{Text: prompt, Close: found.closeness})
+		ranked = ranked[:min(len(ranked), 10)]
+		checking, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		checks := s.indexer.CheckMemories(checking, s.indexer.CurrentSnapshot(checking, currentUser(r).ID, ws), nil, ranked, false)
+		cancel()
+		fit, _ := indexer.FitMemories(ranked, checks, false)
+		ctx = indexer.WithMemories(ctx, indexer.RenderMemories(fit, checks, ws.Branch, nil, nil))
 	}
 	text, err := s.indexer.EnhancePrompt(ctx, currentUser(r).ID, ws, prompt, req.ChatHistory)
 	if err != nil {

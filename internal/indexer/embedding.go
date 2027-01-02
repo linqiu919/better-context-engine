@@ -494,10 +494,7 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, key string, inputs []
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
 	}
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	body := map[string]any{"model": cfg.Model, "input": inputs}
 	// Asymmetric retrieval providers can opt in to receiving input_type
 	// ("query" / "document") via settings; off by default because strict

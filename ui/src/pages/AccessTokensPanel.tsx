@@ -1,9 +1,14 @@
-import { useEffect, useState } from 'react'
-import { Button, Input, Select } from '@geist-ui/core'
-import { Check, Copy, Eye, Plus, RefreshCw, Slash } from '../icons'
+import { useState } from 'react'
+import { MultiSelect, Select } from '../components/Select'
+import { Button } from '../components/Button'
+import { Check, Copy, Eye, Key, Plus, RefreshCw, Slash } from '../icons'
 import { api, jsonBody } from '../api'
-import type { ApiScope, ApiToken, ManagedProject, Team } from '../types'
+import type { ApiScope, ApiToken, ManagedProject, PersonalToken, Team } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
+import { FieldError, TextField } from '../components/Field'
+import { useCheck } from '../hooks/useCheck'
+import { need } from '../lib/checks'
 import { PageHeader } from '../components/PageHeader'
 import { RowActions } from '../components/RowMenu'
 import { ConfirmModal } from '../components/ConfirmModal'
@@ -14,8 +19,9 @@ import { teamApi } from '../components/TeamModals'
 import { useCopy } from '../hooks/useCopy'
 import type { Resource } from '../hooks/useResource'
 import { TextSwap } from '../components/TextSwap'
-import { formatDate, formatFull, maskToken, projectLabel } from '../lib/format'
+import { formatFull, formatRecent, maskToken, projectLabel } from '../lib/format'
 import { siteBaseUrl } from '../site/mcpConfig'
+import { useEscape } from '../hooks/useEscape'
 
 const scopeLabel:Record<ApiScope,string>={search:'Search',ingest:'Push',config_read:'View & test configuration',config_write:'Change configuration'}
 const LIFETIMES=[0,30,90,365]
@@ -33,23 +39,22 @@ const PURPOSES:Purpose[]=[
 // The others are restricted "bcek_" tokens: shown once, limited to the chosen
 // scopes, optionally to some cloud projects, and revocable one by one. With
 // team the list is the team's, which has restricted tokens only.
-export function AccessTokensPanel({admin=false,team,personal,tokens,projects}:{admin?:boolean;team?:Team;personal?:Resource<string>;tokens:Resource<ApiToken[]>;projects:Resource<ManagedProject[]>}){
+export function AccessTokensPanel({admin=false,team,personal,tokens,projects}:{admin?:boolean;team?:Team;personal?:Resource<PersonalToken>;tokens:Resource<ApiToken[]>;projects:Resource<ManagedProject[]>}){
   const {t,language}=useI18n()
   const [creating,setCreating]=useState(false)
   const [created,setCreated]=useState<{token:string;scopes:ApiScope[]}|null>(null)
   const [viewing,setViewing]=useState<ApiToken|null>(null)
   const [pendingRevoke,setPendingRevoke]=useState<ApiToken|null>(null)
   const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
   const path=team?teamApi(team.id,'/api-tokens'):'/api/v1/me/api-tokens'
   // A deleted project stays in the whitelist on purpose: dropping it could
   // empty the list, and an empty list grants every managed project.
   const projectName=(id:string)=>{const p=projects.data?.find(p=>p.id===id);return p?projectLabel(p.name,p.branch):projects.data?t('Deleted project'):id}
   const revoke=async()=>{
     if(!pendingRevoke||busy)return
-    setBusy(true);setError('')
-    try{await api(`${path}/${encodeURIComponent(pendingRevoke.id)}`,{method:'DELETE'});setPendingRevoke(null);tokens.reload()}
-    catch(e){setError(t((e as Error).message))}
+    setBusy(true)
+    try{await api(`${path}/${encodeURIComponent(pendingRevoke.id)}`,{method:'DELETE'});setPendingRevoke(null);tokens.reload();toast.ok('Token revoked')}
+    catch(e){toast.error(e)}
     finally{setBusy(false)}
   }
   const expired=(tok:ApiToken)=>!!tok.expires_at&&Date.parse(tok.expires_at)<=Date.now()
@@ -62,19 +67,19 @@ export function AccessTokensPanel({admin=false,team,personal,tokens,projects}:{a
       <table className="data-table fixed-table card-table token-table">
         <thead><tr><th>{t('Name')}</th><th>{t('Token')}</th><th>{t('Scopes')}</th><th className="wide-only">{t('Projects')}</th><th>{t('Expires')}</th><th className="wide-only">{t('Last used')}</th><th/></tr></thead>
         <tbody>{personal&&<PersonalTokenRow token={personal}/>}{(list||[]).map(tok=><tr key={tok.id}>
-          <td className="c-main"><strong className="cut" title={tok.name}>{tok.name}</strong><small className="token-created cut">{tok.creator&&`${tok.creator} · `}{t('Created')} {formatDate(tok.created_at,language)}</small></td>
+          <td className="c-main"><strong className="cut" title={tok.name}>{tok.name}</strong><small className="token-created cut">{tok.creator&&`${tok.creator} · `}{t('Created')} {formatRecent(tok.created_at,language)}</small></td>
           <td><code className="inline-code">{tok.token_prefix}…</code></td>
           <td className="c-meta"><Scopes scopes={tok.scopes}/></td>
           <td className="wide-only">{tok.project_ids.length?<div className="cell-line"><span title={projectName(tok.project_ids[0])}>{projectName(tok.project_ids[0])}</span>{tok.project_ids.length>1&&<small>{t('{n} in total',{n:tok.project_ids.length})}</small>}</div>:t('All cloud projects')}</td>
-          <td className="c-side">{!tok.expires_at?t('Never'):expired(tok)?<span className="status-pill warn"><i className="status-dot warn"/><em>{t('Expired')}</em></span>:formatDate(tok.expires_at,language)}</td>
-          <td className="wide-only">{tok.last_used_at?formatDate(tok.last_used_at,language):'—'}</td>
+          <td className="c-side">{!tok.expires_at?t('Never'):expired(tok)?<span className="status-pill warn"><i className="status-dot warn"/><em>{t('Expired')}</em></span>:formatRecent(tok.expires_at,language)}</td>
+          <td className="wide-only">{tok.last_used_at?formatRecent(tok.last_used_at,language):'—'}</td>
           <td className="c-act"><RowActions items={[
             {label:t('View'),icon:<Eye/>,onAction:()=>setViewing(tok)},
-            {label:t('Revoke'),icon:<Slash/>,danger:true,onAction:()=>{setError('');setPendingRevoke(tok)}},
+            {label:t('Revoke'),icon:<Slash/>,danger:true,onAction:()=>{setPendingRevoke(tok)}},
           ]}/></td>
         </tr>)}</tbody>
       </table>
-      {team&&list?.length===0&&<Empty title={t('No team tokens yet.')} text={t('Create one for the CI or agent that works for the team.')}/>}
+      {team&&list?.length===0&&<Empty icon={Key} title={t('No team tokens yet.')} text={t('Create one for the CI or agent that works for the team.')}/>}
     </div>
     {creating&&<CreateTokenModal path={path} team={team} admin={admin} projects={projects.data||[]} projectsError={projects.error} onRetryProjects={projects.reload} onClose={()=>setCreating(false)} onCreated={v=>{setCreating(false);setCreated(v);tokens.reload()}}/>}
     {created&&<TokenRevealModal token={created.token} scopes={created.scopes} onClose={()=>setCreated(null)}/>}
@@ -91,34 +96,35 @@ export function AccessTokensPanel({admin=false,team,personal,tokens,projects}:{a
     {pendingRevoke&&<ConfirmModal
       title={t('Revoke access token')} target={pendingRevoke.name}
       text={t('Every CI job, CLI script or agent using this token is rejected immediately. This cannot be undone.')}
-      confirmLabel={t('Revoke')} danger busy={busy} error={error}
-      onCancel={()=>{if(!busy){setPendingRevoke(null);setError('')}}} onConfirm={()=>void revoke()}/>}
+      confirmLabel={t('Revoke')} danger busy={busy}
+      onCancel={()=>{if(!busy){setPendingRevoke(null)}}} onConfirm={()=>void revoke()}/>}
   </>
 }
 
 // Scopes shows the first permissions; the token's details list them all.
+const SCOPE_ORDER=Object.keys(scopeLabel) as ApiScope[]
 function Scopes({scopes}:{scopes:ApiScope[]}){
   const {t}=useI18n()
   const shown=scopes.length>2?1:2
-  return <div className="cell-line">{scopes.slice(0,shown).map(s=><span key={s} className={`scope-pill ${s}`}>{t(scopeLabel[s])}</span>)}{scopes.length>shown&&<small>{t('{n} in total',{n:scopes.length})}</small>}</div>
+  return <div className="cell-line">{[...scopes].sort((a,b)=>SCOPE_ORDER.indexOf(a)-SCOPE_ORDER.indexOf(b)).slice(0,shown).map(s=><span key={s} className={`scope-pill ${s}`}>{t(scopeLabel[s])}</span>)}{scopes.length>shown&&<small>{t('{n} in total',{n:scopes.length})}</small>}</div>
 }
 
-// PersonalTokenRow is the one token whose plaintext stays readable. Token
-// states: present ('' = none yet) | unknown (fetch failed). An
+// PersonalTokenRow is the one token whose plaintext stays readable, unless the
+// server's encryption key was replaced: it still works then. A fetch that failed
+// leaves it unknown. An
 // unknown token must not offer "Generate": generating revokes whatever token
 // the user's clients are already using.
-function PersonalTokenRow({token}:{token:Resource<string>}){
+function PersonalTokenRow({token}:{token:Resource<PersonalToken>}){
   const {t}=useI18n()
-  const plain=token.data??''
+  const plain=token.data?.token||'',exists=!!token.data?.exists
   const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
   const [confirming,setConfirming]=useState(false)
   const [copied,copy]=useCopy()
   const generate=async()=>{
     if(busy)return
-    setBusy(true);setError('')
-    try{const v=await api<{token:string}>('/api/v1/me/ace-token',{method:'POST'});token.setData(v.token);setConfirming(false)}
-    catch(e){setError(t((e as Error).message))}
+    setBusy(true)
+    try{const v=await api<{token:string}>('/api/v1/me/ace-token',{method:'POST'});token.setData({token:v.token,exists:true});setConfirming(false);toast.ok('Token generated')}
+    catch(e){toast.error(e)}
     finally{setBusy(false)}
   }
   return <tr>
@@ -129,20 +135,19 @@ function PersonalTokenRow({token}:{token:Resource<string>}){
         <code className="inline-code" title={maskToken(plain)}>{plain.slice(0,8)}…{plain.slice(-4)}</code>
         <button type="button" className="icon-button" onClick={()=>copy(plain)} aria-label={t('Copy token')} title={t(copied?'Copied':'Copy token')}>{copied?<Check size={14}/>:<Copy size={14}/>}</button>
       </div>
-      :t('No token generated yet.')}
-      {error&&!confirming&&<p className="form-error">{error}</p>}
+      :t(exists?'In use, but it can no longer be shown.':'No token generated yet.')}
     </td>
     <td className="c-extra"><Scopes scopes={['search','ingest']}/></td>
     <td className="wide-only">{t('All projects')}</td>
     <td className="c-side">{t('Never')}</td>
     <td className="wide-only">—</td>
     <td className="c-act">
-      {token.data!==null&&<RowActions items={[{label:t(plain?'Regenerate':'Generate'),icon:<RefreshCw/>,loading:busy&&!confirming,disabled:busy,onAction:()=>plain?setConfirming(true):void generate()}]}/>}
+      {token.data!==null&&<RowActions items={[{label:t(exists?'Regenerate':'Generate'),icon:<RefreshCw/>,loading:busy&&!confirming,disabled:busy,onAction:()=>exists?setConfirming(true):void generate()}]}/>}
       {confirming&&<ConfirmModal
         title={t('Regenerate personal token')}
         text={t('The current token stops working immediately; every MCP / BCE client using it must be updated with the new one.')}
-        confirmLabel={t('Regenerate')} danger busy={busy} error={error}
-        onCancel={()=>{setConfirming(false);setError('')}} onConfirm={()=>void generate()}/>}
+        confirmLabel={t('Regenerate')} danger busy={busy}
+        onCancel={()=>{setConfirming(false)}} onConfirm={()=>void generate()}/>}
     </td>
   </tr>
 }
@@ -156,7 +161,7 @@ function CreateTokenModal({path,team,admin,projects,projectsError,onRetryProject
   const [days,setDays]=useState(PURPOSES[0].days)
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  useEscape(onClose,busy)
   const cancel=()=>{if(!busy)onClose()}
   const choose=(p:Purpose)=>{setPurpose(p);setScopes(p.scopes);setDays(p.days)}
   // Changing the configuration needs reading it, so the two move together.
@@ -172,9 +177,10 @@ function CreateTokenModal({path,team,admin,projects,projectsError,onRetryProject
   }
   const scopeChoices:ApiScope[]=admin?['search','ingest','config_read','config_write']:['search','ingest']
   const canWriteConfig=scopes.includes('config_write')
+  const check=useCheck({name:need(t,t('Name'),name),scopes:!scopes.length&&t('Select at least one.')})
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(busy||!name.trim()||!scopes.length)return
+    if(busy||!check.ok())return
     setBusy(true);setError('')
     try{
       const v=await api<{token:string}>(path,{method:'POST',...jsonBody({name:name.trim(),scopes,project_ids:projectIDs,expires_days:days})})
@@ -187,36 +193,33 @@ function CreateTokenModal({path,team,admin,projects,projectsError,onRetryProject
     <div className="modal-form">
       <div className="modal-field">
         <span>{t('Purpose')}</span>
-        <div className="purge-days scope-choice" role="radiogroup" aria-label={t('Purpose')}>
+        <div className="scope-choice" role="radiogroup" aria-label={t('Purpose')}>
           {PURPOSES.filter(p=>admin||!p.admin).map(p=><button key={p.id} type="button" role="radio" aria-checked={purpose.id===p.id} className={purpose.id===p.id?'active':''} onClick={()=>choose(p)}>{t(p.label)}</button>)}
         </div>
       </div>
-      <Input crossOrigin="" width="100%" autoFocus autoComplete="off" placeholder={t(purpose.example)} value={name} onChange={e=>setName(e.target.value)}>{t('Name')}</Input>
+      <TextField autoFocus label={t('Name')} placeholder={t(purpose.example)} value={name} onChange={setName} error={check.of('name')}/>
       <div className="modal-field">
         <span>{t('Scopes')}</span>
-        <div className="purge-days scope-choice" role="group" aria-label={t('Scopes')}>
+        <div className="scope-choice" role="group" aria-label={t('Scopes')} aria-invalid={!!check.of('scopes')||undefined}>
           {scopeChoices.map(s=><button key={s} type="button" aria-pressed={scopes.includes(s)} className={scopes.includes(s)?'active':''} onClick={()=>toggle(s)}>{t(scopeLabel[s])}</button>)}
         </div>
+        <FieldError text={check.of('scopes')}/>
         <p className="modal-hint">{t('Search: retrieval and prompt enhancement. Push: upload and publish via CI or CLI.')}</p>
         {admin&&<p className="modal-hint">{t('Configuration: an agent connects over MCP to view, test, tune and change the retrieval configuration. It never sees API keys, and service addresses and the embedding model still need your confirmation.')}</p>}
       </div>
       <div className="modal-field">
         <span>{t('Projects')}</span>
-        <Select width="100%" multiple value={projectIDs} placeholder={t('All cloud projects')} disabled={!projects.length} onChange={v=>setProjectIDs(Array.isArray(v)?v:[v])} aria-label={t('Projects')}>
-          {projects.map(p=><Select.Option key={p.id} value={p.id}>{projectLabel(p.name,p.branch)}</Select.Option>)}
-        </Select>
+        <MultiSelect field label={t('Projects')} placeholder={t('All cloud projects')} disabled={!projects.length} value={projectIDs} options={projects.map(p=>[p.id,projectLabel(p.name,p.branch)])} onChange={setProjectIDs}/>
         {projectsError&&<LoadError error={projectsError} onRetry={onRetryProjects}/>}
         <p className="modal-hint">{t(team?'Leave empty to cover every cloud project of the team, including future ones.':'Leave empty to cover every cloud project you own, including future ones.')}</p>
       </div>
       <div className="modal-field">
         <span>{t('Expires')}</span>
-        <Select width="100%" value={String(days)} onChange={v=>setDays(Number(v))} aria-label={t('Expires')}>
-          {(canWriteConfig?[CONFIG_WRITE_DAYS]:LIFETIMES).map(d=><Select.Option key={d} value={String(d)}>{d?t('{n} days',{n:d}):t('Never')}</Select.Option>)}
-        </Select>
+        <Select field label={t('Expires')} value={String(days)} options={(canWriteConfig?[CONFIG_WRITE_DAYS]:LIFETIMES).map(d=>[String(d),d?t('{n} days',{n:d}):t('Never')])} onChange={v=>setDays(Number(v))}/>
       </div>
     </div>
     {error&&<p className="form-error">{error}</p>}
-    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy} disabled={!name.trim()||!scopes.length}>{t('Create')}</Button></div>
+    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy}>{t('Create')}</Button></div>
   </form></div>
 }
 

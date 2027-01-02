@@ -1,9 +1,13 @@
-import { useEffect, useState } from 'react'
-import { Button, Input } from '@geist-ui/core'
+import { useState } from 'react'
+import { Button } from '../components/Button'
 import { api, jsonBody } from '../api'
 import type { User } from '../types'
 import { useI18n } from '../i18n'
+import { TextField } from '../components/Field'
+import { useCheck } from '../hooks/useCheck'
+import { need, needSecret } from '../lib/checks'
 import { EmailField } from '../components/EmailField'
+import { useEscape } from '../hooks/useEscape'
 
 // ChangeEmailModal moves the account to a new address; the current password
 // confirms it.
@@ -11,11 +15,12 @@ export function ChangeEmailModal({current,domains,onClose,onChanged}:{current?:s
   const {t}=useI18n()
   const [email,setEmail]=useState(''),[password,setPassword]=useState('')
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  useEscape(onClose,busy)
   const cancel=()=>{if(!busy)onClose()}
+  const check=useCheck({email:need(t,t('New email'),email),password:needSecret(t,t('Current password'),password)})
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(busy||!email||!password)return
+    if(busy||!check.ok())return
     setBusy(true);setError('')
     try{onChanged((await api<{user:User}>('/api/v1/me/email',{method:'PUT',...jsonBody({email,password})})).user)}
     catch(err){setError((err as Error).message);setBusy(false)}
@@ -25,10 +30,10 @@ export function ChangeEmailModal({current,domains,onClose,onChanged}:{current?:s
     <h3>{title}</h3>
     {current&&<p className="modal-target">{current}</p>}
     <div className="modal-form">
-      <EmailField domains={domains} label={t('New email')} autoFocus onChange={setEmail}/>
-      <Input.Password crossOrigin="" width="100%" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}>{t('Current password')}</Input.Password>
+      <EmailField domains={domains} label={t('New email')} error={check.of('email')} autoFocus onChange={setEmail}/>
+      <TextField secret label={t('Current password')} autoComplete="current-password" value={password} onChange={setPassword} error={check.of('password')}/>
     </div>
     {error&&<p className="form-error" role="alert">{t(error)}</p>}
-    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy} disabled={!email||!password}>{t('Save')}</Button></div>
+    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy}>{t('Save')}</Button></div>
   </form></div>
 }

@@ -23,7 +23,7 @@ export const useSite=()=>useContext(SiteContext)
 // SiteMark is the company's icon, or the logo of BCE without one.
 export function SiteMark(){
   const {company_icon}=useSite()
-  return company_icon?<img src={company_icon} alt=""/>:<BrandLogo size={22}/>
+  return company_icon?<img src={company_icon} alt=""/>:<BrandLogo/>
 }
 
 // CompanyLockup draws whichever of icon and name is configured, or nothing.
@@ -46,8 +46,8 @@ export function PageLinks({newTab}:{newTab?:boolean}){
   const page=newTab?external:{}
   return <>
     {docs_url&&<a className="icon-button" href={docs_url} {...external} aria-label={t('Open documentation')}><BookOpen size={17}/></a>}
-    {nav_mcp&&<a className="icon-button" href="#mcp" {...page} aria-label={t('MCP server page')}><McpMark/></a>}
-    {nav_skill&&<a className="icon-button" href="#skill" {...page} aria-label={t('Agent Skill page')}><Terminal size={17}/></a>}
+    {nav_mcp&&<a className="icon-button" href="#mcp" {...page} aria-label={t('MCP setup')}><McpMark/></a>}
+    {nav_skill&&<a className="icon-button" href="#skill" {...page} aria-label={t('Skill setup')}><Terminal size={17}/></a>}
   </>
 }
 export function EcosystemLink(){

@@ -21,13 +21,16 @@ export type BceUsage = { user_id:string; username:string; avatar_url?:string; en
 export type BceUsageDay = { day:string; endpoint:string; calls:number; units:number }
 export type BceProject = { name:string; branch?:string; worktree?:boolean; protected?:boolean; branch_protected?:boolean; owner_id?:string; owner_username?:string; snapshot_id:string; file_count:number; chunk_count:number; embedded_count:number; storage_bytes:number; updated_at:string }
 export type ManagedProjectGit = { remote_url:string; auth_type:'none'|'pat'|string; has_credential:boolean; has_webhook:boolean; sync_interval_min:number; status:'idle'|'queued'|'syncing'|'error'|string; last_error?:string; last_sync_at?:string; next_sync_at?:string; sync_requested_at?:string }
+// AdminProjectDetail is what an administrator sees of a project besides its row.
+// searches are those of the last 60 days; a team's project has no model_calls.
+export type AdminProjectDetail = { searches:{day:string;count:number}[]; model_calls?:ModelCallTotals; languages:{name:string;file_count:number;size_bytes:number}[]; redundant_files:number; redundant_bytes:number; patterns:string[]; updates:{at:string;added:number;removed:number;failed?:boolean;error?:string}[] }
 export type GitPolicy = { can_create_git:boolean; allow_http:boolean; allow_private_hosts:boolean; allowed_hosts:string[] }
 export type GitProbeResult = { ok:boolean; default_branch:string; branches:string[]; truncated?:boolean }
 export type ManagedGitSyncRun = { id:string; project_id:string; trigger:string; status:'success'|'noop'|'error'|string; branch:string; commit?:string; files:number; uploaded:number; duration_ms:number; error?:string; started_at:string; finished_at:string }
 // ManagedProject: a cloud project (kind 'managed'), either push-synced (git absent) or remote Git synced (git present).
 export type ManagedProject = BceProject & { id:string; kind:'managed'; commit:string; published_at?:string; created_at:string; git?:ManagedProjectGit; webhook_secret?:string; team_id?:string }
 // ProjectRow is one row of the merged project list: an MCP project, or a managed one.
-export type ProjectRow = BceProject & { id?:string; kind?:'managed'; commit?:string; published_at?:string; git?:ManagedProjectGit }
+export type ProjectRow = BceProject & { id?:string; kind?:'managed'; commit?:string; published_at?:string; created_at?:string; team_id?:string; git?:ManagedProjectGit }
 export type ApiScope = 'search' | 'ingest' | 'config_read' | 'config_write'
 export type Passkey = { id:string; name:string; created_at:string; last_used_at?:string }
 export type ApiToken = { id:string; name:string; token_prefix:string; scopes:ApiScope[]; project_ids:string[]; expires_at?:string; last_used_at?:string; created_at:string; creator?:string }
@@ -55,7 +58,7 @@ export type DevRule = RuleSettings & { id:string; scope:RuleScope; team_id?:stri
 // it is known by in rules; workspaces (names) and cloud (IDs) are the user's
 // projects behind it. files: instruction files can be read from it.
 export type RuleProject = { id:string; label:string; team_id?:string; keys:string[]; workspaces:string[]; cloud:string[]; can_edit:boolean; files:boolean }
-export type RuleList = { rules:DevRule[]; projects:RuleProject[]; teams:{id:string;name:string;can_edit:boolean}[]; org:boolean; can_edit_org:boolean }
+export type RuleList = { rules:DevRule[]; projects:RuleProject[]; teams:{id:string;name:string;can_edit:boolean}[]; org:boolean; can_edit_org:boolean; always_limit:number }
 export type RuleVersion = RuleSettings & { version:number; changed_by:string; created_at:string }
 export type RuleDetail = { rule:DevRule; versions:RuleVersion[]; uses:Record<string,number> }
 // RuleMatch: detail is the file or description that matched; without full only
@@ -64,7 +67,9 @@ export type RuleMatch = { id:string; reason:RuleTrigger; detail?:string; full:bo
 // RuleDraft is a rule found in a document, taken from the lines from-to. other
 // is the existing rule problem is about.
 export type RuleDraft = RuleSettings & { from:number; to:number; problem?:'vague'|'duplicate'|'conflict'; note?:string; other?:string }
-export type RuleDocument = { name:string; text:string; hash:string; drafts:RuleDraft[]; by_model:boolean }
+export type RuleDocument = { name:string; text:string; hash:string; drafts:RuleDraft[]; by_model:boolean; partly?:boolean }
+// PersonalToken is empty when it exists but can no longer be decrypted.
+export type PersonalToken = { token:string; exists:boolean }
 // RuleSource is an imported file whose content is different now; ref is the
 // RuleProject it is in.
 export type RuleSource = { id:string; scope:RuleScope; team_id?:string; ref:string; path:string; project:string }
@@ -77,8 +82,8 @@ export type CodeCheck = CodePlace & { state:'same'|'changed'|'gone'; changed?:nu
 // ProjectMemory: project_id is the RuleProject it is about, uses counts the
 // last 30 days, wrong the people who found it outdated. check is missing when
 // there is no index to compare with.
-export type ProjectMemory = MemoryContent & { id:string; team_id?:string; project_key:string; project:string; project_id:string; branch?:string; status:'pending'|'active'|'outdated'|'archived'; source:'user'|'agent'; version:number; share_team_id?:string; share_state?:'suggested'|'requested'; confirmed_at:string; confirmed_by:'user'|'agent'; created_at:string; updated_at:string; uses:number; author:string; avatar?:string; mine:boolean; can_edit:boolean; can_review:boolean; tokens:number; wrong:number; my_verdict?:'correct'|'outdated'; check?:{ state:'same'|'changed'|'gone'; anchors?:CodeCheck[] } }
-export type MemoryList = { memories:ProjectMemory[]; projects:RuleProject[]; teams:{id:string;name:string;manager:boolean}[]; off:boolean; organize:MemoryOrganize }
+export type ProjectMemory = MemoryContent & { id:string; team_id?:string; project_key:string; project:string; project_id:string; branch?:string; status:'pending'|'active'|'outdated'|'archived'; source:'user'|'agent'|'import'; version:number; share_team_id?:string; share_state?:'suggested'|'requested'; confirmed_at:string; confirmed_by:'user'|'agent'; created_at:string; updated_at:string; uses:number; author:string; avatar?:string; mine:boolean; can_edit:boolean; can_review:boolean; tokens:number; wrong:number; my_verdict?:'correct'|'outdated'; check?:{ state:'same'|'changed'|'gone'; anchors?:CodeCheck[] } }
+export type MemoryList = { memories:ProjectMemory[]; projects:RuleProject[]; teams:{id:string;name:string;manager:boolean;weekly:boolean}[]; off:boolean; organize:MemoryOrganize; limit:number }
 // MemorySuggestion is what a model would do with some memories. keep is the one
 // that becomes the result, or the one of a conflict that seems to hold; cause
 // is unused when the archive is suggested without a model.
@@ -86,9 +91,10 @@ export type SuggestionAction = 'merge' | 'rewrite' | 'split' | 'archive' | 'conf
 export type MemorySuggestion = { id:string; review_id:string; team_id?:string; project_key:string; action:SuggestionAction; memories:{id:string;version:number}[]; results?:MemoryContent[]; rule?:RuleSettings; reason?:string; cause?:'unused'; keep?:string; can_decide:boolean; created_at:string }
 // MemoryReview is one run over the memories a person or a team has about a
 // project; model and problem are for administrators.
-export type MemoryReview = { id:string; team_id?:string; project_key:string; project:string; project_id:string; source:'user'|'agent'; status:'running'|'done'|'failed'; total:number; done:number; failed:number; created_at:string; updated_at:string; counts:{action:SuggestionAction;status:'pending'|'applied'|'ignored'|'stale';n:number}[]; by:string; avatar?:string; can_decide:boolean; model?:string; problem?:string }
-// MemoryOrganize: reviews has the last run of each project and team.
-export type MemoryOrganize = { available:boolean; model?:string; left:number; limit:number; suggestions:MemorySuggestion[]; reviews:MemoryReview[] }
+export type MemoryReview = { id:string; team_id?:string; project_key:string; project:string; project_id:string; source:'user'|'agent'|'weekly'; status:'running'|'done'|'failed'; total:number; done:number; failed:number; created_at:string; updated_at:string; counts:{action:SuggestionAction;status:'pending'|'applied'|'ignored'|'stale';n:number}[]; by:string; avatar?:string; can_decide:boolean; model?:string; problem?:string }
+// MemoryOrganize: reviews has the last run of each project and team; weekly is
+// for the user's own memories.
+export type MemoryOrganize = { available:boolean; model?:string; left:number; limit:number; suggestions:MemorySuggestion[]; reviews:MemoryReview[]; weekly:boolean }
 // MemoryDetail: old_code has the lines of each place as they were, if known.
 export type MemoryDetail = { memory:ProjectMemory; versions:(MemoryContent & { version:number; changed_by:string; created_at:string })[]|null; flags:{ username:string; verdict:'correct'|'outdated'; note?:string; created_at:string }[]|null; old_code:(string[]|null)[] }
 export type ProjectDirStat = { path:string; file_count:number; size_bytes:number; noisy?:boolean; note?:string }
@@ -96,9 +102,10 @@ export type ProjectFileStat = { path:string; size_bytes:number; chunk_count:numb
 export type ProjectInspect = { snapshot_id:string; model_id:string; file_count:number; storage_bytes:number; chunk_count:number; embedded_count:number; noisy_files:number; noisy_bytes:number; unembedded_count:number; ignore_patterns?:string[]; directories:ProjectDirStat[]; files:ProjectFileStat[] }
 // Handover is what someone who leaves has that others may still need.
 export type HandoverItem = { id:string; name:string; team_id?:string }
-export type Handover = { teams:{ id:string; name:string; role:TeamRole; members:{ user_id:string; username:string; role:TeamRole }[] }[]; projects:HandoverItem[]; tokens:HandoverItem[]; failed?:{ name:string; error:string }[] }
+export type Handover = { teams:{ id:string; name:string; role:TeamRole; members:{ user_id:string; username:string; role:TeamRole }[] }[]; projects:HandoverItem[]; other_teams:HandoverItem[]; tokens:HandoverItem[]; failed?:{ name:string; error:string }[] }
 export type AuditEvent = { id:string; actor:string; action:string; target_type:string; target_id:string; result:string; team_id?:string; metadata?:Record<string,unknown>; created_at:string }
-export type ModelCall = { id:string; operation_id:string; attempt:number; kind:'embedding'|'rerank'|'llm'; purpose:string; model:string; host?:string; username?:string; project:string; shared_with?:string[]; items:number; dimensions?:number; input_tokens:number; output_tokens:number; reasoning_tokens?:number; duration_ms:number; status:'ok'|'failed'|'rate_limited'|'timeout'|'canceled'; http_status?:number; error?:string; created_at:string; has_content:boolean }
+export type ModelCall = { id:string; operation_id:string; attempt:number; kind:'embedding'|'rerank'|'llm'; purpose:string; model:string; host?:string; username?:string; project:string; shared_with?:string[]; items:number; dimensions?:number; input_tokens:number; output_tokens:number; reasoning_tokens?:number; cached_tokens?:number; cost_usd?:number; duration_ms:number; status:'ok'|'failed'|'rate_limited'|'timeout'|'canceled'; http_status?:number; error?:string; created_at:string; has_content:boolean }
+export type ModelCallTotals = { calls:number; input_tokens:number; output_tokens:number; reasoning_tokens:number; cached_tokens:number; cost_calls:number; cost_usd?:number }
 export type ModelCallDetail = { call:ModelCall; operation_calls:number; can_view_content:boolean }
 export type ModelCallContent = { request:string; response:string; code?:{path:string;start_line?:number;end_line?:number}[]; redacted:number; truncated?:boolean }
 export type ModelLogSettings = { content:boolean; content_decided:boolean; full_code:boolean; days:number; content_days:number; viewers:{id:string;username:string}[]; missing:number; missing_at:string; usage:{call_bytes:number;content_bytes:number;oldest?:string} }

@@ -117,26 +117,45 @@ func (s *Server) findMemories(r *http.Request, project domain.ManagedProject, wo
 	return out
 }
 
-// searched is what a search looked at and found.
+// searched is what a search looked at and found, or the files an agent is about
+// to change.
 type searched struct {
 	task       string
 	spans      []indexer.CodeSpan
+	files      []string
 	snapshotID string
 	blobs      []string
+	branch     string
 }
 
-// withMemories puts the memories for a search behind its result, those the
-// agent's session does not have yet.
+// withMemories puts the memories for a search behind its result.
 func (s *Server) withMemories(r *http.Request, found <-chan pendingMemories, q searched, retrieval string) string {
-	p := <-found
-	if len(p.memories) == 0 || retrieval == "" {
+	if retrieval == "" {
 		return retrieval
 	}
+	return joinTexts(retrieval, s.memoriesText(r, found, q))
+}
+
+func joinTexts(texts ...string) string {
+	return strings.Join(slices.DeleteFunc(texts, func(v string) bool { return v == "" }), "\n\n")
+}
+
+// memoriesText writes out the memories that go with what an agent does. Of
+// those its session got before only the titles are repeated: a subagent shares
+// the session and a long conversation is shortened, so the text may be gone.
+func (s *Server) memoriesText(r *http.Request, found <-chan pendingMemories, q searched) string {
+	p := <-found
+	if len(p.memories) == 0 {
+		return ""
+	}
 	key := ruleSessionKey(r)
-	memories := slices.DeleteFunc(p.memories, func(m domain.ProjectMemory) bool { return s.ruleSessions.has(key, memoryEdition(m)) })
-	memories = indexer.RankMemories(memories, indexer.MemoryTask{Text: q.task, Close: p.closeness, Spans: q.spans})
-	if len(memories) == 0 {
-		return retrieval
+	var memories, given []domain.ProjectMemory
+	for _, m := range indexer.RankMemories(p.memories, indexer.MemoryTask{Text: q.task, Close: p.closeness, Spans: q.spans, Files: q.files}) {
+		if !s.ruleSessions.has(key, memoryEdition(m)) {
+			memories = append(memories, m)
+		} else if len(given) < 3 {
+			given = append(given, m)
+		}
 	}
 	memories = memories[:min(len(memories), 10)]
 	ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
@@ -144,10 +163,7 @@ func (s *Server) withMemories(r *http.Request, found <-chan pendingMemories, q s
 	checks := s.indexer.CheckMemories(ctx, q.snapshotID, q.blobs, memories, false)
 	memories, _ = indexer.FitMemories(memories, checks, false)
 	s.gaveMemories(r, memories)
-	if text := indexer.RenderMemories(memories, checks, nil); text != "" {
-		return retrieval + "\n\n" + text
-	}
-	return retrieval
+	return indexer.RenderMemories(memories, checks, q.branch, given, nil)
 }
 
 func memoryEdition(m domain.ProjectMemory) string { return fmt.Sprintf("%s@%d", m.ID, m.Version) }
@@ -172,68 +188,25 @@ func hitSpans(result indexer.SearchResponse) []indexer.CodeSpan {
 
 // ---- tools ----
 
-// recallMemories is the client's recall_memory: the memories about a question,
-// some files or with the given IDs, or an overview without any of them.
-func (s *Server) recallMemories(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		agentProject
-		Query string   `json:"query"`
-		Files []string `json:"files"`
-		IDs   []string `json:"ids"`
-		Kind  string   `json:"kind"`
-	}
-	if !decode(w, r, &req) || !ruleTaskFits(w, req.Query, req.Files, req.IDs) {
-		return
-	}
-	project, ws, ok := req.resolve(s, w, r)
-	user := currentUser(r)
-	if !ok || !s.enforceRPM(w, r, "memory", s.userQuotaSettings(r.Context(), user).RPMRetrieval, "memory") {
-		return
-	}
-	if user.MemoryOff {
-		writeError(w, http.StatusForbidden, memoryIsOff)
-		return
-	}
-	ctx := memoryOperation(r.Context(), user, cmp.Or(project.Name, req.ProjectName))
-	all, err := s.memoriesFor(ctx, user, restrictedGrant(r) != nil, project, requestRepoKey(r), req.ProjectName, len(req.IDs) == 0)
+// memoriesByID writes out the memories with these IDs, or the titles of all
+// without any.
+func (s *Server) memoriesByID(r *http.Request, project domain.ManagedProject, ws indexer.WorkspaceMeta, workspace string, ids []string) (string, error) {
+	ctx, user := r.Context(), currentUser(r)
+	all, err := s.memoriesFor(ctx, user, restrictedGrant(r) != nil, project, requestRepoKey(r), workspace, len(ids) == 0)
 	if err != nil {
-		writeError(w, 500, err.Error())
-		return
+		return "", err
 	}
-	if req.Kind != "" {
-		all = slices.DeleteFunc(all, func(m domain.ProjectMemory) bool { return m.Kind != req.Kind })
+	if len(ids) == 0 {
+		return indexer.RenderMemories(nil, nil, "", nil, all[:min(len(all), 100)]), nil
 	}
-	picked := all
-	switch {
-	case len(req.IDs) > 0:
-		picked = slices.DeleteFunc(slices.Clone(all), func(m domain.ProjectMemory) bool { return !slices.Contains(req.IDs, m.ID) })
-	case strings.TrimSpace(req.Query) != "" || len(req.Files) > 0:
-		closeness, lacking := s.indexer.MatchMemories(ctx, all, req.Query)
-		if lacking {
-			s.embedMemories(user, all...)
-		}
-		files := make([]string, len(req.Files))
-		for i, f := range req.Files {
-			files[i] = indexer.CleanCodePath(f)
-		}
-		picked = indexer.RankMemories(all, indexer.MemoryTask{Text: req.Query, Close: closeness, Files: files})
+	picked := slices.DeleteFunc(all, func(m domain.ProjectMemory) bool { return !slices.Contains(ids, m.ID) })
+	if len(picked) == 0 {
+		return "The project has no memory with this ID that the user can see; it may have been deleted.", nil
 	}
 	fit, rest := indexer.FitMemories(picked, nil, true)
-	snapshotID, names, err := s.indexer.SnapshotNames(ctx, user.ID, ws)
-	if err != nil {
-		writeError(w, 500, err.Error())
-		return
-	}
-	checks := s.indexer.CheckMemories(ctx, snapshotID, names, fit, false)
+	checks := s.indexer.CheckMemories(ctx, s.indexer.CurrentSnapshot(ctx, user.ID, ws), nil, fit, false)
 	s.gaveMemories(r, fit)
-	text := indexer.RenderMemories(fit, checks, rest[:min(len(rest), 30)])
-	switch {
-	case text == "" && len(all) == 0:
-		text = "There are no memories about this project yet."
-	case text == "":
-		text = fmt.Sprintf("None of the project's %d memories is about this. Call recall_memory without a query for an overview.", len(all))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"memories": text, "count": len(picked)})
+	return indexer.RenderMemories(fit, checks, ws.Branch, nil, rest), nil
 }
 
 const memoryIsOff = "the user has turned project memories off in their BCE settings"
@@ -251,6 +224,21 @@ func (s *Server) agentMayRemember(w http.ResponseWriter, r *http.Request) bool {
 		return s.enforceRPM(w, r, "memory", s.userQuotaSettings(r.Context(), user).RPMRetrieval, "memory")
 	}
 	return false
+}
+
+// newMemory begins a memory of the caller's own about the project.
+func (q agentProject) newMemory(w http.ResponseWriter, r *http.Request, a ruleAccess, project domain.ManagedProject, ws indexer.WorkspaceMeta, source string, now time.Time) (domain.ProjectMemory, bool) {
+	m := domain.ProjectMemory{ID: identity.NewID("mem"), UserID: a.user.ID, Source: source, Branch: ws.Branch, CreatedBy: a.user.ID, CreatedAt: now}
+	switch p := a.requestProject(project.ID, requestRepoKey(r), q.ProjectName); {
+	case p != nil:
+		m.ProjectKey, m.Project = p.Key, p.Label
+	case q.ProjectName != "": // not indexed yet
+		m.ProjectKey, m.Project = cmp.Or(requestRepoKey(r), nameRuleKey(q.ProjectName)), q.ProjectName
+	default:
+		writeError(w, http.StatusBadRequest, "choose the project the memory is about")
+		return m, false
+	}
+	return m, true
 }
 
 // saveAgentMemory is the client's save_memory: it keeps something worth
@@ -284,17 +272,7 @@ func (s *Server) saveAgentMemory(w http.ResponseWriter, r *http.Request) {
 		if a, ok = s.ruleAccess(w, r, true); !ok {
 			return
 		}
-		m = domain.ProjectMemory{ID: identity.NewID("mem"), UserID: a.user.ID, Source: domain.MemoryFromAgent, Branch: ws.Branch, CreatedBy: a.user.ID, CreatedAt: now}
-		switch p := a.requestProject(project.ID, requestRepoKey(r), req.ProjectName); {
-		case p != nil:
-			m.ProjectKey, m.Project = p.Key, p.Label
-		case req.ProjectName != "": // not indexed yet
-			m.ProjectKey, m.Project = cmp.Or(requestRepoKey(r), nameRuleKey(req.ProjectName)), req.ProjectName
-		default:
-			writeError(w, http.StatusBadRequest, "choose the project the memory is about")
-			return
-		}
-		if !s.roomForMemory(w, r, m) {
+		if m, ok = req.newMemory(w, r, a, project, ws, domain.MemoryFromAgent, now); !ok {
 			return
 		}
 	} else {
@@ -302,7 +280,7 @@ func (s *Server) saveAgentMemory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if m.TeamID != "" || m.UserID != a.user.ID {
-			writeError(w, http.StatusForbidden, "this memory belongs to a team, so it can only be changed in the BCE console; report it with flag_memory if it is wrong")
+			writeError(w, http.StatusForbidden, "this memory belongs to a team, so it can only be changed in the BCE console; if it is wrong, pass its id and state outdated")
 			return
 		}
 	}
@@ -318,7 +296,7 @@ func (s *Server) saveAgentMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	var unknown []string
 	if len(req.Code) > 0 {
-		_, names, err := s.indexer.SnapshotNames(ctx, a.user.ID, ws)
+		names, err := s.indexer.SnapshotNames(ctx, a.user.ID, ws, time.Time{})
 		if err == nil {
 			m.Anchors, unknown, err = s.indexer.MemoryAnchors(ctx, names, req.Code)
 		}
@@ -342,28 +320,61 @@ func (s *Server) saveAgentMemory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	m.Status = domain.MemoryActive
-	if needsPerson(m.MemoryContent) {
+	// What waits for the user or was put away by them stays so.
+	rewritten := len(req.Code) > 0 || m.Kind != before.Kind || m.Title != before.Title || m.Body != before.Body || m.Reason != before.Reason
+	switch {
+	case m.Status == domain.MemoryArchived:
+	case needsPerson(m.MemoryContent) && (rewritten || m.Status == ""):
 		m.Status = domain.MemoryPending
+	case m.Status == "" || m.Status == domain.MemoryOutdated && rewritten:
+		m.Status = domain.MemoryActive
 	}
 	if p := a.memoryProject(m); req.Share && p != nil && p.TeamID != "" {
 		m.ShareTeamID, m.ShareState = p.TeamID, domain.ShareSuggested
 	}
 	m.Version, m.UpdatedBy, m.UpdatedAt = m.Version+1, a.user.ID, now
-	m.ConfirmedAt, m.ConfirmedBy = now, domain.MemoryFromAgent
+	if rewritten || m.ConfirmedBy == "" {
+		m.ConfirmedAt, m.ConfirmedBy = now, domain.MemoryFromAgent
+	}
+	var archived *domain.ProjectMemory
+	if m.Version == 1 {
+		own, err := s.store.ListMemories(ctx, memoryRoom(m))
+		room := false
+		if err == nil {
+			room, archived, err = s.makeRoom(ctx, own)
+		}
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		if !room {
+			writeError(w, http.StatusConflict, memoriesFull)
+			return
+		}
+	}
 	if err := s.store.SaveMemory(ctx, m); err != nil {
 		writeStoreError(w, err, "memory not found", "somebody else changed the memory in the meantime; read it again")
 		return
 	}
 	s.embedMemories(a.user, m)
 	text := fmt.Sprintf("Saved %s: %s\n", m.ID, m.Title)
-	if m.Status == domain.MemoryPending {
+	switch {
+	case m.Status == domain.MemoryArchived:
+		text += "It is archived, so agents do not get it. The user can bring it back on the Memories page of the BCE console. Tell them."
+	case m.Status == domain.MemoryOutdated:
+		text += "It is still marked as out of date, because nothing about it changed, so agents do not get it."
+	case m.Status == domain.MemoryPending && needsPerson(m.MemoryContent):
 		text += "It describes a process or contains a command or address, so it is only used after the user confirms it on the Memories page of the BCE console. Tell the user."
-	} else {
+	case m.Status == domain.MemoryPending:
+		text += "It is only used after the user confirms it on the Memories page of the BCE console. Tell the user."
+	default:
 		text += "It is the user's own and comes along with their searches in the project " + m.Project + " from now on."
 	}
 	if m.ShareState == domain.ShareSuggested {
 		text += "\nThe user can share it with the team on the Memories page of the BCE console. Tell them."
+	}
+	if archived != nil {
+		text += "\nThe project was full, so " + archived.ID + " was archived, which no agent was given lately: " + archived.Title
 	}
 	if len(unknown) > 0 {
 		text += "\nNot linked, because these files were not found: " + strings.Join(unknown, ", ")
@@ -371,19 +382,96 @@ func (s *Server) saveAgentMemory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"saved": true, "id": m.ID, "status": m.Status, "text": text})
 }
 
+const maxImported = 50
+
+// importMemories keeps the notes another tool has on the user's computer
+// (--import-memory). They wait for the user to confirm them.
+func (s *Server) importMemories(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		agentProject
+		Memories []struct {
+			Kind   string `json:"kind"`
+			Title  string `json:"title"`
+			Body   string `json:"body"`
+			Reason string `json:"reason"`
+		} `json:"memories"`
+	}
+	if !decode(w, r, &req) || !s.agentMayRemember(w, r) {
+		return
+	}
+	if len(req.Memories) == 0 || len(req.Memories) > maxImported {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("too few or too many memories at once; the most is %d", maxImported))
+		return
+	}
+	project, ws, ok := req.resolve(s, w, r)
+	if !ok {
+		return
+	}
+	a, ok := s.ruleAccess(w, r, true)
+	if !ok {
+		return
+	}
+	ctx, now := r.Context(), time.Now()
+	blank, ok := req.newMemory(w, r, a, project, ws, domain.MemoryFromImport, now)
+	if !ok {
+		return
+	}
+	// What the user archived is not brought back.
+	own, err := s.store.ListMemories(ctx, memoryRoom(blank))
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	type skip struct {
+		Title  string `json:"title"`
+		Reason string `json:"reason"`
+	}
+	saved, skipped := []domain.ProjectMemory{}, []skip{}
+	for _, v := range req.Memories {
+		m := blank
+		m.ID, m.MemoryContent = identity.NewID("mem"), domain.MemoryContent{Kind: v.Kind, Title: v.Title, Body: v.Body, Reason: v.Reason}
+		problem := indexer.TidyMemory(&m.MemoryContent)
+		if i := slices.IndexFunc(own, func(o domain.ProjectMemory) bool { return indexer.SameMemory(o.MemoryContent, m.MemoryContent) }); problem == "" && i >= 0 {
+			problem = own[i].ID + " already says this"
+		}
+		if problem != "" {
+			skipped = append(skipped, skip{m.Title, problem})
+			continue
+		}
+		room, _, err := s.makeRoom(ctx, own)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		if !room {
+			skipped = append(skipped, skip{m.Title, memoriesFull})
+			continue
+		}
+		m.Status, m.Version, m.UpdatedBy, m.UpdatedAt = domain.MemoryPending, 1, a.user.ID, now
+		m.ConfirmedAt, m.ConfirmedBy = now, domain.MemoryFromAgent
+		if err := s.store.SaveMemory(ctx, m); err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		own, saved = append(own, m), append(saved, m)
+	}
+	s.embedMemories(a.user, saved...)
+	writeJSON(w, http.StatusOK, map[string]any{"saved": len(saved), "skipped": skipped})
+}
+
 func similarMemoryText(a ruleAccess, similar []domain.ProjectMemory) string {
 	var b strings.Builder
 	b.WriteString("Not saved: there are memories that say something similar.\n\n")
-	b.WriteString(indexer.RenderMemories(similar, nil, nil))
+	b.WriteString(indexer.RenderMemories(similar, nil, "", nil, nil))
 	b.WriteString("\n\nIf one of them already says it, there is nothing to do. ")
 	if slices.ContainsFunc(similar, func(m domain.ProjectMemory) bool { return m.TeamID == "" && m.UserID == a.user.ID }) {
-		b.WriteString("To bring a personal one up to date, call save_memory with its id. ")
+		b.WriteString("If yours says what is right now, bring the personal one up to date: call save_memory with its id. ")
 	}
 	b.WriteString("If yours is really something else, call save_memory again with force set to true.")
 	return b.String()
 }
 
-// flagAgentMemory is the client's flag_memory.
+// flagAgentMemory is save_memory with state outdated or correct.
 func (s *Server) flagAgentMemory(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		agentProject
@@ -406,7 +494,7 @@ func (s *Server) flagAgentMemory(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	_, names, err := s.indexer.SnapshotNames(r.Context(), a.user.ID, ws)
+	names, err := s.indexer.SnapshotNames(r.Context(), a.user.ID, ws, m.ConfirmedAt)
 	if err == nil {
 		err = s.judgeMemory(r.Context(), a, &m, req.Verdict, req.Note, domain.MemoryFromAgent, names)
 	}
@@ -416,10 +504,40 @@ func (s *Server) flagAgentMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	text := "Noted that it is right as of today."
 	switch {
+	case req.Verdict == domain.MemoryCorrect && m.TeamID != "":
+		text = "Noted as your finding. A team's memory is only confirmed by a person, in the BCE console."
 	case req.Verdict == domain.MemoryWrong && m.TeamID != "":
 		text = "Noted. The user's agents do not get it any more; the team still has it until its author or a manager changes it in the BCE console."
 	case req.Verdict == domain.MemoryWrong:
 		text = "Noted. It is not used any more until the user looks at it in the BCE console. If you know what is right now, save it with save_memory and this id."
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"text": text})
+}
+
+// removeAgentMemory is save_memory with state removed: it puts away a memory of
+// the user's own that they no longer want. The user can bring it back.
+func (s *Server) removeAgentMemory(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		agentProject
+		ID string `json:"id"`
+	}
+	if !decode(w, r, &req) || !s.agentMayRemember(w, r) {
+		return
+	}
+	m, a, ok := s.memory(w, r, req.ID, true)
+	if !ok {
+		return
+	}
+	if m.TeamID != "" || m.UserID != a.user.ID {
+		writeError(w, http.StatusForbidden, "this memory belongs to a team, so only its author or a manager can remove it, on the Memories page of the BCE console; tell the user. If it is wrong, pass state outdated instead, and the user's agents do not get it any more")
+		return
+	}
+	if m.Status != domain.MemoryArchived {
+		m.Status, m.ShareTeamID, m.ShareState = domain.MemoryArchived, "", ""
+		if err := s.store.SetMemoryState(r.Context(), m, false); err != nil {
+			writeStoreError(w, err, "memory not found", "somebody else changed the memory in the meantime; read it again")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": fmt.Sprintf("Removed %s: %s\nIt is archived: agents do not get it any more, and you should not go by it either. The user can bring it back or delete it on the Memories page of the BCE console.", m.ID, m.Title)})
 }

@@ -39,7 +39,7 @@ type fileInput struct {
 func main() {
 	var cfg config
 	flag.StringVar(&cfg.root, "root", ".", "repository root")
-	flag.StringVar(&cfg.server, "server", "http://localhost:18181", "Better Context Engine URL")
+	flag.StringVar(&cfg.server, "server", "http://localhost:18181", "BCE server URL")
 	flag.StringVar(&cfg.repoID, "repo-id", "", "existing repository ID")
 	flag.StringVar(&cfg.repoName, "repo-name", "", "repository name when creating a new repository")
 	flag.StringVar(&cfg.username, "username", os.Getenv("BCE_USERNAME"), "local account username")

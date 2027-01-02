@@ -132,10 +132,7 @@ func finishedCleanly(reason string) bool { return reason == "" || reason == "sto
 
 // callExpansion is the bare model call, shared with the settings test.
 func callExpansion(ctx context.Context, cfg EnhanceConfig, query string, persistMandatory bool) (expansion queryExpansion, finish, provider string, err error) {
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	var response struct {
 		Choices []struct {
 			Message struct {

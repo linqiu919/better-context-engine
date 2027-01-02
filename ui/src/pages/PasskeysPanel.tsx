@@ -1,16 +1,21 @@
-import { useEffect, useState } from 'react'
-import { Button, Input } from '@geist-ui/core'
+import { useState } from 'react'
+import { Button } from '../components/Button'
 import { Plus, Trash2 } from '../icons'
 import { api, jsonBody } from '../api'
 import type { Passkey } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
+import { TextField } from '../components/Field'
+import { useCheck } from '../hooks/useCheck'
+import { need, needSecret } from '../lib/checks'
 import { Panel } from '../components/Panel'
 import { RowActions } from '../components/RowMenu'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { LoadError } from '../components/LoadError'
 import type { Resource } from '../hooks/useResource'
-import { formatDate } from '../lib/format'
+import { formatRecent } from '../lib/format'
 import { createPasskey, type CreationOptions } from '../lib/passkey'
+import { useEscape } from '../hooks/useEscape'
 
 const MAX_PASSKEYS=10
 
@@ -20,12 +25,11 @@ export function PasskeysPanel({keys}:{keys:Resource<Passkey[]>}){
   const [adding,setAdding]=useState(false)
   const [pendingDelete,setPendingDelete]=useState<Passkey|null>(null)
   const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
   const remove=async()=>{
     if(!pendingDelete||busy)return
-    setBusy(true);setError('')
-    try{await api(`/api/v1/me/passkeys/${encodeURIComponent(pendingDelete.id)}`,{method:'DELETE'});setPendingDelete(null);keys.reload()}
-    catch(e){setError(t((e as Error).message))}
+    setBusy(true)
+    try{await api(`/api/v1/me/passkeys/${encodeURIComponent(pendingDelete.id)}`,{method:'DELETE'});setPendingDelete(null);keys.reload();toast.ok('Deleted')}
+    catch(e){toast.error(e)}
     finally{setBusy(false)}
   }
   const list=keys.data||[]
@@ -39,17 +43,17 @@ export function PasskeysPanel({keys}:{keys:Resource<Passkey[]>}){
           <td className="c-main">{t('No passkeys yet.')}</td><td/><td/><td/>
         </tr>}{list.map(key=><tr key={key.id}>
           <td className="c-main"><strong className="cut" title={key.name}>{key.name}</strong></td>
-          <td className="c-meta" data-label={t('Created at')}>{formatDate(key.created_at,language)}</td>
-          <td className="c-side" data-label={t('Last used')}>{key.last_used_at?formatDate(key.last_used_at,language):t('Never used')}</td>
-          <td className="c-act"><RowActions items={[{label:t('Delete'),icon:<Trash2/>,danger:true,onAction:()=>{setError('');setPendingDelete(key)}}]}/></td>
+          <td className="c-meta" data-label={t('Created at')}>{formatRecent(key.created_at,language)}</td>
+          <td className="c-side" data-label={t('Last used')}>{key.last_used_at?formatRecent(key.last_used_at,language):t('Never used')}</td>
+          <td className="c-act"><RowActions items={[{label:t('Delete'),icon:<Trash2/>,danger:true,onAction:()=>{setPendingDelete(key)}}]}/></td>
         </tr>)}</tbody>
       </table>
     </div>}
-    {adding&&<AddPasskeyModal onClose={()=>setAdding(false)} onAdded={()=>{setAdding(false);keys.reload()}}/>}
+    {adding&&<AddPasskeyModal onClose={()=>setAdding(false)} onAdded={()=>{setAdding(false);keys.reload();toast.ok('Passkey added')}}/>}
     {pendingDelete&&<ConfirmModal title={t('Delete passkey')} target={pendingDelete.name}
       text={t('It can no longer sign in to this account. You can also remove it from the password manager of your device.')}
-      confirmLabel={t('Delete')} danger busy={busy} error={error}
-      onCancel={()=>{if(!busy){setPendingDelete(null);setError('')}}} onConfirm={()=>void remove()}/>}
+      confirmLabel={t('Delete')} danger busy={busy}
+      onCancel={()=>{if(!busy){setPendingDelete(null)}}} onConfirm={()=>void remove()}/>}
   </Panel>
 }
 
@@ -63,11 +67,12 @@ function AddPasskeyModal({onClose,onAdded}:{onClose:()=>void;onAdded:()=>void}){
   const {t}=useI18n()
   const [name,setName]=useState(deviceName),[password,setPassword]=useState('')
   const [busy,setBusy]=useState(false),[error,setError]=useState('')
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  useEscape(onClose,busy)
   const cancel=()=>{if(!busy)onClose()}
+  const check=useCheck({name:need(t,t('Name'),name),password:needSecret(t,t('Current password'),password)})
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(busy||!name.trim()||!password)return
+    if(busy||!check.ok())return
     setBusy(true);setError('')
     try{
       const options=await api<CreationOptions>('/api/v1/me/passkeys/options',{method:'POST',...jsonBody({password})})
@@ -80,10 +85,10 @@ function AddPasskeyModal({onClose,onAdded}:{onClose:()=>void;onAdded:()=>void}){
     <h3>{t('Add passkey')}</h3>
     <p className="modal-text">{t('After you continue, follow the prompt of your browser or device.')}</p>
     <div className="modal-form">
-      <Input crossOrigin="" width="100%" autoComplete="off" maxLength={64} value={name} onChange={e=>setName(e.target.value)}>{t('Name')}</Input>
-      <Input.Password crossOrigin="" width="100%" autoFocus autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)}>{t('Current password')}</Input.Password>
+      <TextField label={t('Name')} maxLength={64} value={name} onChange={setName} error={check.of('name')}/>
+      <TextField secret autoFocus label={t('Current password')} autoComplete="current-password" value={password} onChange={setPassword} error={check.of('password')}/>
     </div>
     {error&&<p className="form-error" role="alert">{error}</p>}
-    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy} disabled={!name.trim()||!password}>{t('Continue')}</Button></div>
+    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy}>{t('Continue')}</Button></div>
   </form></div>
 }

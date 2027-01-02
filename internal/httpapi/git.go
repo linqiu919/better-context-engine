@@ -93,17 +93,11 @@ func nextSyncTime(intervalMin int, from time.Time) *time.Time {
 }
 
 func writeGitPolicyError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, gitsync.ErrHostPolicyForbidden):
+	if errors.Is(err, gitsync.ErrHostPolicyForbidden) {
 		writeErrorCode(w, http.StatusForbidden, errGitForbidden, err.Error())
-	case errors.Is(err, gitsync.ErrHostNotAllowed),
-		errors.Is(err, gitsync.ErrPrivateHostBlocked),
-		errors.Is(err, gitsync.ErrMetadataBlocked),
-		errors.Is(err, gitsync.ErrHTTPNotAllowed):
-		writeErrorCode(w, http.StatusBadRequest, errGitInvalidURL, err.Error())
-	default:
-		writeErrorCode(w, http.StatusBadRequest, errGitInvalidURL, err.Error())
+		return
 	}
+	writeErrorCode(w, http.StatusBadRequest, errGitInvalidURL, err.Error())
 }
 
 func normalizeGitAuth(authType, token string) (string, string, error) {
@@ -175,7 +169,7 @@ func (s *Server) createManagedGitProject(w http.ResponseWriter, r *http.Request,
 	}
 	if err := s.store.CreateManagedProjectWithGit(r.Context(), project, gitCfg); err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeError(w, http.StatusConflict, "a managed project with this name and branch already exists")
+			writeError(w, http.StatusConflict, s.takenText(r.Context(), project, "a managed project with this name and branch already exists"))
 			return
 		}
 		writeError(w, 500, err.Error())
@@ -219,7 +213,7 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	remoteURL := existing.Git.RemoteURL
-	if strings.TrimSpace(req.RemoteURL) != "" {
+	if raw := strings.TrimSpace(req.RemoteURL); raw != "" && raw != remoteURL {
 		var verr error
 		remoteURL, verr = s.gitPolicy().ValidateURL(req.RemoteURL, user.Role == domain.RoleAdmin)
 		if verr != nil {
@@ -247,8 +241,8 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 	case !existing.Git.HasCredential:
 		writeError(w, http.StatusBadRequest, "access token is required when authentication is enabled")
 		return
-	case !sameGitOrigin(remoteURL, existing.Git.RemoteURL):
-		writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository host")
+	case !sameGitRepo(remoteURL, existing.Git.RemoteURL):
+		writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository address")
 		return
 	}
 	updateWebhook := false
@@ -273,7 +267,9 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 	}, updateCred, updateWebhook)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeError(w, http.StatusConflict, "a managed project with this name and branch already exists")
+			wanted := existing
+			wanted.Branch = branch
+			writeError(w, http.StatusConflict, s.takenText(r.Context(), wanted, "a managed project with this name and branch already exists"))
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
@@ -299,9 +295,17 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) syncManagedProject(w http.ResponseWriter, r *http.Request) {
+	s.syncManaged(w, r, s.managedProject)
+}
+
+func (s *Server) adminSyncManagedProject(w http.ResponseWriter, r *http.Request) {
+	s.syncManaged(w, r, s.anyManagedProject)
+}
+
+func (s *Server) syncManaged(w http.ResponseWriter, r *http.Request, find findManaged) {
 	user := currentUser(r)
 	id := r.PathValue("id")
-	project, ok := s.managedProject(w, r, id, true)
+	project, ok := find(w, r, id, true)
 	if !ok {
 		return
 	}
@@ -324,13 +328,19 @@ func (s *Server) syncManagedProject(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "status": domain.GitSyncQueued})
 }
 
-func sameGitOrigin(a, b string) bool {
+// sameGitRepo reports whether two addresses name one repository, so that the
+// access token stored for it may be used. Another repository on the same host
+// needs the token again.
+func sameGitRepo(a, b string) bool {
 	ua, errA := url.Parse(a)
 	ub, errB := url.Parse(b)
 	if errA != nil || errB != nil {
 		return false
 	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+	path := func(u *url.URL) string {
+		return strings.TrimSuffix(strings.TrimRight(u.EscapedPath(), "/"), ".git")
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) && path(ua) == path(ub) && ua.RawQuery == ub.RawQuery
 }
 
 // probeManagedGit tests connectivity and credentials against a remote Git
@@ -385,10 +395,10 @@ func (s *Server) probeManagedGit(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "access token is required when authentication is enabled")
 			return
 		}
-		// Never replay a stored PAT against a different origin when the user
-		// edits the URL to another host.
-		if !sameGitOrigin(remoteURL, gitCfg.RemoteURL) {
-			writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository host")
+		// Never replay a stored PAT against another repository: whoever may
+		// edit the project need not know the token.
+		if !sameGitRepo(remoteURL, gitCfg.RemoteURL) {
+			writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository address")
 			return
 		}
 		token = gitCfg.Credential
@@ -593,7 +603,9 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 		return
 	}
 	policy := s.gitPolicy()
-	if _, err := policy.ValidateURL(gitCfg.RemoteURL, user.Role == domain.RoleAdmin); err != nil {
+	// So the role of that person does not count either: the address was allowed
+	// when it was set.
+	if _, err := policy.ValidateURL(gitCfg.RemoteURL, project.TeamID != "" || user.Role == domain.RoleAdmin); err != nil {
 		fail(err)
 		return
 	}

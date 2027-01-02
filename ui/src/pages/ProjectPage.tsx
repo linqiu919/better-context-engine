@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
-import { BookOpen, Clock, Folder, RefreshCw, Settings, Trash2 } from '../icons'
+import { Loading } from '@geist-ui/core'
+import { Button } from '../components/Button'
+import { BookOpen, Box, Clock, Folder, RefreshCw, Settings, Trash2 } from '../icons'
 import { api, jsonBody } from '../api'
-import type { MemoryList, Overview, ProjectRow, RuleList, Team } from '../types'
+import type { MemoryList, ProjectRow, RuleList, Team } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
 import { importPath, isManager, projectPath, type ProjectTab } from '../nav'
 import { ConfirmModal } from '../components/ConfirmModal'
@@ -19,23 +21,20 @@ import { ProjectGuideModal } from '../components/ProjectGuideModal'
 import { BranchMeta, RowStatus, SourceBadge, StatusText } from '../components/ProjectMeta'
 import { RowActions, type RowAction } from '../components/RowMenu'
 import { RulesBoard } from '../components/RulesBoard'
+import { SearchBox } from '../components/SearchBox'
+import { SearchHeatmap, searchesSince, type ProjectUsageDay } from '../components/SearchHeatmap'
 import { SettingRow, Toggle } from '../components/SettingRow'
 import { Tabs } from '../components/Tabs'
+import { teamApi } from '../components/TeamModals'
 import { useMemoryBoard } from '../hooks/useMemoryBoard'
 import { useLeaving } from '../hooks/useLeaving'
 import { useResource, waiting, type Resource } from '../hooks/useResource'
 import { bytes, formatRecent, projectLabel } from '../lib/format'
 import { idleBranches } from '../lib/idleBranches'
 import { isTodo, kept, memoriesOfProject } from '../lib/memories'
-import { groupStatus, isManaged, rowApi, rowKey, withRows, type ProjectList } from '../lib/projects'
+import { DELETE_TEXT, deleteKind, groupStatus, isManaged, rowApi, rowKey, withRows, type ProjectList } from '../lib/projects'
 import { activeCount, projectOf, rulesOfProject } from '../lib/rules'
 import { SearchPanel } from './SearchPanel'
-
-const DELETE_TEXT={
-  mcp:'All of its index data (snapshots, fragments, vectors) will be permanently erased and cannot be recovered; retrieval stops working until your client re-uploads the workspace on its next search.',
-  push:'The project and its published index will be permanently erased; agents querying its project_id get "project not found" and pushes to it fail.',
-  git:'The project, its remote Git sync settings/credentials and published index will be permanently erased; agents querying its project_id get "project not found".',
-}
 
 // ProjectPage is one project: its indexed branches, a retrieval test and its
 // settings. team is the one whose space is open, teams are all of the user's.
@@ -44,8 +43,8 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
   const {canManage}=list.data,tab=asked==='settings'&&!canManage?'':asked
   const project=list.data.projects.find(p=>p.name===name)
   const idleDays=useMemo(()=>new Map(idleBranches(list.data.rows).map(b=>[b.project,b.days])),[list.data])
-  const overview=useResource(()=>team?Promise.resolve(null):api<Overview>('/api/v1/overview?scope=me'),[refresh,team?.id])
-  const [writing,setWriting]=useState(false),board=useMemoryBoard(memoryList)
+  const usage=useResource(()=>api<{days:ProjectUsageDay[]}>(`${team?teamApi(team.id):'/api/v1/me'}/project-usage?project=${encodeURIComponent(name)}`).then(v=>v.days),[refresh,team?.id,name])
+  const [writing,setWriting]=useState(false),[ruleQuery,setRuleQuery]=useState(''),board=useMemoryBoard(memoryList)
   const ruleProject=useMemo(()=>project&&ruleList.data?projectOf(ruleList.data,name,project.rows):undefined,[project,ruleList.data,name])
   const rules=useMemo(()=>ruleList.data?rulesOfProject(ruleList.data,ruleProject):[],[ruleList.data,ruleProject])
   const memoryProject=useMemo(()=>project&&memoryList.data?projectOf(memoryList.data,name,project.rows):undefined,[project,memoryList.data,name])
@@ -56,21 +55,19 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
   const [gitModal,setGitModal]=useState<{project:ProjectRow;tab:'settings'|'history'}|null>(null)
   const [webhook,setWebhook]=useState<{id:string;title:string;secret:string}|null>(null)
   const [busy,setBusy]=useState('')
-  const [error,setError]=useState('')
   // One index, or the whole project.
   const [pendingDelete,setPendingDelete]=useState<ProjectRow[]|null>(null)
   const [deleting,setDeleting]=useState(false)
-  const [deleteError,setDeleteError]=useState('')
-  if(!project)return <><PageHeader title={name}/><Empty title={t('This project no longer exists.')} text={t('It may have been deleted or renamed.')}/>
+  if(!project)return <><PageHeader title={name}/><Empty icon={Box} title={t('This project no longer exists.')} text={t('It may have been deleted or renamed.')}/>
     <div className="center-action"><Button auto scale={.7} onClick={()=>onNavigate('projects')}>{t('All projects')}</Button></div></>
   const {rows}=project,cloud=rows.find(isManaged),targets=teams.filter(isManager)
   const change=(update:(rows:ProjectRow[])=>ProjectRow[])=>list.setData(cur=>cur&&withRows(cur,update(cur.rows)))
   const act=async(row:ProjectRow,run:()=>Promise<void>)=>{
     if(busy)return
-    setBusy(rowKey(row));setError('')
-    try{await run()}catch(e){setError(t((e as Error).message))}finally{setBusy('')}
+    setBusy(rowKey(row))
+    try{await run()}catch(e){toast.error(e)}finally{setBusy('')}
   }
-  const sync=(p:ProjectRow)=>act(p,async()=>{await api(`${rowApi(p)}/sync`,{method:'POST'});list.reload()})
+  const sync=(p:ProjectRow)=>act(p,async()=>{await api(`${rowApi(p)}/sync`,{method:'POST'});list.reload();toast.ok('Sync started')})
   // Protection only stops agents. Branches they never delete need no switch.
   const protect=(p:ProjectRow,on:boolean)=>act(p,async()=>{
     await api(`/api/v1/me/ace-projects/${encodeURIComponent(p.name)}/protection${p.branch?`?branch=${encodeURIComponent(p.branch)}`:''}`,{method:'PUT',...jsonBody({protected:on})})
@@ -78,17 +75,17 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
   })
   const confirmDelete=async()=>{
     if(!pendingDelete||deleting)return
-    setDeleting(true);setDeleteError('')
+    setDeleting(true)
     const gone=new Set<string>()
     try{
       for(const p of pendingDelete){await api(rowApi(p),{method:'DELETE'});gone.add(rowKey(p))}
-      setPendingDelete(null)
+      setPendingDelete(null);toast.ok('Deleted')
       if(gone.size===rows.length){onNavigate('projects');change(all=>all.filter(p=>!gone.has(rowKey(p))))}
       else table.leave([...gone][0],()=>change(all=>all.filter(p=>!gone.has(rowKey(p)))))
-    }catch(e){setDeleteError(t((e as Error).message));change(all=>all.filter(p=>!gone.has(rowKey(p))));setPendingDelete(rest=>rest&&rest.filter(p=>!gone.has(rowKey(p))))}
+    }catch(e){toast.error(e);change(all=>all.filter(p=>!gone.has(rowKey(p))));setPendingDelete(rest=>rest&&rest.filter(p=>!gone.has(rowKey(p))))}
     finally{setDeleting(false)}
   }
-  const remove=(targets:ProjectRow[])=>{setDeleteError('');setPendingDelete(targets)}
+  const remove=(targets:ProjectRow[])=>{setPendingDelete(targets)}
   const actions=(p:ProjectRow)=>{
     const git=isManaged(p)&&p.git,items:RowAction[]=[]
     if(git&&canManage)items.push({label:t('Sync'),icon:<RefreshCw/>,loading:busy===rowKey(p),disabled:git.status==='syncing'||git.status==='queued'||!!busy,onAction:()=>void sync(p)})
@@ -99,16 +96,14 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
     return <RowActions items={items}/>
   }
   const label=(p:ProjectRow)=>p.branch||t('Default'),status=groupStatus(project)
-  const searches=overview.data?.project_searches?.find(p=>p.name===name)?.count||0
   return <>
     <PageHeader title={name} status={status&&<StatusText status={status}/>}
-      actions={tab==='rules'?<><Button auto scale={.7} onClick={()=>onNavigate(importPath(ruleProject?.id))}>{t('Import')}</Button><Button auto scale={.7} type="secondary" onClick={()=>setWriting(true)}>{t('New rule')}</Button></>
+      actions={tab==='rules'?<>{rules.length>0&&<SearchBox label={t('Search rules')} value={ruleQuery} onChange={setRuleQuery}/>}<Button auto scale={.7} onClick={()=>onNavigate(importPath(ruleProject?.id))}>{t('Import')}</Button><Button auto scale={.7} type="secondary" onClick={()=>setWriting(true)}>{t('New rule')}</Button></>
         :tab==='memory'?<MemoryActions list={memoryList.data} memories={memories} board={board} disabled={!memoryProject}/>
         :<Button auto scale={.7} onClick={()=>cloud?setGuide(cloud):window.open('#mcp','_blank','noopener')}>{t('How to connect')}</Button>}
       tabs={<Tabs value={tab} label={name} onChange={next=>onNavigate(projectPath(name,next))} items={[{key:'',label:t('Code')},{key:'search',label:t('Retrieval test')},{key:'rules',label:`${t('Rules')} ${activeCount(rules)}`},{key:'memory',label:`${t('Memories')} ${kept(memories).length}`,note:memories.some(isTodo)?t('Some need a look'):undefined},...canManage?[{key:'settings' as const,label:t('Settings')}]:[]]}/>}/>
-    {error&&<p className="form-error">{error}</p>}
     {tab==='search'?<SearchPanel key={name} projects={rows}/>
-    :tab==='rules'?ruleList.data?<RulesBoard key={name} list={ruleList.data} rules={rules} project={ruleProject} teamID={team?.id} creating={writing} onCreating={setWriting} onChanged={ruleList.reload}/>:<LoadError error={ruleList.error} onRetry={ruleList.reload}/>
+    :tab==='rules'?ruleList.data?<RulesBoard key={name} list={ruleList.data} rules={rules} project={ruleProject} teamID={team?.id} query={ruleQuery} creating={writing} onCreating={setWriting} onChanged={ruleList.reload}/>:<LoadError error={ruleList.error} onRetry={ruleList.reload}/>
     :tab==='memory'?memoryList.data?<MemoryBoard key={name} list={memoryList.data} memories={memories} project={memoryProject} teamID={team?.id} board={board} onChanged={memoryList.reload} onRules={ruleList.reload} onNavigate={onNavigate}/>:<LoadError error={memoryList.error} onRetry={memoryList.reload}/>
     :tab==='settings'?<>
       <Panel title={t('Protection')} sub={rows.some(p=>!isManaged(p))?t('Protected branches cannot be deleted by agents. You can still delete them here.'):undefined} flush>
@@ -119,11 +114,11 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
       {rows.some(p=>p.git)&&<Panel title={t('Remote Git')} flush>
         {rows.filter(p=>p.git).map(p=><SettingRow key={rowKey(p)} inline label={label(p)} hint={p.git!.last_error||p.git!.remote_url}><Button auto scale={.7} icon={<Settings/>} onClick={()=>setGitModal({project:p,tab:'settings'})}>{t('Sync settings')}</Button></SettingRow>)}
       </Panel>}
-      {cloud&&(team||targets.length>0)&&<MoveProject name={name} rows={rows.filter(isManaged)} team={team} targets={targets} onMoved={()=>{onNavigate('projects');list.reload()}}/>}
+      {cloud&&(team||targets.length>0)&&<MoveProject name={name} rows={rows.filter(isManaged)} team={team} targets={targets} onChanged={list.reload} onMoved={()=>{onNavigate('projects');list.reload()}}/>}
       <Panel title={t('Delete project')} flush>
         <SettingRow inline label={t('Erases every branch of this project: {n} in total.',{n:rows.length})}><Button auto scale={.7} type="error" ghost onClick={()=>remove(rows)}>{t('Delete')}</Button></SettingRow>
       </Panel>
-    </>:waiting(overview)?<Loading/>:<>
+    </>:waiting(usage)?<Loading/>:<>
       <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Code')}>
         <table className="data-table fixed-table card-table branch-table">
           <thead><tr><th>{t('Branch')}</th><th className="num">{t('Files')}</th><th className="num wide-only">{t('Storage')}</th><th>{t('Last used')}</th><th>{t('Status')}</th><th/></tr></thead>
@@ -137,7 +132,10 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
           </tr>)}</tbody>
         </table>
       </div>
-      {team?null:overview.data?<dl className="project-week"><dt>{t('Searches, last 7 days')}</dt><dd>{searches.toLocaleString('en')}</dd></dl>:<LoadError error={overview.error} onRetry={overview.reload}/>}
+      {usage.data?<>
+        <p className="table-foot">{t('{n} branches, {m} searches in the last 7 days',{n:rows.length,m:searchesSince(usage.data,7).toLocaleString('en')})}</p>
+        <SearchHeatmap rows={usage.data}/>
+      </>:<LoadError error={usage.error} onRetry={usage.reload}/>}
     </>}
     {files&&<ProjectFilesDrawer project={files.name} branch={files.branch} path={isManaged(files)?`${rowApi(files)}/files`:undefined} onClose={()=>setFiles(null)}/>}
     {guide&&<ProjectGuideModal project={guide} onClose={()=>setGuide(null)}/>}
@@ -145,8 +143,8 @@ export function ProjectPage({name,tab:asked,list,rules:ruleList,memories:memoryL
     {webhook&&<WebhookRevealModal projectID={webhook.id} projectTitle={webhook.title} secret={webhook.secret} onClose={()=>setWebhook(null)}/>}
     {pendingDelete&&pendingDelete.length>0&&<ConfirmModal
       title={t('Delete project')} target={pendingDelete.map(p=>projectLabel(p.name,p.branch)).join(language==='zh'?'、':', ')}
-      text={[...new Set(pendingDelete.map(p=>p.git?'git':isManaged(p)?'push':'mcp'))].map(kind=>t(DELETE_TEXT[kind as keyof typeof DELETE_TEXT])).join(' ')}
-      confirmLabel={t('Delete')} danger busy={deleting} error={deleteError}
+      text={[...new Set(pendingDelete.map(deleteKind))].map(kind=>t(DELETE_TEXT[kind])).join(' ')}
+      confirmLabel={t('Delete')} danger busy={deleting}
       onCancel={()=>{if(!deleting)setPendingDelete(null)}} onConfirm={()=>void confirmDelete()}/>}
   </>
 }

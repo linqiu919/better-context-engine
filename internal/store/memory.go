@@ -45,6 +45,7 @@ type Memory struct {
 	passkeys   map[string]domain.Passkey               // credential ID -> passkey
 	apiTokens  map[string]domain.APIToken              // token ID -> token
 	managed        map[string]domain.ManagedProject        // project ID -> project (OwnerID set)
+	projectUsage   map[[3]string]int64                     // user or team ID, project name, day -> searches
 	managedGit     map[string]domain.ManagedProjectGit     // project ID -> remote Git sync config
 	managedGitRuns map[string][]domain.ManagedGitSyncRun   // project ID -> newest-first sync history
 	gitLease       map[string]time.Time                    // project ID -> active worker lease
@@ -54,6 +55,7 @@ type Memory struct {
 	ruleSources    map[string]domain.RuleSource
 	notes          map[string]*memoryNote
 	reviews        map[string]*domain.MemoryReview
+	weekly         map[domain.MemoryOwner]bool
 	suggestions    map[string]*domain.MemorySuggestion
 	repoKeys       map[string]string                       // userID + "\x00" + bceKey -> BCEProjectRef.RepoKey
 }
@@ -68,9 +70,9 @@ func NewMemory() *Memory {
 		evalCases: map[string]domain.EvalCase{}, userCkpts: map[string]string{}, bceUsage: map[string]*domain.BCEUsage{},
 		bceProjs: map[string]map[string]domain.BCEProject{}, quotaUsage: map[string]int64{},
 		announces: map[string]domain.Announcement{}, annDismiss: map[string]string{},
-		apiTokens: map[string]domain.APIToken{}, passkeys: map[string]domain.Passkey{}, managed: map[string]domain.ManagedProject{},
+		apiTokens: map[string]domain.APIToken{}, passkeys: map[string]domain.Passkey{}, managed: map[string]domain.ManagedProject{}, projectUsage: map[[3]string]int64{},
 		managedGit: map[string]domain.ManagedProjectGit{}, managedGitRuns: map[string][]domain.ManagedGitSyncRun{},
-		gitLease: map[string]time.Time{}, teams: map[string]*memoryTeam{}, rules: map[string]*memoryRule{}, ruleSources: map[string]domain.RuleSource{}, notes: map[string]*memoryNote{}, reviews: map[string]*domain.MemoryReview{}, suggestions: map[string]*domain.MemorySuggestion{}, repoKeys: map[string]string{},
+		gitLease: map[string]time.Time{}, teams: map[string]*memoryTeam{}, rules: map[string]*memoryRule{}, ruleSources: map[string]domain.RuleSource{}, notes: map[string]*memoryNote{}, reviews: map[string]*domain.MemoryReview{}, weekly: map[domain.MemoryOwner]bool{}, suggestions: map[string]*domain.MemorySuggestion{}, repoKeys: map[string]string{},
 	}
 }
 
@@ -112,6 +114,17 @@ func (m *Memory) UpdateUser(_ context.Context, user domain.User) error {
 		}
 	}
 	m.users[user.ID] = user
+	return nil
+}
+func (m *Memory) TouchUser(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	user, ok := m.users[id]
+	if !ok {
+		return ErrNotFound
+	}
+	user.LastActiveAt = at
+	m.users[id] = user
 	return nil
 }
 func (m *Memory) UserByUsername(_ context.Context, username string) (domain.User, error) {
@@ -225,6 +238,17 @@ func (m *Memory) DeleteUserSessions(_ context.Context, userID string) error {
 		}
 	}
 	return nil
+}
+func (m *Memory) DeleteOtherSessions(_ context.Context, userID, keep string) (n int64, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, v := range m.sessions {
+		if v.UserID == userID && k != keep && v.ExpiresAt.After(time.Now()) {
+			delete(m.sessions, k)
+			n++
+		}
+	}
+	return n, nil
 }
 func (m *Memory) DeleteExpiredSessions(_ context.Context) error {
 	m.mu.Lock()

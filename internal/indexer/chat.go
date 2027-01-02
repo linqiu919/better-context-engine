@@ -314,6 +314,7 @@ var chatHTTP = &http.Client{Timeout: organizeTTL, Transport: embedHTTP.Transport
 var (
 	thinkingErrorRE = regexp.MustCompile(`(?i)thinking|reasoning|effort|budget`)
 	limitErrorRE    = regexp.MustCompile(`(?i)max_?(?:completion_?|output_?)?tokens|maximum.{0,40}tokens`)
+	contextErrorRE  = regexp.MustCompile(`(?i)context|prompt|input`)
 )
 
 // ask sends one request, in the ways the model may accept until it does.
@@ -328,6 +329,7 @@ func (m ChatModel) ask(ctx context.Context, purpose, system, user string) (ChatA
 	if known, ok := chatPlans.Load(id); ok {
 		plan = known.(chatPlan)
 	}
+	long := false // it is this request that leaves no room for thinking
 	call := callMeta{log: m.log, kind: callLLM, purpose: purpose, model: m.Model, auth: m.auth()}
 	key := pickAPIKey(m.APIKeys)
 	for {
@@ -338,10 +340,16 @@ func (m ChatModel) ask(ctx context.Context, purpose, system, user string) (ChatA
 		err := postJSONWithClient(ctx, client, call, address, key, body, &response)
 		m.balance.check(err, m.kind, m.URL, m.Model, key)
 		if err == nil {
-			if m.learn {
-				chatPlans.Store(id, plan)
-			}
 			answer := response.answer()
+			switch {
+			case plan.tight && answer.Cut:
+				// Thinking used up the answer's room. Perhaps there is more now.
+				chatPlans.Delete(id)
+			case m.learn:
+				learned := plan
+				learned.tight = plan.tight && !long
+				chatPlans.Store(id, learned)
+			}
 			answer.Effort = step.effort
 			return answer, nil
 		}
@@ -354,7 +362,7 @@ func (m ChatModel) ask(ctx context.Context, purpose, system, user string) (ChatA
 		case m.Format == FormatOpenAI && !plan.completion && strings.Contains(reason, "max_completion_tokens"):
 			plan.completion = true
 		case !plan.tight && limitErrorRE.MatchString(reason):
-			plan.tight = true
+			plan.tight, long = true, contextErrorRE.MatchString(reason)
 		case thinkingErrorRE.MatchString(reason) && plan.step+1 < len(steps):
 			plan.step++
 		default:
@@ -467,7 +475,7 @@ func (s *Service) TestOrganizer(ctx context.Context, rs domain.RetrievalSettings
 		return []ModelCheck{{Name: "organizer", Model: m.Model, Detail: err.Error()}}
 	}
 	effort := ""
-	check := runCheck(ctx, "organizer", m.Model, func(ctx context.Context) (string, error) {
+	check := runCheckWith(ctx, slowProbeHTTP, "organizer", m.Model, func(ctx context.Context) (string, error) {
 		answer, err := m.ask(ctx, purposeTest, "Answer with one JSON object and nothing else.", `Two notes say: "retries: at most 5" and "payment retries stop after five attempts". Do they say the same? Answer {"same":true} or {"same":false}.`)
 		if err != nil {
 			return "", err

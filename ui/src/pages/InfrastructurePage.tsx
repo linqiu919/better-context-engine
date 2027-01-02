@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
-import { Filter, GitMerge } from '../icons'
+import { Loading } from '@geist-ui/core'
+import { Button } from '../components/Button'
 import { api, jsonBody } from '../api'
 import type { ConfigRevisions, NotifySettings, OAuthSettings, RetrievalSettings, SystemSettings, Team } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
 import { PageHeader } from '../components/PageHeader'
 import { Panel } from '../components/Panel'
@@ -12,12 +13,14 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { useSite } from '../components/Site'
 import { keyEditsPayload, type KeyEdits } from '../components/ApiKeysField'
 import { LoadError } from '../components/LoadError'
+import { useCheck } from '../hooks/useCheck'
 import { useResource, waiting } from '../hooks/useResource'
 import type { ConfigTab as Tab } from '../nav'
-import { CompanyPanel, LinksPanel, SwitchesPanel, UsageModePanel, type SiteDraft } from './settingsGeneral'
-import { OAuthPanels, SignupPanel, type OAuthDraft } from './settingsAuth'
+import { whole, type SettingProblem } from '../lib/checks'
+import { CompanyPanel, linkProblems, LinksPanel, SwitchesPanel, UsageModePanel, type SiteDraft } from './settingsGeneral'
+import { OAuthPanels, oauthProblems, SignupPanel, signupProblems, type OAuthDraft } from './settingsAuth'
 import { NOTIFY_PATH, NotifyPanels } from './settingsNotify'
-import { invalidOverrides, ModelPanels } from './settingsModels'
+import { ModelPanels, modelProblems } from './settingsModels'
 import { ConfigRevisionsPanel, REVISIONS_PATH } from './ConfigRevisionsPanel'
 import { DEFAULT_RRF_DRAFT, isDefaultRRFWeights, rrfWeightsToDraft, validateRRFWeights, type RRFWeightDraft, type RRFWeightKey } from '../lib/rrfWeights'
 
@@ -121,8 +124,6 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
   const [keyEdits,setKeyEdits]=useState<KeyEdits>({})
   const [rrfDraft,setRrfDraft]=useState<RRFWeightDraft|null>(null)
   const [busy,setBusy]=useState(false)
-  const [saved,setSaved]=useState(false)
-  const [error,setError]=useState('')
   const [confirming,setConfirming]=useState(false)
 
   const weights=rrfDraft??rrfWeightsToDraft(settings?.rrf_weights)
@@ -148,12 +149,9 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
     return()=>{window.removeEventListener('beforeunload',warn);onDirty(false)}
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[unsaved])
-  useEffect(()=>{if(!saved)return;const timer=window.setTimeout(()=>setSaved(false),4000);return()=>window.clearTimeout(timer)},[saved])
 
-  // An edit makes the last save outcome stale: drop the "saved" / error line.
-  const edited=()=>{setSaved(false);setError('')}
-  const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current);edited()}
-  const discard=()=>{setSettings(stored);setSiteDraft({});setOAuthDraft({});setKeyEdits({});setRrfDraft(null);edited()}
+  const update=<K extends keyof RetrievalSettings>(key:K,value:RetrievalSettings[K])=>{setSettings(current=>current?{...current,[key]:value}:current)}
+  const discard=()=>{setSettings(stored);setSiteDraft({});setOAuthDraft({});setKeyEdits({});setRrfDraft(null);check.clear()}
   // Applying a revision replaces the stored configuration; edits still unsaved
   // on the other tabs stay on top of it.
   const adopt=(next:RetrievalSettings)=>{
@@ -163,48 +161,52 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
       const ids=(next[`${name}s`]||[]).map(k=>k.id)
       return [name,{...current[name]!,remove:current[name]!.remove.filter(id=>ids.includes(id))}]
     })))
-    edited()
   }
 
-  const problem=():[Tab,string]|null=>{
-    if(!settings)return null
-    if(invalidOverrides(settings))return ['models','Enter a JSON object of up to 4096 bytes or leave blank.']
-    if(settings.reranker_enabled&&settings.reranker_separate&&!settings.reranker_url.trim())return ['models','A separate reranker needs its own service URL.']
-    if(settings.organizer_enabled&&settings.organizer_separate&&(!settings.organizer_url.trim()||!settings.organizer_model.trim()))return ['models','an organizing model of its own needs a service URL and a model']
-    if(settings.organizer_output_tokens<1000||settings.organizer_output_tokens>16000)return ['models','the longest answer of the organizing model must be between 1000 and 16000 tokens']
-    if(settings.organizer_daily_limit<1||settings.organizer_daily_limit>100)return ['models','organizing must be allowed 1 to 100 times a day']
-    if(settings.vector_coarse_mode!=='off'&&coarseOutOfRange(settings))return ['tuning','Coarse candidates (N) must be between 200 and 20000.']
-    if(!rrf.ok)return ['tuning',rrf.error]
-    return null
-  }
+  const siteValue=system.data&&{...system.data,...siteDraft}
+  const oauthValue=oauth.data&&{...oauth.data,client_secret:'',...oauthDraft}
+  // Only the parts with edits are checked: the rest stays as it is stored.
+  const changedIn=(...tabs:Tab[])=>dirtyKeys.some(key=>tabs.includes(FIELDS[key][0]))
+  const siteChanged=dirtyKeys.some(isSiteField),oauthChanged=dirtyKeys.some(key=>key.startsWith('oauth_'))
+  const found:SettingProblem[]=[
+    ...(siteChanged&&siteValue?[...linkProblems(t,siteValue),...signupProblems(t,siteValue,siteValue.registration_enabled)]:[]),
+    ...(oauthChanged&&oauthValue?oauthProblems(t,oauthValue,oauth.data!):[]),
+    ...(changedIn('models')&&settings&&stored?modelProblems(t,settings,stored):[]),
+    ...(changedIn('tuning')&&settings?[...RRF_PATHS.map(([path]):SettingProblem=>[`rrf_${path}`,true,rrf.invalidKeys[path]&&t(rrf.error)]),
+      ['vector_coarse_n',settings.vector_coarse_mode!=='off',whole(t,t('Coarse candidates (N)'),settings.vector_coarse_n||'',200,20000)] as SettingProblem]:[]),
+  ].filter(p=>p[2])
+  const shown=found.filter(p=>p[1]),hidden=found.filter(p=>!p[1]).map(p=>p[0])
+  const check=useCheck(Object.fromEntries(shown.map(([key,,text])=>[key,text])))
+  // What is sent leaves out what the page does not show and cannot be saved.
+  const without=(values:object,prefix='')=>Object.fromEntries(Object.entries(values).filter(([key])=>!hidden.includes(prefix+key)))
   const save=async(confirmed=false)=>{
     if(busy)return
-    const changedIn=(...tabs:Tab[])=>dirtyKeys.some(key=>tabs.includes(FIELDS[key][0]))
-    const retrievalChanged=changedIn('models','tuning')
-    const wrong=retrievalChanged?problem():null
-    if(wrong){if(tab!==wrong[0])open(wrong[0]);setSaved(false);setError(t(wrong[1]));return}
+    if(!check.ok()){
+      const tabs=shown.map(([key])=>FIELDS[key as FieldKey][0])
+      if(!tabs.includes(tab))open(tabs[0])
+      return
+    }
     if(!confirmed&&(dirty.has('embedding_model')||dirty.has('embedding_dimensions'))){setConfirming(true);return}
-    setConfirming(false);setBusy(true);edited()
+    setConfirming(false);setBusy(true)
     try{
-      if(dirtyKeys.some(isSiteField)){
-        applySystem(await api<SystemSettings>('/api/v1/admin/settings/system',{method:'PATCH',...jsonBody(siteDraft)}))
+      if(siteChanged){
+        applySystem(await api<SystemSettings>('/api/v1/admin/settings/system',{method:'PATCH',...jsonBody(without(siteDraft))}))
         setSiteDraft({})
       }
-      if(dirtyKeys.some(key=>key.startsWith('oauth_'))){
-        oauth.setData(await api<OAuthSettings>('/api/v1/admin/settings/oauth',{method:'PATCH',...jsonBody(oauthDraft)}))
+      if(oauthChanged){
+        oauth.setData(await api<OAuthSettings>('/api/v1/admin/settings/oauth',{method:'PATCH',...jsonBody(without(oauthDraft,'oauth_'))}))
         setOAuthDraft({})
       }
-      if(retrievalChanged&&settings){
-        const payload:Record<string,unknown>={...settings,rrf_weights:rrf.weights}
-        if(settings.vector_coarse_mode==='off'&&coarseOutOfRange(settings))delete payload.vector_coarse_n
+      if(changedIn('models','tuning')&&settings){
+        const payload:Record<string,unknown>={...without(settings),rrf_weights:rrf.weights}
         // Always blank here; sending them would clear the stored keys.
         for(const name of API_KEYS)delete payload[name]
         payload.key_edits=changedKeys
         const next=await api<RetrievalSettings>('/api/v1/admin/settings/retrieval',{method:'PATCH',...jsonBody(payload)})
         setSettings(next);setStored(next);setRrfDraft(null);setKeyEdits({});revisions.reload()
       }
-      setSaved(true)
-    }catch(e){setError(t((e as Error).message))}
+      toast.ok('Configuration saved')
+    }catch(e){toast.error(e)}
     finally{setBusy(false)}
   }
 
@@ -215,7 +217,7 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
   const names=dirtyKeys.slice(0,NAMES_SHOWN).map(key=>t(FIELDS[key][1])).join(comma)
   const total=RRF_PATHS.reduce((sum,[path])=>sum+(rrf.weights?.[path]||0),0)
   const coarse=settings.vector_coarse_mode!=='off'
-  const site={value:{...system.data!,...siteDraft},changed:(key:keyof SiteDraft)=>dirty.has(key),onChange:(patch:Partial<SiteDraft>)=>{setSiteDraft(current=>({...current,...patch}));edited()}}
+  const site={value:siteValue!,wrong:check.of,changed:(key:keyof SiteDraft)=>dirty.has(key),onChange:(patch:Partial<SiteDraft>)=>{setSiteDraft(current=>({...current,...patch}))}}
   return <>
     <PageHeader title={t('System settings')}
       actions={tab!=='history'&&pending.length>0&&<NoticeMenu label={t('{n} to confirm',{n:pending.length})} items={pending.map(r=>{
@@ -230,26 +232,26 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
         <CompanyPanel {...site}/><LinksPanel {...site}/>
         <SwitchesPanel group="general" settings={system.data} onChange={applySystem}/>
       </>)}
-      {tab==='auth'&&system.data&&<><SwitchesPanel group="signup" settings={system.data} onChange={applySystem}/><SignupPanel {...site}/></>}
+      {tab==='auth'&&system.data&&<><SwitchesPanel group="signup" settings={system.data} onChange={applySystem}/>{system.data.registration_enabled&&<SignupPanel {...site}/>}</>}
       {tab==='auth'&&(!oauth.data?<LoadError error={oauth.error} onRetry={oauth.reload}/>
-        :<OAuthPanels value={{...oauth.data,client_secret:'',...oauthDraft}} stored={oauth.data} teams={system.data?.usage_mode==='team'?teams.data||[]:[]} changed={key=>dirty.has(`oauth_${key}`)} onChange={patch=>{setOAuthDraft(current=>({...current,...patch}));edited()}}/>)}
-      {tab==='models'&&<ModelPanels settings={settings} stored={stored} keyEdits={keyEdits} dirty={dirty} update={update} onKeyEdit={(name,edit)=>{setKeyEdits(current=>({...current,[name]:edit}));edited()}}/>}
+        :<OAuthPanels wrong={check.of} value={oauthValue!} stored={oauth.data} teams={system.data?.usage_mode==='team'?teams.data||[]:[]} changed={key=>dirty.has(`oauth_${key}`)} onChange={patch=>{setOAuthDraft(current=>({...current,...patch}))}}/>)}
+      {tab==='models'&&<ModelPanels wrong={check.of} settings={settings} stored={stored} keyEdits={keyEdits} dirty={dirty} update={update} onKeyEdit={(name,edit)=>{setKeyEdits(current=>({...current,[name]:edit}))}}/>}
       {tab==='tuning'&&<>
-        <Panel title={t('RRF fusion weights')} icon={GitMerge} sub={t('A higher weight ranks that path’s results higher. Applies to new searches without reindexing.')} flush
-          actions={<Button auto scale={.7} disabled={busy||isDefaultRRFWeights(weights)} onClick={()=>{setRrfDraft({...DEFAULT_RRF_DRAFT});edited()}}>{t('Reset to 1:1:1')}</Button>}>
+        <Panel title={t('RRF fusion weights')} sub={t('A higher weight ranks that path’s results higher. Applies to new searches without reindexing.')} flush
+          actions={<Button auto scale={.7} disabled={busy||isDefaultRRFWeights(weights)} onClick={()=>{setRrfDraft({...DEFAULT_RRF_DRAFT})}}>{t('Reset to 1:1:1')}</Button>}>
           {RRF_PATHS.map(([path,color,label])=><SettingRow key={path} label={<><i className="usage-dot" style={{background:color}}/>{t(label)}</>} changed={dirty.has(`rrf_${path}`)}>
             <div className="weight-field">
-              <input className="setting-input short" type="text" inputMode="decimal" spellCheck={false} autoComplete="off" disabled={busy} aria-label={t(label)} aria-invalid={rrf.invalidKeys[path]} placeholder="1"
-                value={weights[path]} onChange={e=>{const value=e.target.value;setRrfDraft(current=>({...(current??rrfWeightsToDraft(settings.rrf_weights)),[path]:value}));edited()}}/>
+              <input className="setting-input short" type="text" inputMode="decimal" spellCheck={false} autoComplete="off" disabled={busy} aria-label={t(label)} aria-invalid={rrf.invalidKeys[path]||undefined} placeholder="1"
+                value={weights[path]} onChange={e=>{const value=e.target.value;setRrfDraft(current=>({...(current??rrfWeightsToDraft(settings.rrf_weights)),[path]:value}))}}/>
               {rrf.weights&&<small>{t('{p}% of total',{p:Math.round(rrf.weights[path]/total*100)})}</small>}
             </div>
           </SettingRow>)}
           {rrf.error&&<div className="setting-notes"><p role="alert" className="form-error">{t(rrf.error)}</p></div>}
         </Panel>
-        <Panel title={t('Retrieval strategy')} icon={Filter} sub={t('Trades speed and model calls for coverage. Applies to new searches without reindexing.')} flush>
-          <SettingRow inline label={t('Vector coarse search')} hint={t('Shortlists the closest fragments before exact scoring, which speeds up large repositories. Range: 200–20000.')} changed={dirty.has('vector_coarse_mode')||dirty.has('vector_coarse_n')}>
+        <Panel title={t('Retrieval strategy')} sub={t('Trades speed and model calls for coverage. Applies to new searches without reindexing.')} flush>
+          <SettingRow inline label={t('Vector coarse search')} error={check.of('vector_coarse_n')} hint={t('Shortlists the closest fragments before exact scoring, which speeds up large repositories. Range: 200–20000.')} changed={dirty.has('vector_coarse_mode')||dirty.has('vector_coarse_n')}>
             <div className="switch-field">
-              <label><small>{t('Candidates')}</small><input className="setting-input" type="number" min="200" max="20000" disabled={!coarse} aria-label={t('Coarse candidates (N)')} value={settings.vector_coarse_n||''} placeholder="1000" onChange={e=>update('vector_coarse_n',Number(e.target.value)||0)}/></label>
+              {coarse&&<label><small>{t('Candidates')}</small><input className="setting-input" type="number" min="200" max="20000" aria-label={t('Coarse candidates (N)')} aria-invalid={!!check.of('vector_coarse_n')||undefined} value={settings.vector_coarse_n||''} placeholder="1000" onChange={e=>update('vector_coarse_n',Number(e.target.value)||0)}/></label>}
               <Toggle label={t('Vector coarse search')} checked={coarse} onChange={on=>update('vector_coarse_mode',on?'on':'off')}/>
             </div>
           </SettingRow>
@@ -261,13 +263,11 @@ export function InfrastructurePage({tab,onOpen:open,onDirty,onTeams}:{tab:Tab;on
       {tab==='notify'&&<NotifyPanels list={notify}/>}
       {tab==='history'&&<ConfigRevisionsPanel loaded={revisions} label={label} onApplied={adopt}/>}
     </div>
-    {(unsaved||saved)&&<div className="save-bar" role="region" aria-label={t('Unsaved changes')}><div>
-      {unsaved?<p><strong>{t('{n} unsaved',{n:dirtyKeys.length})}</strong><span>{dirtyKeys.length>NAMES_SHOWN?t('{names} and more',{names}):names}</span>{error&&<em role="alert">{error}</em>}</p>
-        :<p role="status" className="ok">{t('Configuration saved')}</p>}
-      {unsaved&&<><Button auto scale={.7} disabled={busy} onClick={discard}>{t('Discard changes')}</Button><Button auto scale={.7} type="secondary" loading={busy} onClick={()=>void save()}>{t('Save configuration')}</Button></>}
+    {unsaved&&<div className="save-bar" role="region" aria-label={t('Unsaved changes')}><div>
+      <p><strong>{t('{n} unsaved',{n:dirtyKeys.length})}</strong><span>{dirtyKeys.length>NAMES_SHOWN?t('{names} and more',{names}):names}</span></p>
+      <Button auto scale={.7} disabled={busy} onClick={discard}>{t('Discard changes')}</Button><Button auto scale={.7} type="secondary" loading={busy} onClick={()=>void save()}>{t('Save configuration')}</Button>
     </div></div>}
     {confirming&&<ConfirmModal title={t('Re-embed every project?')} text={t('The embedding model or its dimensions have changed. Saving re-embeds every project, which takes time and incurs API usage.')}
       confirmLabel={t('Save and re-embed')} onCancel={()=>setConfirming(false)} onConfirm={()=>void save(true)}/>}
   </>
 }
-const coarseOutOfRange=(s:RetrievalSettings)=>s.vector_coarse_n<200||s.vector_coarse_n>20000

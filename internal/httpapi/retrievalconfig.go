@@ -204,13 +204,24 @@ func changesLevel(changes map[string]domain.ConfigChange) string {
 	return level
 }
 
-// changesChecks lists the model paths to test for a change, in a fixed order.
-func changesChecks(changes map[string]domain.ConfigChange) []string {
+// modelChecks lists the model paths to test for the change, in a fixed order.
+// Organizing goes along with the language model unless it has a service, or for
+// its model a name, of its own.
+func (p proposal) modelChecks() []string {
+	after := p.to.settings
+	shared := after.OrganizerEnabled && !after.OrganizerSeparate
+	sameModel := shared && (after.OrganizerModel == "" || after.OrganizerModel == after.EnhancerModel)
 	wanted := map[string]bool{}
-	for name := range changes {
+	for name := range p.changes {
 		f, _ := configFieldByName(name)
 		for _, c := range f.checks {
 			wanted[c] = true
+		}
+		switch name {
+		case "enhancer_url", "enhancer_providers":
+			wanted["organizer"] = wanted["organizer"] || shared
+		case "enhancer_model", "enhancer_overrides":
+			wanted["organizer"] = wanted["organizer"] || sameModel
 		}
 	}
 	out := []string{}
@@ -369,6 +380,13 @@ type retrievalPatch struct {
 // patch that omits them keeps the current values.
 func newRetrievalPatch(current domain.RetrievalSettings) retrievalPatch {
 	var p retrievalPatch
+	p.EmbeddingURL = current.EmbeddingURL
+	p.EmbeddingModel = current.EmbeddingModel
+	p.EnhancerURL = current.EnhancerURL
+	p.EnhancerModel = current.EnhancerModel
+	p.SummaryModel = current.SummaryModel
+	p.RerankerModel = current.RerankerModel
+	p.RerankerTopK = current.RerankerTopK
 	p.QueryExpansion = current.QueryExpansion
 	p.QueryDecompose = current.QueryDecompose
 	p.RerankerEnabled = current.RerankerEnabled
@@ -398,10 +416,11 @@ func (p retrievalPatch) apply(current domain.RetrievalSettings) (domain.Retrieva
 			*dst = *v
 		}
 	}
+	before := current
 	current.RRFWeights = p.RRFWeights
 	set(&current.EmbeddingProvider, p.EmbeddingProvider)
-	set(&current.EmbeddingURL, p.EmbeddingURL)
-	set(&current.EmbeddingModel, p.EmbeddingModel)
+	setTrimmed(&current.EmbeddingURL, &p.EmbeddingURL)
+	setTrimmed(&current.EmbeddingModel, &p.EmbeddingModel)
 	setInt(&current.EmbeddingDimensions, p.EmbeddingDimensions)
 	if p.EmbeddingInputType != nil {
 		current.EmbeddingInputType = *p.EmbeddingInputType
@@ -414,14 +433,16 @@ func (p retrievalPatch) apply(current domain.RetrievalSettings) (domain.Retrieva
 	current.RerankerEnabled = p.RerankerEnabled
 	current.RerankerSeparate = p.RerankerSeparate
 	setTrimmed(&current.RerankerURL, p.RerankerURL)
-	set(&current.RerankerModel, p.RerankerModel)
-	if p.RerankerTopK > 0 {
-		current.RerankerTopK = p.RerankerTopK
+	// The model of a reranker that is off is not needed, so an empty one only
+	// leaves the stored name as it is.
+	if name := strings.TrimSpace(p.RerankerModel); name != "" || p.RerankerEnabled {
+		current.RerankerModel = name
 	}
+	current.RerankerTopK = p.RerankerTopK
 	set(&current.EnhancerProvider, p.EnhancerProvider)
-	set(&current.EnhancerURL, p.EnhancerURL)
-	set(&current.EnhancerModel, p.EnhancerModel)
-	set(&current.SummaryModel, p.SummaryModel)
+	setTrimmed(&current.EnhancerURL, &p.EnhancerURL)
+	setTrimmed(&current.EnhancerModel, &p.EnhancerModel)
+	setTrimmed(&current.SummaryModel, &p.SummaryModel)
 	setTrimmed(&current.EnhancerOverrides, p.EnhancerOverrides)
 	setTrimmed(&current.SummaryOverrides, p.SummaryOverrides)
 	setTrimmed(&current.QueryOverrides, p.QueryOverrides)
@@ -451,7 +472,37 @@ func (p retrievalPatch) apply(current domain.RetrievalSettings) (domain.Retrieva
 	if p.OrganizerAPIKey != nil {
 		current.OrganizerAPIKey = *p.OrganizerAPIKey
 	}
+	if err := validateServices(before, current); err != nil {
+		return current, err
+	}
 	return current, validateRetrievalSettings(current)
+}
+
+// validateServices refuses to empty the address or model of a service, which
+// would silently fall back to the default of the deployment, and a new address
+// that cannot be called. Addresses already stored do not block other changes.
+func validateServices(before, after domain.RetrievalSettings) error {
+	for _, v := range []struct{ old, value, problem string }{
+		{before.EmbeddingURL, after.EmbeddingURL, "enter the service address of the embedding model"},
+		{before.EmbeddingModel, after.EmbeddingModel, "enter the embedding model"},
+		{before.RerankerModel, after.RerankerModel, "enter the reranker model"},
+		{before.EnhancerURL, after.EnhancerURL, "enter the service address of the language model"},
+		{before.EnhancerModel, after.EnhancerModel, "enter the enhancement model"},
+		{before.SummaryModel, after.SummaryModel, "enter the summary model"},
+	} {
+		if v.old != "" && v.value == "" {
+			return badConfig("%s", v.problem)
+		}
+	}
+	for _, v := range [][2]string{
+		{before.EmbeddingURL, after.EmbeddingURL}, {before.RerankerURL, after.RerankerURL},
+		{before.EnhancerURL, after.EnhancerURL}, {before.OrganizerURL, after.OrganizerURL},
+	} {
+		if v[1] != "" && v[1] != v[0] && indexer.CheckServiceURL(v[1]) != nil {
+			return badConfig("service addresses must be complete http:// or https:// addresses")
+		}
+	}
+	return nil
 }
 
 func validateRetrievalSettings(rs domain.RetrievalSettings) error {
@@ -485,11 +536,8 @@ func validateRetrievalSettings(rs domain.RetrievalSettings) error {
 	if rs.EnhancerReasoningTokens < 0 || rs.EnhancerReasoningTokens > 8192 {
 		return badConfig("reasoning tokens must be between 0 and 8192")
 	}
-	if !slices.Contains(indexer.ChatFormats, rs.OrganizerFormat) {
-		return badConfig("the interface of the organizing model must be openai, claude or gemini")
-	}
-	if !slices.Contains(indexer.ChatEfforts, rs.OrganizerEffort) {
-		return badConfig("the thinking effort of the organizing model must be off, low, medium, high, xhigh or empty (auto)")
+	if err := validateOrganizer(rs); err != nil {
+		return err
 	}
 	if rs.OrganizerOutputTokens < 1000 || rs.OrganizerOutputTokens > 16000 {
 		return badConfig("the longest answer of the organizing model must be between 1000 and 16000 tokens")
@@ -499,6 +547,16 @@ func validateRetrievalSettings(rs domain.RetrievalSettings) error {
 	}
 	if rs.OrganizerEnabled && rs.OrganizerSeparate && (rs.OrganizerURL == "" || rs.OrganizerModel == "") {
 		return badConfig("an organizing model of its own needs a service URL and a model")
+	}
+	return nil
+}
+
+func validateOrganizer(rs domain.RetrievalSettings) error {
+	if !slices.Contains(indexer.ChatFormats, rs.OrganizerFormat) {
+		return badConfig("the interface of the organizing model must be openai, claude or gemini")
+	}
+	if !slices.Contains(indexer.ChatEfforts, rs.OrganizerEffort) {
+		return badConfig("the thinking effort of the organizing model must be off, low, medium, high, xhigh or empty (auto)")
 	}
 	return nil
 }
@@ -614,7 +672,7 @@ func (p proposal) keysChanged() []string {
 // testProposal exercises the models a change affects under the settings it
 // would produce. It returns a configError when any of them fails.
 func (s *Server) testProposal(ctx context.Context, p proposal) ([]indexer.ModelCheck, error) {
-	names := changesChecks(p.changes)
+	names := p.modelChecks()
 	if len(names) == 0 {
 		return nil, nil
 	}

@@ -29,13 +29,15 @@ const (
 	teamStorageKey       = "quota_team_storage_mb"
 	defaultTeamStorageMB = 1024
 
-	teamNameMax      = 40 // characters
-	maxOwnedTeams    = 10
-	maxTeamInvites   = 50
-	teamInviteStays  = 7 * 24 * time.Hour
-	teamInvitePrefix = "bcei_"
-	teamUsageDays    = 30
-	teamUsageMaxDays = 90
+	teamNameMax    = 40 // characters
+	maxOwnedTeams  = 10
+	maxTeamInvites = 50
+	// inviteMailsPerMinute bounds the invitations one person has mailed.
+	inviteMailsPerMinute = 10
+	teamInviteStays      = 7 * 24 * time.Hour
+	teamInvitePrefix     = "bcei_"
+	teamUsageDays        = 30
+	teamUsageMaxDays     = 90
 )
 
 var (
@@ -168,6 +170,20 @@ func (s *Server) managedProject(w http.ResponseWriter, r *http.Request, id strin
 	return domain.ManagedProject{}, false
 }
 
+// findManaged loads a cloud project for a handler, or answers the request.
+type findManaged func(w http.ResponseWriter, r *http.Request, id string, manage bool) (domain.ManagedProject, bool)
+
+// anyManagedProject is managedProject for the handlers of administrators, who
+// manage the cloud projects of every user and team.
+func (s *Server) anyManagedProject(w http.ResponseWriter, r *http.Request, id string, _ bool) (domain.ManagedProject, bool) {
+	p, err := s.store.ManagedProjectByID(r.Context(), "", id)
+	if err != nil {
+		writeStoreError(w, err, "project not found", "")
+		return domain.ManagedProject{}, false
+	}
+	return p, true
+}
+
 // readableManaged lists the cloud projects a person can search: their own and
 // those of their teams.
 func (s *Server) readableManaged(ctx context.Context, userID string) ([]domain.ManagedProject, error) {
@@ -218,13 +234,26 @@ func (s *Server) moveManagedProject(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errNoRoom):
 		writeErrorCode(w, http.StatusRequestEntityTooLarge, errStorageLimit, err.Error())
 	case err != nil:
-		writeStoreError(w, err, "project not found", projectTaken)
+		writeStoreError(w, err, "project not found", s.takenText(ctx, target, projectTaken))
 	default:
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}
 }
 
 const projectTaken = "a project with this name and branch is already there"
+
+// takenText says why p could not have its name and branch: here when its space
+// has one already, otherwise that its creator does elsewhere, which the
+// database does not allow either.
+func (s *Server) takenText(ctx context.Context, p domain.ManagedProject, here string) string {
+	projects, err := s.indexer.ListManagedProjects(ctx, p.Holder())
+	if err != nil || slices.ContainsFunc(projects, func(o domain.ManagedProject) bool {
+		return o.ID != p.ID && o.Name == p.Name && o.Branch == p.Branch
+	}) {
+		return here
+	}
+	return "this project's creator already has one with the same name and branch in another team or among their own projects"
+}
 
 var errNoRoom = errors.New("the project does not fit into the storage limit there")
 
@@ -737,19 +766,24 @@ func (s *Server) createTeamInvite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
+	now := time.Now()
+	pending = slices.DeleteFunc(pending, func(v domain.TeamInvite) bool { return !v.ExpiresAt.After(now) })
 	if len(pending) >= maxTeamInvites {
 		writeError(w, http.StatusConflict, "too many open invitations; withdraw some first")
 		return
 	}
-	token, now := teamInvitePrefix+identity.NewToken(24), time.Now()
+	token := teamInvitePrefix + identity.NewToken(24)
 	invite := domain.TeamInvite{ID: identity.NewID("inv"), TeamID: t.ID, TokenHash: hashToken(token), Email: email, Role: req.Role,
 		CreatedBy: user.ID, CreatedAt: now, ExpiresAt: now.Add(teamInviteStays)}
 	if err := s.store.CreateTeamInvite(ctx, invite); err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
+	// Without the mail the link still works; the limits keep an address from
+	// being flooded.
 	mailed := false
-	if email != "" && s.smtpConfigured() && s.config.PublicURL != "" {
+	if email != "" && s.smtpConfigured() && s.config.PublicURL != "" &&
+		s.allowRPM(ctx, user.ID, "team_invite", inviteMailsPerMinute) && s.regCooldownArm(ctx, "invite:"+email) {
 		link := s.config.PublicURL + "/#invite=" + token
 		text := fmt.Sprintf("%s 邀请您加入 BCE 团队「%s」。\n\n打开链接加入（7 天内有效，仅可使用一次）：\n%s\n", user.Username, t.Name, link)
 		if err := s.sendMail(email, "邀请您加入团队「"+t.Name+"」", text, inviteMailHTML(user.Username, t.Name, link)); err != nil {
@@ -813,7 +847,7 @@ func (s *Server) openInvite(w http.ResponseWriter, r *http.Request) (domain.Team
 		writeError(w, 500, err.Error())
 	case err == nil && t.Role != "":
 		return invite, t, true // already in, whatever became of the invitation
-	case err != nil || invite.UsedAt != nil || time.Now().After(invite.ExpiresAt):
+	case err != nil || invite.UsedAt != nil || time.Now().After(invite.ExpiresAt) || !s.inviterActive(ctx, invite):
 		writeError(w, http.StatusGone, "this invitation has been used, withdrawn or has expired")
 	case invite.Email != "" && !strings.EqualFold(invite.Email, user.Email):
 		writeError(w, http.StatusForbidden, "this invitation is for another email address")
@@ -821,6 +855,12 @@ func (s *Server) openInvite(w http.ResponseWriter, r *http.Request) (domain.Team
 		return invite, t, true
 	}
 	return invite, t, false
+}
+
+// inviterActive is false for what a disabled or deleted account sent.
+func (s *Server) inviterActive(ctx context.Context, invite domain.TeamInvite) bool {
+	u, err := s.store.UserByID(ctx, invite.CreatedBy)
+	return err == nil && !u.Disabled
 }
 
 func (s *Server) previewInvite(w http.ResponseWriter, r *http.Request) {

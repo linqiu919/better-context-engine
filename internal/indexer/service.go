@@ -222,6 +222,10 @@ func (s *Service) Close(ctx context.Context) {
 	case <-done:
 	case <-ctx.Done():
 	}
+	// Storing the log is quick, and must not fail because the rest used up the
+	// time.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
 	s.calls.close(ctx)
 }
 

@@ -20,8 +20,9 @@ const (
 )
 
 const (
-	MemoryFromUser  = "user"
-	MemoryFromAgent = "agent"
+	MemoryFromUser   = "user"
+	MemoryFromAgent  = "agent"
+	MemoryFromImport = "import" // from the notes another tool keeps on the user's computer
 )
 
 // How far a personal memory is on its way to the team in ShareTeamID.
@@ -72,6 +73,9 @@ type ProjectMemory struct {
 	Status     string `json:"status"`
 	Source     string `json:"source"`
 	Version    int    `json:"version"`
+	// Revision counts every write, also those that leave the text as it is, so
+	// that of two changes at the same time the second one fails.
+	Revision int `json:"-"`
 	// ShareTeamID and ShareState are set while the memory may move to a team.
 	ShareTeamID string `json:"share_team_id,omitempty"`
 	ShareState  string `json:"share_state,omitempty"`
@@ -87,12 +91,25 @@ type ProjectMemory struct {
 	Uses int64 `json:"uses"`
 }
 
+// MemoryOwner is a team or, with an empty TeamID, a person.
+type MemoryOwner struct {
+	UserID string
+	TeamID string
+}
+
 // MemoryVersion is a memory as it was saved once.
 type MemoryVersion struct {
 	MemoryContent
 	Version   int       `json:"version"`
 	ChangedBy string    `json:"changed_by"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// MemoryVector is what the text of one version of a memory was embedded as.
+type MemoryVector struct {
+	ID      string
+	Version int
+	Vec     []float32
 }
 
 // MemoryFlag is one person's verdict on a memory. A team memory somebody found

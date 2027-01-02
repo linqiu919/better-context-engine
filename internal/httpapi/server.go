@@ -114,6 +114,8 @@ type Server struct {
 	serverRelease release
 	clientRelease release
 	clientsSeen   sync.Map
+	// examplePassword remembers the last check of adminExamplePassword.
+	examplePassword atomic.Pointer[examplePasswordCheck]
 
 	// avatarOrder is each account's place in order of creation (avatars.go).
 	avatarMu    sync.Mutex
@@ -189,8 +191,9 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.Handle("POST /rules/save", s.bceRoute(domain.ScopeIngest, s.saveAgentRule))
 	mux.Handle("POST /memories/save", s.bceRoute(domain.ScopeIngest, s.saveAgentMemory))
 	mux.Handle("POST /memories/flag", s.bceRoute(domain.ScopeIngest, s.flagAgentMemory))
-	mux.Handle("POST /memories/organize", s.bceRoute(domain.ScopeIngest, s.organizeAgentMemories))
-	mux.Handle("POST /memories/recall", s.bceRoute(domain.ScopeSearch, s.recallMemories))
+	mux.Handle("POST /memories/remove", s.bceRoute(domain.ScopeIngest, s.removeAgentMemory))
+	mux.Handle("POST /memories/import", s.bceRoute(domain.ScopeIngest, s.importMemories))
+	mux.Handle("POST /memories/organize", s.bceRoute(domain.ScopeIngest, s.organizeFromTerminal))
 	mux.Handle("GET /features", s.bceRoute(domain.ScopeSearch, s.features))
 	mux.Handle("/mcp", s.bceRoute(domain.ScopeConfigRead, s.newMCPHandler()))
 	// Remote Git webhooks authenticate via per-project HMAC/token and must stay
@@ -201,6 +204,9 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/me", s.me)
 	api.HandleFunc("PATCH /api/v1/me/settings", s.updateMySettings)
 	api.HandleFunc("PUT /api/v1/me/email", s.changeMyEmail)
+	api.HandleFunc("PUT /api/v1/me/password", s.changeMyPassword)
+	api.HandleFunc("DELETE /api/v1/me/sessions", s.signOutOthers)
+	api.HandleFunc("POST /api/v1/me/news-seen", s.newsSeen)
 	api.HandleFunc("GET /api/v1/me/passkeys", s.myPasskeys)
 	api.HandleFunc("POST /api/v1/me/passkeys/options", s.passkeyOptions)
 	api.HandleFunc("POST /api/v1/me/passkeys", s.createPasskey)
@@ -244,6 +250,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/teams/{id}/api-tokens", s.createTeamAPIToken)
 	api.HandleFunc("DELETE /api/v1/teams/{id}/api-tokens/{token}", s.revokeTeamAPIToken)
 	api.HandleFunc("GET /api/v1/teams/{id}/usage", s.teamUsage)
+	api.HandleFunc("GET /api/v1/teams/{id}/project-usage", s.teamProjectUsage)
 	api.HandleFunc("GET /api/v1/teams/{id}/audit", s.teamAudit)
 	api.HandleFunc("GET /api/v1/teams/{id}/audit/export", s.exportTeamAudit)
 	api.HandleFunc("GET /api/v1/rules", s.listRules)
@@ -260,6 +267,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/memories", s.createMemory)
 	api.HandleFunc("GET /api/v1/memories/reviews", s.listMemoryReviews)
 	api.HandleFunc("POST /api/v1/memories/reviews", s.startMemoryReview)
+	api.HandleFunc("PUT /api/v1/memories/weekly", s.setWeeklyReview)
 	api.HandleFunc("POST /api/v1/memories/suggestions/decide", s.decideSuggestions)
 	api.HandleFunc("POST /api/v1/memories/suggestions/undo", s.undoSuggestions)
 	api.HandleFunc("GET /api/v1/memories/{id}", s.getMemory)
@@ -273,6 +281,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/invites/accept", s.acceptInvite)
 	api.HandleFunc("GET /api/v1/me/auto-purge/preview", s.autoPurgePreview)
 	api.HandleFunc("GET /api/v1/me/ace-usage", s.myBCEUsage)
+	api.HandleFunc("GET /api/v1/me/project-usage", s.myProjectUsage)
 	api.HandleFunc("GET /api/v1/me/model-calls", s.myModelCalls)
 	api.HandleFunc("GET /api/v1/me/quota", s.meQuota)
 	api.HandleFunc("GET /api/v1/me/announcement", s.myAnnouncement)
@@ -300,6 +309,11 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/admin/ace-usage", s.adminOnly(s.adminBCEUsage))
 	api.HandleFunc("GET /api/v1/admin/ace-projects", s.adminOnly(s.adminBCEProjects))
 	api.HandleFunc("GET /api/v1/admin/managed-projects", s.adminOnly(s.adminManagedProjects))
+	api.HandleFunc("GET /api/v1/admin/users/{id}/ace-projects/{name}", s.adminOnly(s.adminBCEProject))
+	api.HandleFunc("GET /api/v1/admin/managed-projects/{id}", s.adminOnly(s.adminManagedProject))
+	api.HandleFunc("DELETE /api/v1/admin/users/{id}/ace-projects/{name}", s.adminOnly(s.adminDeleteBCEProject))
+	api.HandleFunc("DELETE /api/v1/admin/managed-projects/{id}", s.adminOnly(s.adminDeleteManagedProject))
+	api.HandleFunc("POST /api/v1/admin/managed-projects/{id}/sync", s.adminOnly(s.adminSyncManagedProject))
 	api.HandleFunc("POST /api/v1/admin/users", s.adminOnly(s.adminCreateUser))
 	api.HandleFunc("PATCH /api/v1/admin/users/{id}", s.adminOnly(s.adminUpdateUser))
 	api.HandleFunc("POST /api/v1/admin/users/{id}/reset-quota", s.adminOnly(s.adminResetQuota))
@@ -319,6 +333,9 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/approve", s.adminOnly(s.approveConfigRevision))
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/reject", s.adminOnly(s.rejectConfigRevision))
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/restore", s.adminOnly(s.restoreConfigRevision))
+	api.HandleFunc("GET /api/v1/admin/setup", s.adminOnly(s.getSetup))
+	api.HandleFunc("PATCH /api/v1/admin/setup", s.adminOnly(s.updateSetup))
+	api.HandleFunc("PUT /api/v1/admin/setup/password", s.adminOnly(s.replaceExamplePassword))
 	api.HandleFunc("GET /api/v1/admin/settings/system", s.adminOnly(s.getSystemSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/system", s.adminOnly(s.updateSystemSettings))
 	api.HandleFunc("GET /api/v1/admin/settings/oauth", s.adminOnly(s.getSSOSettings))
@@ -347,7 +364,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.Handle("/api/v1/", s.authenticate(api))
 	mux.Handle("/", webassets.Handler())
 	s.handler = securityHeaders(cfg.CookieSecure, requestLogger(logger, mux))
-	s.bgWG.Add(2)
+	s.bgWG.Add(3)
 	if version.Version != devVersion {
 		s.bgWG.Add(1)
 		go func() {
@@ -362,6 +379,10 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	go func() {
 		defer s.bgWG.Done()
 		s.gitSyncLoop()
+	}()
+	go func() {
+		defer s.bgWG.Done()
+		s.weeklyReviewLoop()
 	}()
 	return s
 }
@@ -486,6 +507,24 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now()})
 }
 
+// loginName resolves what was typed into the sign-in form, a username or an
+// email address, to the username of the account. A username always wins, since
+// the first administrator may be named like an address. What matches nothing is
+// returned as typed and fails like any unknown name.
+func (s *Server) loginName(ctx context.Context, typed string) string {
+	email, ok := normalizeEmail(typed)
+	if !ok {
+		return typed
+	}
+	if _, err := s.store.UserByUsername(ctx, typed); err == nil {
+		return typed
+	}
+	if user, err := s.store.UserByEmail(ctx, email); err == nil {
+		return user.Username
+	}
+	return typed
+}
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username       string `json:"username"`
@@ -495,6 +534,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	// A form sent empty is no attempt at a password and does not count as one.
+	if strings.TrimSpace(req.Username) == "" || req.Password == "" {
+		writeError(w, http.StatusBadRequest, "enter the username and password")
+		return
+	}
 	// Argon2 only makes online brute force slow; the failure throttle makes
 	// it stop. Both the claimed username and the source IP are locked out.
 	ip := s.clientIP(r)
@@ -502,25 +546,40 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "human verification failed")
 		return
 	}
-	if s.loginThrottled(r.Context(), req.Username, ip) {
+	// Failures count per account, whichever of its two names was typed.
+	name := s.loginName(r.Context(), req.Username)
+	if !s.beginLogin(r.Context(), name, ip) {
 		writeError(w, http.StatusTooManyRequests, "too many failed login attempts, please retry later")
 		return
 	}
-	user, raw, session, err := s.auth.Login(r.Context(), req.Username, req.Password)
-	if err != nil {
-		s.noteLoginFailure(r.Context(), req.Username, ip)
-		s.audit(r.Context(), domain.User{}, "auth.login", "user", req.Username, "failure", map[string]any{"ip": ip})
-		writeError(w, http.StatusUnauthorized, "invalid username or password")
+	user, raw, session, err := s.auth.Login(r.Context(), name, req.Password)
+	if errors.Is(err, auth.ErrBusy) {
+		s.uncountLogin(r.Context(), name)
+		writeError(w, http.StatusServiceUnavailable, "too many people are signing in, please retry in a moment")
 		return
 	}
-	s.clearLoginFailures(r.Context(), req.Username)
+	if err != nil {
+		s.loginFailed(r.Context(), name, ip)
+		s.audit(r.Context(), domain.User{}, "auth.login", "user", name, "failure", map[string]any{"ip": ip})
+		writeError(w, http.StatusUnauthorized, "invalid username, email or password")
+		return
+	}
+	if !s.loginPassed(r.Context(), name, ip) {
+		_ = s.auth.Logout(r.Context(), raw)
+		writeError(w, http.StatusTooManyRequests, "too many failed login attempts, please retry later")
+		return
+	}
 	if s.refuseOtherLogin(w, r, user) {
 		_ = s.auth.Logout(r.Context(), raw)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
+	s.setSessionCookie(w, raw, session)
 	s.audit(r.Context(), user, "auth.login", "user", user.ID, "success", nil)
 	writeJSON(w, http.StatusOK, s.accountView(r.Context(), user, session))
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, raw string, session domain.Session) {
+	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -557,20 +616,14 @@ func (s *Server) accountView(ctx context.Context, user domain.User, session doma
 			view["teams"] = teams
 		}
 	}
-	// Accounts from before the new layout get one note about it.
-	if at, err := time.Parse(time.RFC3339, values[upgradedAtKey]); err == nil && user.CreatedAt.Before(at) && time.Since(at) < upgradeNoteStays {
-		view["upgraded"] = true
-	}
-	// Users are told when what they send to the models is kept, and how long.
-	if values[indexer.CallLogContentKey] == "true" {
-		_, contents := indexer.CallLogRetention(values)
-		view["model_content_days"] = int(contents / (24 * time.Hour))
+	if since, unread := newsSince(user, values); unread {
+		view["news_since"] = since
 	}
 	if user.Role == domain.RoleAdmin {
 		if n := s.missingModelCalls(values); n > 0 {
 			view["model_calls_missing"] = n
 		}
-		view["choose_usage"] = values[usageModeKey] == usagePending
+		view["setup"] = setupIsOpen(values)
 		if update := s.availableUpdate(values); update != nil {
 			view["update"] = update
 		}

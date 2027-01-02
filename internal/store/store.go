@@ -93,6 +93,8 @@ type Store interface {
 	Close() error
 	CreateUser(context.Context, domain.User) error
 	UpdateUser(context.Context, domain.User) error
+	// TouchUser sets when the user was last active, and nothing else.
+	TouchUser(ctx context.Context, id string, at time.Time) error
 	UserByUsername(context.Context, string) (domain.User, error)
 	UserByID(context.Context, string) (domain.User, error)
 	// UserByBCETokenHash resolves a personal BCE/MCP token (by sha256 hash)
@@ -112,6 +114,9 @@ type Store interface {
 	SessionByTokenHash(context.Context, string) (domain.Session, error)
 	DeleteSession(context.Context, string) error
 	DeleteUserSessions(context.Context, string) error
+	// DeleteOtherSessions ends the sessions of a user except the one with the
+	// given token hash, and counts those that were still valid.
+	DeleteOtherSessions(ctx context.Context, userID, keep string) (int64, error)
 	// DeleteExpiredSessions drops session rows past their expiry; reads
 	// already filter them out, this is periodic hygiene only.
 	DeleteExpiredSessions(context.Context) error
@@ -253,6 +258,8 @@ type Store interface {
 	// last use (callers throttle).
 	CreateAPIToken(context.Context, domain.APIToken) error
 	ListAPITokens(ctx context.Context, holderID string) ([]domain.APIToken, error)
+	// ListTeamTokensBy returns the unrevoked tokens a user made for teams.
+	ListTeamTokensBy(ctx context.Context, userID string) ([]domain.APIToken, error)
 	RevokeAPIToken(ctx context.Context, holderID, id string) error
 	APITokenByHash(context.Context, string) (domain.APIToken, error)
 	TouchAPIToken(ctx context.Context, id string, at time.Time) error
@@ -347,6 +354,8 @@ type Store interface {
 	// already stored is left alone, so a batch can be retried.
 	RecordModelCalls(context.Context, []domain.ModelCall) error
 	ListModelCalls(context.Context, domain.ModelCallFilter) ([]domain.ModelCall, error)
+	// SumModelCalls ignores the page of the filter.
+	SumModelCalls(context.Context, domain.ModelCallFilter) (domain.ModelCallTotals, error)
 	// ModelCallByID also loads the content, nil when none is stored.
 	ModelCallByID(context.Context, string) (domain.ModelCall, error)
 	CountOperationCalls(ctx context.Context, operationID string) (int, error)
@@ -435,6 +444,12 @@ type TeamStore interface {
 	// team. ErrConflict means a project with its name and branch is there.
 	MoveManagedProject(ctx context.Context, id, ownerID, teamID string) error
 
+	// RecordProjectUsage counts one search of a project, by its name, for a user
+	// or a team. ProjectUsage gives the counts of the trailing days, of every
+	// project with an empty name.
+	RecordProjectUsage(ctx context.Context, ownerID, project string) error
+	ProjectUsage(ctx context.Context, ownerID, project string, days int) ([]domain.ProjectUsageDay, error)
+
 	RecordTeamUsage(ctx context.Context, teamID, userID, endpoint string) error
 	TeamUsage(ctx context.Context, teamID string, days int) ([]domain.TeamUsageRow, error)
 }
@@ -447,10 +462,11 @@ type RuleStore interface {
 	RuleByID(ctx context.Context, id string) (domain.DevRule, error)
 	// SaveRules stores rules together with the file they come from, all or
 	// none, and keeps each as a version. Version 1 creates a rule; a higher one
-	// replaces the version before it and is ErrConflict when another change
-	// came first. Who a rule belongs to never changes.
+	// replaces the version before it. Like SetRuleStatus it is ErrConflict when
+	// another change came first (Revision). Who a rule belongs to never changes.
 	SaveRules(ctx context.Context, rules []domain.DevRule, source *domain.RuleSource) error
-	SetRuleStatus(ctx context.Context, id, status string) error
+	// SetRuleStatus writes r.Status.
+	SetRuleStatus(ctx context.Context, r domain.DevRule) error
 	DeleteRule(ctx context.Context, id string) error
 	// RuleVersions returns the newest first; ChangedBy is a username.
 	RuleVersions(ctx context.Context, id string) ([]domain.RuleVersion, error)
@@ -471,9 +487,10 @@ type ProjectMemoryStore interface {
 	// said about that, and is ErrConflict when another change came first.
 	SaveMemory(context.Context, domain.ProjectMemory) error
 	// SetMemoryState changes whom a memory belongs to, its status, sharing,
-	// confirmation and anchors, not what it says. It is ErrConflict when the
-	// memory has another version by now. settled drops what people said.
+	// confirmation and anchors, not what it says. It is ErrConflict when
+	// another change came first (Revision). settled drops what people said.
 	SetMemoryState(ctx context.Context, m domain.ProjectMemory, settled bool) error
+	// DeleteMemory also drops the suggestions about the memory.
 	DeleteMemory(ctx context.Context, id string) error
 	// MemoryVersions returns the newest first; ChangedBy is a username.
 	MemoryVersions(ctx context.Context, id string) ([]domain.MemoryVersion, error)
@@ -482,12 +499,14 @@ type ProjectMemoryStore interface {
 	FlagMemory(context.Context, domain.MemoryFlag) error
 	MemoryFlags(ctx context.Context, ids []string) ([]domain.MemoryFlag, error)
 	// MemoryVectors returns those made by the model. A new version of a memory
-	// has none until PutMemoryVectors.
+	// has none until PutMemoryVectors, which leaves out those of older versions.
 	MemoryVectors(ctx context.Context, model string, ids []string) (map[string][]float32, error)
-	PutMemoryVectors(ctx context.Context, model string, vectors map[string][]float32) error
+	PutMemoryVectors(ctx context.Context, model string, vectors []domain.MemoryVector) error
 	// ArchiveStaleMemories archives the active personal memories only agents
-	// have confirmed, and none of them since before.
-	ArchiveStaleMemories(ctx context.Context, before time.Time) (int64, error)
+	// have confirmed, and none of them since before, as well as what they
+	// saved and its owner has not confirmed since waiting. What somebody
+	// imported waits as long as the others.
+	ArchiveStaleMemories(ctx context.Context, before, waiting time.Time) (int64, error)
 }
 
 // MemoryReviewStore keeps what a model suggested to tidy up project memories.
@@ -499,9 +518,9 @@ type MemoryReviewStore interface {
 	SaveMemoryReview(context.Context, domain.MemoryReview) error
 	// MemoryReviews returns the newest first, with their counts.
 	MemoryReviews(ctx context.Context, f domain.MemoryFilter, limit int) ([]domain.MemoryReview, error)
-	// CountMemoryReviews counts those a person started that are running or asked
-	// the model something.
-	CountMemoryReviews(ctx context.Context, startedBy string, since time.Time) (int, error)
+	// CountMemoryReviews counts those a person started by hand that are running or asked
+	// the model something. One without progress since dead is not running.
+	CountMemoryReviews(ctx context.Context, startedBy string, since, dead time.Time) (int, error)
 	// AddMemorySuggestions makes pending ones about the same memories stale.
 	AddMemorySuggestions(context.Context, []domain.MemorySuggestion) error
 	MemorySuggestions(context.Context, domain.SuggestionFilter) ([]domain.MemorySuggestion, error)
@@ -509,6 +528,10 @@ type MemoryReviewStore interface {
 	// suggestion or a memory is not as expected any more.
 	ApplyMemoryBatch(context.Context, domain.MemoryBatch) error
 	DeleteMemoryReviews(ctx context.Context, before time.Time) error
+	// SetWeeklyReview has the memories of an owner organized every week, or no
+	// longer; WeeklyReviews returns the owners who want that.
+	SetWeeklyReview(ctx context.Context, owner domain.MemoryOwner, on bool) error
+	WeeklyReviews(ctx context.Context) ([]domain.MemoryOwner, error)
 }
 
 var (

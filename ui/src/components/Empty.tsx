@@ -1,5 +1,6 @@
-import { Archive } from '../icons'
+import { Archive, type Icon } from '../icons'
 
-export function Empty({title,text}:{title:string;text:string}){
-  return <div className="empty"><span><Archive size={22}/></span><strong>{title}</strong><p>{text}</p></div>
+// Empty says that a list has nothing in it; the icon is that of what it lists.
+export function Empty({title,text,icon:Mark=Archive}:{title:string;text:string;icon?:Icon}){
+  return <div className="empty"><span><Mark size={20}/></span><strong>{title}</strong><p>{text}</p></div>
 }

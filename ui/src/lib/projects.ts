@@ -15,6 +15,16 @@ export const rowKey=(p:ProjectRow)=>isManaged(p)?'managed:'+p.id:(p.owner_id||''
 // param; managed rows by ID.
 export const rowApi=(p:ProjectRow)=>isManaged(p)?`/api/v1/me/managed-projects/${encodeURIComponent(p.id||'')}`:`/api/v1/me/ace-projects/${encodeURIComponent(p.name)}${p.branch?`?branch=${encodeURIComponent(p.branch)}`:''}`
 
+// DELETE_TEXT says what deleting a project takes away.
+export const DELETE_TEXT={
+  mcp:'All of its index data (snapshots, fragments, vectors) will be permanently erased and cannot be recovered; retrieval stops working until your client re-uploads the workspace on its next search.',
+  push:'The project and its published index will be permanently erased; agents querying its project_id get "project not found" and pushes to it fail.',
+  git:'The project, its remote Git sync settings/credentials and published index will be permanently erased; agents querying its project_id get "project not found".',
+}
+export const deleteKind=(p:ProjectRow):keyof typeof DELETE_TEXT=>p.git?'git':isManaged(p)?'push':'mcp'
+// adminApi is the row for administrators, whoever it belongs to.
+export const adminApi=(p:ProjectRow)=>isManaged(p)?`/api/v1/admin/managed-projects/${encodeURIComponent(p.id||'')}`:`/api/v1/admin/users/${encodeURIComponent(p.owner_id||'')}/ace-projects/${encodeURIComponent(p.name)}${p.branch?`?branch=${encodeURIComponent(p.branch)}`:''}`
+
 export function groupProjects(rows:ProjectRow[]):Project[]{
   const groups=new Map<string,ProjectRow[]>()
   for(const row of rows)groups.set(row.name,[...groups.get(row.name)||[],row])

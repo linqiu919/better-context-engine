@@ -11,7 +11,7 @@ import (
 
 // When someone leaves, an administrator disables the account and then hands
 // over what others still need: the teams it owns and its cloud projects, which
-// can only go to a team the person was in.
+// go to a team.
 
 type handoverTeam struct {
 	ID      string            `json:"id"`
@@ -30,6 +30,9 @@ type handover struct {
 	Teams []handoverTeam `json:"teams"`
 	// Projects are the cloud projects that belong to no team.
 	Projects []handoverItem `json:"projects"`
+	// OtherTeams are those the person is not in, when there are projects to
+	// give to one.
+	OtherTeams []handoverItem `json:"other_teams"`
 	// Tokens are those the person made for teams; they go on working.
 	Tokens []handoverItem `json:"tokens"`
 	// Failed names what could not be handed over, and why.
@@ -45,7 +48,7 @@ type handoverFailure struct {
 
 func (s *Server) handoverOf(r *http.Request, user domain.User) (handover, error) {
 	ctx := r.Context()
-	h := handover{Teams: []handoverTeam{}, Projects: []handoverItem{}, Tokens: []handoverItem{}}
+	h := handover{Teams: []handoverTeam{}, Projects: []handoverItem{}, OtherTeams: []handoverItem{}, Tokens: []handoverItem{}}
 	teams, err := s.store.ListTeams(ctx, user.ID, false)
 	if err != nil {
 		return h, err
@@ -57,21 +60,32 @@ func (s *Server) handoverOf(r *http.Request, user domain.User) (handover, error)
 		}
 		members = slices.DeleteFunc(members, func(m domain.TeamUser) bool { return m.UserID == user.ID || m.Disabled })
 		h.Teams = append(h.Teams, handoverTeam{ID: t.ID, Name: t.Name, Role: t.Role, Members: members})
-		tokens, err := s.store.ListAPITokens(ctx, t.ID)
-		if err != nil {
-			return h, err
-		}
-		for _, tok := range tokens {
-			if tok.OwnerID == user.ID {
-				h.Tokens = append(h.Tokens, handoverItem{tok.ID, tok.Name, t.ID})
-			}
-		}
+	}
+	// Also those of teams the person has left since.
+	tokens, err := s.store.ListTeamTokensBy(ctx, user.ID)
+	if err != nil {
+		return h, err
+	}
+	for _, tok := range tokens {
+		h.Tokens = append(h.Tokens, handoverItem{tok.ID, tok.Name, tok.TeamID})
 	}
 	if h.projects, err = s.indexer.ListManagedProjects(ctx, user.ID); err != nil {
 		return h, err
 	}
 	for _, p := range h.projects {
 		h.Projects = append(h.Projects, handoverItem{ID: p.ID, Name: domain.BCEProjectLabel(p.Name, p.Branch)})
+	}
+	if len(h.projects) == 0 {
+		return h, nil
+	}
+	all, err := s.store.ListTeams(ctx, user.ID, true)
+	if err != nil {
+		return h, err
+	}
+	for _, t := range all {
+		if t.Role == "" {
+			h.OtherTeams = append(h.OtherTeams, handoverItem{ID: t.ID, Name: t.Name})
+		}
 	}
 	return h, nil
 }
@@ -102,7 +116,8 @@ func (s *Server) handOver(w http.ResponseWriter, r *http.Request) {
 		ProjectsTeam string `json:"projects_team"`
 		// RevokeTokens stops the tokens the person made for teams.
 		RevokeTokens bool `json:"revoke_tokens"`
-		// Leave takes the person out of the teams they do not own.
+		// Leave takes the person out of the teams they do not own, once the
+		// rest is done: what failed can only be tried again from inside them.
 		Leave bool `json:"leave"`
 	}
 	if !decode(w, r, &req) {
@@ -117,12 +132,11 @@ func (s *Server) handOver(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, by := r.Context(), currentUser(r)
-	in := func(id string) bool {
-		return slices.ContainsFunc(h.Teams, func(t handoverTeam) bool { return t.ID == id })
-	}
-	if req.ProjectsTeam != "" && !in(req.ProjectsTeam) {
-		writeError(w, http.StatusBadRequest, "projects can only go to a team this person is in")
-		return
+	if req.ProjectsTeam != "" {
+		if _, err := s.store.TeamByID(ctx, req.ProjectsTeam, user.ID); err != nil {
+			writeStoreError(w, err, "team not found", "")
+			return
+		}
 	}
 	owners := map[string]domain.User{}
 	for _, t := range h.Teams {
@@ -136,17 +150,16 @@ func (s *Server) handOver(w http.ResponseWriter, r *http.Request) {
 	}
 	failed := []handoverFailure{}
 	fail := func(name string, err error) {
-		message := err.Error()
-		if errors.Is(err, store.ErrConflict) {
-			message = projectTaken
-		}
-		failed = append(failed, handoverFailure{name, message})
+		failed = append(failed, handoverFailure{name, err.Error()})
 	}
 	if req.ProjectsTeam != "" {
 		for _, p := range h.projects {
 			target := p
 			target.TeamID = req.ProjectsTeam
 			if err := s.moveProject(ctx, by, p, target); err != nil {
+				if errors.Is(err, store.ErrConflict) {
+					err = errors.New(s.takenText(ctx, target, projectTaken))
+				}
 				fail(domain.BCEProjectLabel(p.Name, p.Branch), err)
 			}
 		}
@@ -173,7 +186,7 @@ func (s *Server) handOver(w http.ResponseWriter, r *http.Request) {
 			s.auditIn(ctx, tok.TeamID, by, "api_token.revoke", "api_token", tok.ID, "success", map[string]any{"name": tok.Name})
 		}
 	}
-	if req.Leave {
+	if req.Leave && len(failed) == 0 {
 		for _, t := range h.Teams {
 			if t.Role == domain.TeamOwner {
 				continue

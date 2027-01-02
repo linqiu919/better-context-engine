@@ -246,7 +246,7 @@ func announcementText(w http.ResponseWriter, title, content string) (string, str
 		writeError(w, http.StatusBadRequest, "title and content are required")
 		return "", "", false
 	}
-	if len(title) > announcementTitleMax || len(content) > announcementContentMax {
+	if utf8.RuneCountInString(title) > announcementTitleMax || len(content) > announcementContentMax {
 		writeError(w, http.StatusBadRequest, "announcement is too long")
 		return "", "", false
 	}

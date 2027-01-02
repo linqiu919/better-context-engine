@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
+import { Loading } from '@geist-ui/core'
+import { Button } from './components/Button'
 import { api, jsonBody } from './api'
 import type { Announcement, MemoryList, RuleList } from './types'
-import { Bell, BookOpen, Box, Brain, ChevronLeft, Menu, PieChart, Search } from './icons'
+import { Bell, BookOpen, Box, Brain, ChevronLeft, Grid, Menu, Search } from './icons'
 import { Markdown } from './Markdown'
+import { toast } from './components/Toasts'
 import { useI18n } from './i18n'
 import { configTab, openSections, parsePath, pathOf, projectPath, settingsPath } from './nav'
 import type { AuthState, Route, Section } from './nav'
-import { formatDate } from './lib/format'
+import { formatRecent } from './lib/format'
 import { inSpace, isTodo } from './lib/memories'
 import { loadProjects } from './lib/projects'
+import { RELEASES, unreadNews, type ReleaseNews } from './lib/releases'
 import { AccountMenu } from './components/AccountMenu'
 import { ConfirmModal } from './components/ConfirmModal'
 import { ErrorBoundary } from './components/ErrorBoundary'
@@ -18,7 +21,8 @@ import { NavItem } from './components/NavItem'
 import { SiteMark, useSite } from './components/Site'
 import { SpaceSwitch } from './components/SpaceSwitch'
 import { CreateTeamModal, JoinTeam } from './components/TeamModals'
-import { UpdateDialog, UpgradeNote } from './components/UpdateDialog'
+import { NewsDialog, UpgradeNote } from './components/NewsDialog'
+import { UpdateDialog } from './components/UpdateDialog'
 import { useGlide } from './hooks/useGlide'
 import { useResource, waiting } from './hooks/useResource'
 import { MemoryPage } from './pages/MemoryPage'
@@ -29,7 +33,7 @@ import { RuleImportPage } from './pages/RuleImportPage'
 import { RulesPage } from './pages/RulesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TeamOverviewPage } from './pages/TeamOverviewPage'
-import { WelcomePage } from './pages/WelcomePage'
+import { SetupPage } from './pages/SetupPage'
 
 const RECENT=5
 const SPACE_KEY='bce-space'
@@ -43,7 +47,10 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   // The page follows the hash both ways: navigate() writes it and the
   // hashchange listener reads it back, so Back/Forward switch pages too.
   const [route,setRoute]=useState<Route>(readRoute)
-  const [refresh,setRefresh]=useState(0)
+  // refresh counts every reason to look again, content only those that can have
+  // changed rules and memories; searches do not.
+  const [refresh,setRefresh]=useState(0),[content,setContent]=useState(0)
+  const renew=useCallback(()=>{setRefresh(v=>v+1);setContent(v=>v+1)},[])
   const [mobileNav,setMobileNav]=useState(false)
   // The event stream dropped after it had worked; the browser retries.
   const [offline,setOffline]=useState(false)
@@ -53,14 +60,28 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   const [chosen,setChosen]=useState(()=>localStorage.getItem(SPACE_KEY)||'')
   const space=auth.team_mode&&teams.some(v=>v.id===chosen)?chosen:''
   const projects=useResource(()=>loadProjects(space),[refresh,space])
-  const rules=useResource(()=>api<RuleList>('/api/v1/rules'),[refresh])
-  const memories=useResource(()=>api<MemoryList>('/api/v1/memories'),[refresh,auth.user.memory_off])
+  const rules=useResource(()=>api<RuleList>('/api/v1/rules'),[content])
+  const memories=useResource(()=>api<MemoryList>('/api/v1/memories'),[content,auth.user.memory_off])
   const [creatingTeam,setCreatingTeam]=useState(false)
   // Teams change by what others do, too: whoever cannot open one any more gets
   // their own space back.
   const updateTeams=useCallback((also:Partial<AuthState>={})=>api<AuthState>('/api/v1/me').then(({team_mode,can_create_team,teams})=>onAccount({team_mode,can_create_team,teams,...also}),()=>onAccount(also)),[onAccount])
   useEffect(()=>{if(space&&projects.error)void updateTeams()},[space,projects.error,updateTeams])
+  // A space that could not be opened gives way to the one still shown.
+  useEffect(()=>{
+    const shown=projects.data?.space
+    if(projects.loading||!projects.error||shown===undefined||shown===space)return
+    toast.error(projects.error);localStorage.setItem(SPACE_KEY,shown);setChosen(shown)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[projects.loading,projects.error])
   const [updating,setUpdating]=useState(false)
+  // Reading about the new version, or closing its note, settles it for the
+  // account on every device.
+  const [news,setNews]=useState<ReleaseNews[]|null>(null)
+  const unread=unreadNews(auth.news_since,version)
+  const readNews=()=>{if(auth.news_since===undefined)return;onAccount({news_since:undefined});api('/api/v1/me/news-seen',{method:'POST'}).catch(()=>{})}
+  const openNews=()=>{setNews(unread.length?unread:RELEASES.slice(0,1));readNews()}
+  const closeNews=useCallback(()=>setNews(null),[])
   const path=pathOf(route)
   // Addresses from earlier versions become the current ones.
   useEffect(()=>{if(location.hash.slice(1)!==path)history.replaceState(null,'','#'+path)},[path])
@@ -72,9 +93,7 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   const dismissAnnouncement=()=>{if(!announcement)return;const id=announcement.id;setAnnouncement(null);api('/api/v1/me/announcement/dismiss',{method:'POST',...jsonBody({id})}).catch(()=>{})}
   // The menu reopens the latest announcement on demand: ?latest=1 skips the
   // dismissal filter, since dismissing only silences the sign-in popup.
-  const [noAnnouncement,setNoAnnouncement]=useState(false)
-  const showLatestAnnouncement=()=>{api<{announcement:Announcement|null}>('/api/v1/me/announcement?latest=1').then(v=>{if(v.announcement)setAnnouncement(v.announcement);else setNoAnnouncement(true)}).catch(()=>{})}
-  useEffect(()=>{if(!noAnnouncement)return;const timer=window.setTimeout(()=>setNoAnnouncement(false),3000);return()=>window.clearTimeout(timer)},[noAnnouncement])
+  const showLatestAnnouncement=()=>{api<{announcement:Announcement|null}>('/api/v1/me/announcement?latest=1').then(v=>{if(v.announcement)setAnnouncement(v.announcement);else toast.info('No announcements yet.')}).catch(toast.error)}
 
   // Leaving a page with unsaved edits asks first. Back/Forward has already
   // moved the hash by then, so the current page is put back until confirmed.
@@ -115,12 +134,12 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
   // Indexing and project events stay immediate. Events sent while the stream
   // was down are not replayed, so every reconnect triggers one refresh.
   useEffect(()=>{
-    const update=()=>setRefresh(v=>v+1);let last=0;let timer:number|undefined
-    const throttled=()=>{if(timer!==undefined)return;const wait=Math.max(0,last+15000-Date.now());timer=window.setTimeout(()=>{timer=undefined;last=Date.now();update()},wait)}
+    let last=0;let timer:number|undefined
+    const throttled=()=>{if(timer!==undefined)return;const wait=Math.max(0,last+15000-Date.now());timer=window.setTimeout(()=>{timer=undefined;last=Date.now();setRefresh(v=>v+1)},wait)}
     let stream:EventSource|undefined,retry:number|undefined,backoff=1000,opened=false,disposed=false
     const connect=()=>{
       const s=stream=new EventSource('/api/v1/events')
-      s.onopen=()=>{setOffline(false);backoff=1000;if(opened)update();opened=true}
+      s.onopen=()=>{setOffline(false);backoff=1000;if(opened)renew();opened=true}
       s.onerror=()=>{
         if(disposed)return
         setOffline(opened)
@@ -137,42 +156,42 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
           }).catch(()=>{if(!disposed)again()})
         }
       }
-      for(const e of ['repository.updated','index.completed','index.failed','project.pending','project.published','project.sync'])s.addEventListener(e,update)
+      for(const e of ['repository.updated','index.completed','index.failed','project.pending','project.published','project.sync'])s.addEventListener(e,renew)
       s.addEventListener('latency.updated',throttled)
     }
     connect()
     return()=>{disposed=true;stream?.close();window.clearTimeout(retry);if(timer!==undefined)window.clearTimeout(timer)}
-  },[onExpired])
+  },[onExpired,renew])
 
-  if(auth.choose_usage)return <WelcomePage user={auth.user} onDone={()=>void updateTeams({choose_usage:false})}/>
+  if(auth.setup)return <SetupPage auth={auth} dark={dark} toggleTheme={toggleTheme} onAccount={onAccount} onClose={()=>{renew();void updateTeams({setup:false})}}/>
   if(waiting(projects,rules,memories))return <div className="center"><Loading/></div>
-  if(!projects.data)return <div className="center"><LoadError error={projects.error} onRetry={projects.reload}/></div>
-  const team=teams.find(v=>v.id===projects.data!.space)
+  // Without projects the rest of the console still works.
+  const list={...projects,data:projects.data||{space,canManage:false,rows:[],projects:[],createEnabled:false}}
+  const team=teams.find(v=>v.id===list.data.space)
   // Settings the user may not open, or those of a team outside its space, show
   // their own instead (typed or restored address).
   const sections=openSections(auth,team)
   const shown:Route=route.view==='settings'&&!Object.values(sections).some(group=>group.some(s=>s.key===route.section))?{view:'settings',section:'profile',tab:''}:route
   const known=memories.data,todo=known?known.memories.filter(m=>isTodo(m)&&inSpace(m,known,team?.id)).length:0
   const go=(to:string)=>({href:'#'+to,onClick:()=>navigate(to)})
-  const list=projects as typeof projects&{data:NonNullable<typeof projects.data>}
   return <div className="app-shell">
     {mobileNav&&<button className="mobile-backdrop" aria-label={t('Close navigation')} onClick={()=>setMobileNav(false)}/>}
     <aside className={`sidebar ${mobileNav?'mobile-open':''}`} aria-label={t('Navigation')}>
       {shown.view==='settings'
-        ?<SettingsNav groups={[[t('Personal settings'),sections.personal],[team?.name||'',sections.team],[t('Platform'),sections.platform]]} active={shown.section} onBack={()=>navigate(origin.current)} onNavigate={navigate}/>
+        ?<SettingsNav groups={[[t('Personal settings'),sections.personal],[t('Team settings'),sections.team],[t('Platform'),sections.platform]]} active={shown.section} onBack={()=>navigate(origin.current)} onNavigate={navigate}/>
         :<>
           {auth.team_mode&&(teams.length>0||auth.can_create_team)
             ?<SpaceSwitch teams={teams} team={team} canCreate={!!auth.can_create_team} onChoose={openSpace} onCreate={()=>setCreatingTeam(true)}/>
-            :<div className="brand"><SiteMark/><strong title={site.company_name||'Better Context Engine'}>{site.company_name||'BCE'}</strong></div>}
+            :<div className="brand"><SiteMark/><strong title={site.company_name||'Better Context Everywhere'}>{site.company_name||'BCE'}</strong></div>}
           <NavList active={path}>
-            <NavItem label={t('Overview')} icon={PieChart} active={shown.view==='overview'} {...go('overview')}/>
+            <NavItem label={t('Overview')} icon={Grid} active={shown.view==='overview'} {...go('overview')}/>
             <NavItem label={t('Projects')} icon={Box} active={shown.view==='projects'} {...go('projects')}/>
             <NavItem label={t('Rules')} icon={BookOpen} active={shown.view==='rules'||shown.view==='rule-import'} {...go('rules')}/>
             <NavItem label={t('Memories')} icon={Brain} count={todo} active={shown.view==='memory'} {...go('memory')}/>
             {list.data.projects.length>0&&<span className="nav-label">{t('Recent projects')}</span>}
             {list.data.projects.slice(0,RECENT).map(p=><NavItem key={p.name} label={p.name} active={shown.view==='project'&&shown.name===p.name} {...go(projectPath(p.name))}/>)}
           </NavList>
-          <AccountMenu auth={auth} version={version} offline={offline} dark={dark} toggleTheme={toggleTheme} onNavigate={navigate} onAnnouncement={showLatestAnnouncement} onUpdate={()=>setUpdating(true)} onSignOut={onSignOut}/>
+          <AccountMenu auth={auth} version={version} offline={offline} onNavigate={navigate} onAnnouncement={showLatestAnnouncement} onUpdate={()=>setUpdating(true)} onNews={openNews} onSignOut={onSignOut}/>
         </>}
     </aside>
     <main className="main">
@@ -181,14 +200,15 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
       </header>
       <ErrorBoundary resetKey={path+list.data.space}>
         {shown.view==='settings'?<SettingsPage key={list.data.space} route={shown} auth={auth} team={team} refresh={refresh} onAccount={onAccount} onTeams={updateTeams} onNavigate={navigate} onDirty={onDirty}/>
+        :!projects.data?<div className="page-container"><LoadError error={projects.error} onRetry={projects.reload}/></div>
         :<div className={`page-container page-${shown.view}${shown.view==='project'&&shown.tab==='search'?' page-search':''}`}>
           {shown.view==='projects'?<ProjectsPage key={list.data.space} list={list} rules={rules.data} memories={known} team={team} onNavigate={navigate}/>
           :shown.view==='project'?<ProjectPage key={shown.name} name={shown.name} tab={shown.tab} list={list} rules={rules} memories={memories} teams={teams} team={team} refresh={refresh} onNavigate={navigate}/>
           :shown.view==='rules'?<RulesPage key={list.data.space} rules={rules} team={team} refresh={refresh} onNavigate={navigate}/>
           :shown.view==='memory'?<MemoryPage key={list.data.space} memories={memories} team={team} onRules={rules.reload} onNavigate={navigate}/>
           :shown.view==='rule-import'?<RuleImportPage key={path} rules={rules} team={team} project={shown.project} file={shown.file} onNavigate={navigate} onDirty={onDirty}/>
-          :team?<TeamOverviewPage key={team.id} team={team} list={list.data} refresh={refresh} onNavigate={navigate}/>
-          :<OverviewPage refresh={refresh} list={list.data} missingCalls={auth.model_calls_missing} onNavigate={navigate}/>}
+          :team?<TeamOverviewPage key={team.id} team={team} list={list.data} memories={known?known.memories.filter(m=>m.team_id===team.id&&m.status!=='archived'):[]} refresh={refresh} onNavigate={navigate}/>
+          :<OverviewPage refresh={refresh} list={list.data} missingCalls={auth.model_calls_missing} admin={auth.user.role==='admin'} onSetup={()=>onAccount({setup:true})} onNavigate={navigate}/>}
         </div>}
       </ErrorBoundary>
     </main>
@@ -196,14 +216,14 @@ export function Console({auth,version,invite,onInviteClosed,onAccount,onExpired,
       <span className="announcement-kicker"><Bell size={13}/>{t('Announcement')}</span>
       <h3>{announcement.title}</h3>
       <div className="announcement-body"><Markdown source={announcement.content}/></div>
-      <div className="modal-actions announcement-actions"><small>{formatDate(announcement.created_at,language)}</small><Button auto scale={.8} type="secondary" onClick={dismissAnnouncement}>{t('Got it')}</Button></div>
+      <div className="modal-actions announcement-actions"><small>{formatRecent(announcement.created_at,language)}</small><Button auto scale={.8} type="secondary" onClick={dismissAnnouncement}>{t('Got it')}</Button></div>
     </div></div>}
-    {noAnnouncement&&<div className="upgrade-note" role="status"><p>{t('No announcements yet.')}</p></div>}
     {invite&&!announcement&&<JoinTeam token={invite} onClose={onInviteClosed} onJoined={id=>{onInviteClosed();void enterTeam(id)}}/>}
     {creatingTeam&&<CreateTeamModal me={auth.user.id} onClose={()=>setCreatingTeam(false)} onCreated={created=>{setCreatingTeam(false);void enterTeam(created.id)}}/>}
     {leaving&&<ConfirmModal title={t('Leave without saving?')} text={t('Changes on this page have not been saved and will be lost.')} confirmLabel={t('Leave')} danger onCancel={()=>setLeaving(null)} onConfirm={leave}/>}
     {updating&&auth.update&&<UpdateDialog update={auth.update} version={version} onClose={()=>setUpdating(false)} onSkipped={()=>{setUpdating(false);onAccount({update:undefined})}}/>}
-    {auth.upgraded&&!announcement&&<UpgradeNote version={version}/>}
+    {unread.length>0&&!announcement&&!news&&<UpgradeNote releases={unread} onOpen={openNews} onClose={readNews}/>}
+    {news&&<NewsDialog releases={news} admin={auth.user.role==='admin'} onNavigate={navigate} onClose={closeNews}/>}
   </div>
 }
 
@@ -228,7 +248,7 @@ function SettingsNav({groups,active,onBack,onNavigate}:{groups:[string,Section[]
       onKeyDown={e=>{const first=shown[0]?.[1][0]?.[0];if(e.key==='Enter'&&q&&first)onNavigate(settingsPath(first.key));if(e.key==='Escape')setQuery('')}}/></label>
     <NavList active={active+q}>
       {shown.map(([label,sections])=><div key={label} className="nav-group"><span className="nav-label" title={label}>{label}</span>
-        {sections.map(([s,found])=><NavItem key={s.key} label={found?`${t(s.label)} · ${t(found)}`:t(s.label)} active={active===s.key} href={'#'+settingsPath(s.key)} onClick={()=>onNavigate(settingsPath(s.key))}/>)}</div>)}
+        {sections.map(([s,found])=><NavItem key={s.key} icon={s.icon} label={found?`${t(s.label)} · ${t(found)}`:t(s.label)} active={active===s.key} href={'#'+settingsPath(s.key)} onClick={()=>onNavigate(settingsPath(s.key))}/>)}</div>)}
       {!shown.length&&<p className="nav-empty">{t('No matching settings.')}</p>}
     </NavList>
   </>

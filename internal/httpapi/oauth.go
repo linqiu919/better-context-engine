@@ -109,7 +109,7 @@ func (s *Server) oauthSignIn(w http.ResponseWriter, r *http.Request, user domain
 		oauthFail(w, r, "session_failed")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
+	s.setSessionCookie(w, raw, session)
 	s.audit(r.Context(), user, "auth.login", "user", user.ID, "success", map[string]any{"provider": provider})
 	http.Redirect(w, r, "/", http.StatusFound)
 }

@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react'
-import { Button } from '@geist-ui/core'
+import { useState } from 'react'
+import { Button } from './Button'
 import { api, jsonBody } from '../api'
 import type { Release } from '../nav'
 import { useI18n } from '../i18n'
 import { Markdown } from '../Markdown'
 import { useCopy } from '../hooks/useCopy'
 import { TextSwap } from './TextSwap'
+import { useEscape } from '../hooks/useEscape'
 
 const COMMANDS='docker compose pull bce\ndocker compose up -d bce'
 
@@ -16,7 +17,7 @@ export function UpdateDialog({update,version,onClose,onSkipped}:{update:Release;
   const [copied,copy]=useCopy()
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[onClose])
+  useEscape(onClose)
   const skip=async()=>{
     setBusy(true);setError('')
     try{await api('/api/v1/admin/update/skip',{method:'POST',...jsonBody({version:update.version})});onSkipped()}
@@ -34,19 +35,4 @@ export function UpdateDialog({update,version,onClose,onSkipped}:{update:Release;
       <Button auto scale={.8} onClick={()=>window.open(update.url,'_blank','noopener')}>{t('Release notes')}</Button>
       <Button auto scale={.8} type="secondary" onClick={()=>copy(COMMANDS)}><TextSwap text={copied?t('Copied'):t('Copy commands')}/></Button></div>
   </div></div>
-}
-
-// UpgradeNote greets an account once after its server moved to the new layout.
-const NOTE_KEY='bce-layout-note'
-export function UpgradeNote({version}:{version?:string}){
-  const {t}=useI18n()
-  const [open,setOpen]=useState(()=>!localStorage.getItem(NOTE_KEY))
-  if(!open)return null
-  const close=()=>{localStorage.setItem(NOTE_KEY,'1');setOpen(false)}
-  return <div className="upgrade-note" role="status">
-    <strong>{t('Updated to {v}',{v:version||'—'})}</strong>
-    <p>{t('The menu is shorter. Your projects, tokens and settings are all still here.')}</p>
-    <div><Button auto scale={.7} onClick={()=>{window.open(`https://github.com/linqiu919/better-context-engine/releases/tag/${encodeURIComponent(version||'')}`,'_blank','noopener');close()}}>{t('See what changed')}</Button>
-    <button type="button" className="text-link" onClick={close}>{t('Got it')}</button></div>
-  </div>
 }

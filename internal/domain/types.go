@@ -33,6 +33,11 @@ type User struct {
 	// OAuthID links the account to the company's own OAuth2 service: the host of
 	// its user info address and the user's ID there, separated by "|".
 	OAuthID string `json:"-"`
+	// SeenVersion is the release whose news the user has read; empty for none.
+	SeenVersion string `json:"-"`
+	// EmailUnverified marks an address the user entered without proving that it
+	// is theirs: no company login may be linked by it.
+	EmailUnverified bool `json:"-"`
 	// MemoryOff keeps project memories away from the user's agents.
 	MemoryOff  bool `json:"memory_off,omitempty"`
 	TrustLevel int  `json:"trust_level,omitempty"`
@@ -837,6 +842,13 @@ type TeamRepoKey struct {
 	Label string `json:"label"`
 }
 
+// ProjectUsageDay counts the searches of a project on one day (Beijing date).
+type ProjectUsageDay struct {
+	Project string `json:"-"`
+	Day     string `json:"day"`
+	Count   int64  `json:"count"`
+}
+
 // TeamUsageRow counts one member's calls on the team's code on one day (Beijing
 // date). UserID is empty for the team's own tokens.
 type TeamUsageRow struct {
@@ -906,15 +918,31 @@ type ModelCall struct {
 	InputTokens  int `json:"input_tokens"`
 	OutputTokens int `json:"output_tokens"`
 	// ReasoningTokens are those of OutputTokens spent on thinking.
-	ReasoningTokens int       `json:"reasoning_tokens,omitempty"`
-	DurationMS      int64     `json:"duration_ms"`
-	Status          string    `json:"status"`
-	HTTPStatus      int       `json:"http_status,omitempty"`
-	Error           string    `json:"error,omitempty"`
-	CreatedAt       time.Time `json:"created_at"`
-	HasContent      bool      `json:"has_content"`
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+	// CachedTokens are those of InputTokens the provider had in its cache.
+	CachedTokens int `json:"cached_tokens,omitempty"`
+	// Cost is what the provider charged in US dollars, nil when it did not say.
+	Cost       *float64  `json:"cost_usd,omitempty"`
+	DurationMS int64     `json:"duration_ms"`
+	Status     string    `json:"status"`
+	HTTPStatus int       `json:"http_status,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	HasContent bool      `json:"has_content"`
 	// Content is loaded and stored apart from the rest and encrypted at rest.
 	Content *ModelCallContent `json:"-"`
+}
+
+// ModelCallTotals adds up the calls a filter selects, as far as the providers
+// reported their usage. CostCalls is how many of them have a cost.
+type ModelCallTotals struct {
+	Calls           int      `json:"calls"`
+	InputTokens     int64    `json:"input_tokens"`
+	OutputTokens    int64    `json:"output_tokens"`
+	ReasoningTokens int64    `json:"reasoning_tokens"`
+	CachedTokens    int64    `json:"cached_tokens"`
+	CostCalls       int      `json:"cost_calls"`
+	Cost            *float64 `json:"cost_usd,omitempty"`
 }
 
 // ModelCallOK is the Status of an answered call; ModelCallFailed selects every
@@ -949,6 +977,7 @@ type CodeRef struct {
 // ModelCallFilter selects calls, newest first; zero fields do not filter.
 type ModelCallFilter struct {
 	UserID      string
+	Project     string // the whole name
 	OperationID string
 	Kind        string
 	Status      string

@@ -335,10 +335,7 @@ func (s *Service) enhancePrompt(ctx context.Context, cfg EnhanceConfig, snapshot
 	}
 	messages = append(messages, map[string]string{"role": "user", "content": userContent})
 
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	var response struct {
 		Choices []struct {
 			Message struct {

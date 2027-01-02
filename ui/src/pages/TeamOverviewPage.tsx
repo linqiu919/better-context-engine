@@ -1,9 +1,12 @@
-import { Button, Loading } from '@geist-ui/core'
+import { Loading } from '@geist-ui/core'
+import { Box, Search, Sparkles, Users } from '../icons'
+import { Button } from '../components/Button'
 import { api } from '../api'
 import { isManager, settingsPath } from '../nav'
-import type { Team, TeamDetail, TeamUsageRow } from '../types'
+import type { ProjectMemory, Team, TeamDetail, TeamUsageRow } from '../types'
 import { useI18n } from '../i18n'
 import { LoadError } from '../components/LoadError'
+import { MemoryUse } from '../components/MemoryUse'
 import { PageHeader } from '../components/PageHeader'
 import { QuotaBar } from '../components/QuotaBar'
 import { teamApi } from '../components/TeamModals'
@@ -16,7 +19,7 @@ const TOP=8
 
 // TeamOverviewPage: how a team uses its cloud projects. Only those who manage
 // the team see who called.
-export function TeamOverviewPage({team,list,refresh,onNavigate}:{team:Team;list:ProjectList;refresh:number;onNavigate:(path:string)=>void}){
+export function TeamOverviewPage({team,list,memories,refresh,onNavigate}:{team:Team;list:ProjectList;memories:ProjectMemory[];refresh:number;onNavigate:(path:string)=>void}){
   const {t}=useI18n()
   const change=useUsageChange()
   const core=useResource(()=>Promise.all([
@@ -34,10 +37,10 @@ export function TeamOverviewPage({team,list,refresh,onNavigate}:{team:Team;list:
     <PageHeader title={t('Overview')} actions={isManager(team)&&<Button auto scale={.7} onClick={()=>onNavigate(settingsPath('members'))}>{t('Manage members')}</Button>}/>
     {core.error&&<LoadError error={core.error} onRetry={core.reload}/>}
     <div className="stats">
-      <div><span>{t('Searches, last 7 days')}</span><strong>{searches.toLocaleString('en')}</strong><small>{change(searches,usageTotal(before,'retrieval'),7)}</small></div>
-      <div><span>{t('Prompt enhancements, last 7 days')}</span><strong>{enhances.toLocaleString('en')}</strong><small>{change(enhances,usageTotal(before,'enhance'),7)}</small></div>
-      <div><span>{t('Members')}</span><strong>{detail.members}</strong><small>{t('Owner: {name}',{name:detail.owner_name})}</small></div>
-      <div><span>{t('Projects')}</span><strong>{list.projects.length}</strong><small>{failed>0?t('{n} failed to sync',{n:failed}):''}</small></div>
+      <div><span><Search size={15}/>{t('Searches, last 7 days')}</span><strong>{searches.toLocaleString('en')}</strong><small>{change(searches,usageTotal(before,'retrieval'),7)}</small></div>
+      <div><span><Sparkles size={15}/>{t('Prompt enhancements, last 7 days')}</span><strong>{enhances.toLocaleString('en')}</strong><small>{change(enhances,usageTotal(before,'enhance'),7)}</small></div>
+      <div><span><Users size={15}/>{t('Members')}</span><strong>{detail.members}</strong><small>{t('Owner: {name}',{name:detail.owner_name})}</small></div>
+      <div><span><Box size={15}/>{t('Projects')}</span><strong>{list.projects.length}</strong><small>{failed>0?t('{n} failed to sync',{n:failed}):''}</small></div>
     </div>
     <div className="overview-grid">
       <section><h2>{t('Calls, last 14 days')}</h2><UsageTrend rows={days} endpoints={['retrieval','enhance']}/></section>
@@ -46,6 +49,7 @@ export function TeamOverviewPage({team,list,refresh,onNavigate}:{team:Team;list:
           {bars.length?<ul className="project-bars">{bars.map(([name,count])=><li key={name}><strong title={name}>{name}</strong><span>{count.toLocaleString('en')}</span><i><u style={{width:`${count/bars[0][1]*100}%`}}/></i></li>)}</ul>
           :<p className="chart-empty">{t('No calls in this period.')}</p>}</>}
       </section>
+      {memories.length>0&&<MemoryUse memories={memories} onOpen={()=>onNavigate('memory')}/>}
     </div>
   </>
 }

@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
-import { Download, Search } from '../icons'
+import { Loading } from '@geist-ui/core'
+import { Button } from '../components/Button'
+import { Chip, Download, Search } from '../icons'
 import { api, jsonBody } from '../api'
 import type { AuthState } from '../nav'
-import type { ModelCall, ModelCallContent, ModelCallDetail, ModelLogSettings, User } from '../types'
+import type { ModelCall, ModelCallContent, ModelCallDetail, ModelCallTotals, ModelLogSettings, User } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
 import { Drawer } from '../components/Drawer'
 import { Empty } from '../components/Empty'
@@ -15,8 +17,9 @@ import { Status } from '../components/Status'
 import { useFitRows } from '../hooks/useFitRows'
 import { usePaged } from '../hooks/usePaged'
 import { useResource, waiting } from '../hooks/useResource'
-import { formatFull, formatStamp, ms } from '../lib/format'
+import { compact, formatFull, formatRecent, money, ms } from '../lib/format'
 import { ModelLogModal, SETTINGS_PATH } from './ModelLogModal'
+import { Select } from '../components/Select'
 
 const PURPOSES:Record<string,string>={
   query_embedding:'Embed the question',code_embedding:'Embed code',rerank:'Rerank results',expand:'Expand search terms',
@@ -28,7 +31,7 @@ const RESULTS=[['','All results'],['failed','Not successful'],['rate_limited','r
 const RANGES=[['1','Last hour'],['24','Last 24 hours'],['168','Last 7 days'],['720','Last 30 days'],['','All time']] as const
 
 type Filter={q:string;kind:string;status:string;hours:string}
-type Batch={filter:string;calls:ModelCall[];next:string}
+type Batch={filter:string;calls:ModelCall[];next:string;totals:ModelCallTotals|null}
 const START:Filter={q:'',kind:'',status:'',hours:'24'}
 const filterQuery=({q,kind,status,hours}:Filter)=>new URLSearchParams(Object.entries({q,kind,status,since:hours&&new Date(Date.now()-Number(hours)*3600000).toISOString()}).filter(([,v])=>v)).toString()
 
@@ -41,7 +44,6 @@ export function ModelCallsPage({mine,onAccount}:{mine?:boolean;onAccount?:(chang
   const [search,setSearch]=useState('')
   const [viewing,setViewing]=useState<ModelCall|null>(null)
   const [more,setMore]=useState(false)
-  const [error,setError]=useState('')
   const change=(next:Partial<Filter>)=>setFilter(cur=>({...cur,...next}))
   useEffect(()=>{const q=search.trim();if(q===filter.q)return;const timer=window.setTimeout(()=>change({q}),300);return()=>window.clearTimeout(timer)},[search,filter.q])
 
@@ -59,12 +61,12 @@ export function ModelCallsPage({mine,onAccount}:{mine?:boolean;onAccount?:(chang
   const loadOlder=async()=>{
     if(more||!list.data)return
     const {filter:query,next}=list.data
-    setMore(true);setError('')
+    setMore(true)
     try{
       const older=await api<Omit<Batch,'filter'>>(`${path}?${query}&cursor=${encodeURIComponent(next)}`)
       // The filter may have changed in the meantime.
       list.setData(cur=>cur&&cur.filter===query?{...cur,next:older.next,calls:[...cur.calls,...older.calls]}:cur)
-    }catch(e){setError(t((e as Error).message))}
+    }catch(e){toast.error(e)}
     finally{setMore(false)}
   }
 
@@ -72,8 +74,8 @@ export function ModelCallsPage({mine,onAccount}:{mine?:boolean;onAccount?:(chang
   const [busy,setBusy]=useState(false)
   const act=async(run:()=>Promise<void>)=>{
     if(busy)return
-    setBusy(true);setError('')
-    try{await run()}catch(e){setError(t((e as Error).message))}finally{setBusy(false)}
+    setBusy(true)
+    try{await run()}catch(e){toast.error(e)}finally{setBusy(false)}
   }
   const patch=async(change:object)=>settings.setData(await api<ModelLogSettings>(SETTINGS_PATH,{method:'PATCH',...jsonBody(change)}))
   const openSettings=()=>act(async()=>{
@@ -89,7 +91,8 @@ export function ModelCallsPage({mine,onAccount}:{mine?:boolean;onAccount?:(chang
   if(loading)return <Loading/>
   if(!calls)return <LoadError error={list.error} onRetry={list.reload}/>
   const select=(name:'kind'|'status'|'hours',label:string,options:readonly (readonly [string,string])[])=>
-    <select className="files-select" aria-label={t(label)} value={filter[name]} onChange={e=>change({[name]:e.target.value})}>{options.map(([v,text])=><option key={v} value={v}>{t(text)}</option>)}</select>
+    <Select label={t(label)} value={filter[name]} options={options.map(([v,text])=>[v,t(text)])} onChange={v=>change({[name]:v})}/>
+  const totals=list.data?.totals
   const find=t(mine?'Project or ID':'User, project or ID')
   return <>
     <PageHeader title={t('Model calls')} actions={<>
@@ -100,7 +103,6 @@ export function ModelCallsPage({mine,onAccount}:{mine?:boolean;onAccount?:(chang
     </>}/>
     {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
     {settings.error&&<LoadError error={settings.error} onRetry={settings.reload}/>}
-    {error&&<p className="form-error">{error}</p>}
     {log&&missing>0&&<div className="idle-bar"><i className="status-dot warn"/>
       <p><strong>{t('{n} model calls are missing from this log.',{n:missing})}</strong> {t('The database could not store them, last at {time}. The calls themselves were not affected.',{time:formatFull(log.missing_at,language)})}</p>
       <div><Button auto scale={.7} disabled={busy} onClick={()=>void clearMissing()}>{t('Got it')}</Button></div>
@@ -110,24 +112,45 @@ export function ModelCallsPage({mine,onAccount}:{mine?:boolean;onAccount?:(chang
       <div><button type="button" className="text-link" disabled={busy} onClick={()=>void act(()=>patch({content:false}))}>{t('Keep basic records only')}</button>
         <Button auto scale={.7} disabled={busy} onClick={()=>void openSettings()}>{t('Choose')}</Button></div>
     </div>}
+    {totals&&totals.calls>0&&<Totals {...totals}/>}
     <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Model calls')}>
       <table className={`data-table fixed-table card-table calls-table${mine?' mine':''}`}>
-        <thead><tr><th>{t('Time')}</th><th>{t('Purpose')}</th><th className="wide-only">{t('Model')}</th>{!mine&&<th>{t('User')}</th>}<th>{t('Project')}</th><th className="num">{t('Duration')}</th></tr></thead>
+        <thead><tr><th className="w-time">{t('Time')}</th><th>{t('Purpose')}</th><th className="w-model wide-only">{t('Model')}</th>{!mine&&<th className="w-user">{t('User')}</th>}<th className="w-project">{t('Project')}</th><th className="w-tokens num">{t('Input tokens')}</th><th className="w-tokens num">{t('Output tokens')}</th><th className="w-cost num">{t('Cost')}</th><th className="w-time-taken num">{t('Duration')}</th></tr></thead>
         <tbody ref={body}>{paged.map(call=><tr key={call.id} onClick={()=>setViewing(call)}>
-          <td className="c-act">{formatStamp(call.created_at,language)}</td>
+          <td className="c-act">{formatRecent(call.created_at,language)}</td>
           <td className="c-main"><button type="button" className="row-open">{t(PURPOSES[call.purpose]||call.purpose)}</button>{call.status!=='ok'&&<span className={`call-issue${call.status==='failed'?' bad':call.status==='canceled'?' muted':''}`}>{[call.http_status,t(call.status)].filter(Boolean).join(' ')}</span>}</td>
           <td className="wide-only" title={call.model}>{call.model}</td>
           {!mine&&<td className="c-meta" title={call.username}>{call.username||<span className="muted">{t('Background task')}</span>}</td>}
           <td className={mine?'c-meta':undefined} title={call.project}>{call.project||'—'}</td>
+          <td className="num">{count(call.input_tokens)}</td>
+          <td className="num">{count(call.output_tokens)}</td>
+          <td className="num">{call.cost_usd===undefined?'—':money(call.cost_usd)}</td>
           <td className="num c-side">{ms(call.duration_ms)}</td>
         </tr>)}</tbody>
       </table>
-      {!calls.length&&<Empty title={t('No model calls')} text={t(filter.q||filter.kind||filter.status||filter.hours?'Nothing matches. Try a longer period or fewer filters.':'Requests to embedding, reranker and language models are listed here.')}/>}
+      {!calls.length&&<Empty icon={Chip} title={t('No model calls')} text={t(filter.q||filter.kind||filter.status||filter.hours?'Nothing matches. Try a longer period or fewer filters.':'Requests to embedding, reranker and language models are listed here.')}/>}
     </div>
     <Pagination total={total} page={page} onChange={setPage} size={size} extra={list.data?.next&&<button type="button" className="text-link strong" disabled={more} onClick={()=>void loadOlder()}>{t(more?'Loading…':'Load older records')}</button>}/>
     {viewing&&<CallDrawer call={viewing} mine={mine} onClose={()=>setViewing(null)} onOperation={id=>{setViewing(null);setSearch(id);setFilter({...START,q:id,hours:''})}}/>}
     {editing&&log&&<ModelLogModal settings={log} admins={editing} onClose={()=>setEditing(null)} onSaved={next=>{settings.setData(next);setEditing(null)}}/>}
   </>
+}
+
+// count is a number of tokens; a service that reports none gets a dash.
+const count=(n:number)=>n?n.toLocaleString('en'):'—'
+
+// Totals adds up every call the filter selects, not only the loaded ones, as far
+// as the services reported them.
+function Totals({calls,input_tokens,output_tokens,reasoning_tokens,cached_tokens,cost_calls,cost_usd}:ModelCallTotals){
+  const {t}=useI18n()
+  const sum=(n:number)=>n?compact(n):'—'
+  const items:[string,string,string,string?][]=[
+    [t('Calls'),calls.toLocaleString('en'),''],
+    [t('Input tokens'),sum(input_tokens),cached_tokens?t('{n} from the cache',{n:compact(cached_tokens)}):'',count(input_tokens)],
+    [t('Output tokens'),sum(output_tokens),reasoning_tokens?t('{n} for thinking',{n:compact(reasoning_tokens)}):'',count(output_tokens)],
+    [t('Cost'),cost_usd===undefined?'—':money(cost_usd),cost_usd===undefined?t('Not reported by the services'):cost_calls<calls?t('Reported for {n} calls',{n:cost_calls.toLocaleString('en')}):''],
+  ]
+  return <div className="kpi-row calls-totals">{items.map(([label,value,note,full])=><div key={label} className="kpi"><span>{label}</span><strong title={full}>{value}</strong><small>{note}</small></div>)}</div>
 }
 
 function CallDrawer({call,mine,onClose,onOperation}:{call:ModelCall;mine?:boolean;onClose:()=>void;onOperation:(id:string)=>void}){
@@ -136,14 +159,13 @@ function CallDrawer({call,mine,onClose,onOperation}:{call:ModelCall;mine?:boolea
   const detail=useResource(()=>mine?Promise.resolve(null):api<ModelCallDetail>(path),[path,mine])
   const [shown,setShown]=useState<{content:ModelCallContent;until:string}|null>(null)
   const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
   const view=async()=>{
-    setBusy(true);setError('')
-    try{setShown(await api(`${path}/content`))}catch(e){setError(t((e as Error).message))}finally{setBusy(false)}
+    setBusy(true)
+    try{setShown(await api(`${path}/content`))}catch(e){toast.error(e)}finally{setBusy(false)}
   }
   const more=detail.data,ready=mine||!!more
-  const usage=call.input_tokens||call.output_tokens
-    ?t(call.reasoning_tokens?'{in} tokens in, {out} out, {thinking} of them thinking':call.output_tokens?'{in} tokens in, {out} out':'{in} tokens in',{in:call.input_tokens.toLocaleString('en'),out:call.output_tokens.toLocaleString('en'),thinking:(call.reasoning_tokens||0).toLocaleString('en')}):t('Not reported by the service')
+  const missing=t('Not reported by the service')
+  const tokens=(n:number,part:number|undefined,text:string)=>n?`${count(n)}${part?` · ${t(text,{n:count(part)})}`:''}`:missing
   const rows:[string,React.ReactNode][]=[
     [t('Time'),formatFull(call.created_at,language)],
     [t('Model'),call.model],
@@ -151,7 +173,9 @@ function CallDrawer({call,mine,onClose,onOperation}:{call:ModelCall;mine?:boolea
     ...(mine?[]:[[t('User'),call.username||t('Background task')]] as [string,string][]),
     ...(call.shared_with?.length?[[t('Also answered'),call.shared_with.join(', ')]] as [string,string][]:[]),
     [t('Project'),call.project||'—'],
-    [t('Usage'),usage],
+    [t('Input tokens'),tokens(call.input_tokens,call.cached_tokens,'{n} from the cache')],
+    ...(call.kind==='llm'?[[t('Output tokens'),tokens(call.output_tokens,call.reasoning_tokens,'{n} for thinking')]] as [string,string][]:[]),
+    [t('Cost'),call.cost_usd===undefined?missing:money(call.cost_usd)],
     ...(call.kind==='llm'?[]:[[t('Texts sent'),`${call.items.toLocaleString('en')}${call.dimensions?` · ${t('{n} dimensions',{n:call.dimensions})}`:''}`]] as [string,string][]),
     [t('Duration'),ms(call.duration_ms)],
     ...(call.attempt>1?[[t('Attempt'),call.attempt]] as [string,number][]:[]),
@@ -166,7 +190,6 @@ function CallDrawer({call,mine,onClose,onOperation}:{call:ModelCall;mine?:boolea
         :!more.call.has_content?<p className="call-note">{t('No request or answer was stored for this call.')}</p>
         :!more.can_view_content?<p className="call-note">{t('The request and answer are stored, but you are not among the administrators who may view them. The list is in the log settings.')}</p>
         :<div className="call-reveal"><p className="call-note">{t('Viewing the request and answer is recorded in the activity log.')}</p><Button auto scale={.7} loading={busy} onClick={()=>void view()}>{t('View content')}</Button></div>)}
-      {error&&<p className="form-error">{error}</p>}
     </div>}
   </Drawer>
 }

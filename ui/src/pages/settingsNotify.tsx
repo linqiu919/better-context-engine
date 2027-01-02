@@ -1,9 +1,15 @@
-import { useEffect, useState } from 'react'
-import { Button, Loading, Select } from '@geist-ui/core'
-import { Bell, Edit2, Send, Trash2 } from '../icons'
+import { useState } from 'react'
+import { Loading } from '@geist-ui/core'
+import { Select } from '../components/Select'
+import { Button } from '../components/Button'
+import { Edit2, Send, Trash2 } from '../icons'
 import { api, jsonBody } from '../api'
 import type { NotifyChannel, NotifySettings, NotifyTest, NotifyType } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
+import { FieldError } from '../components/Field'
+import { useCheck } from '../hooks/useCheck'
+import { address, need } from '../lib/checks'
 import { Panel } from '../components/Panel'
 import { RowActions } from '../components/RowMenu'
 import { SettingRow, Toggle } from '../components/SettingRow'
@@ -11,6 +17,7 @@ import { ConfirmModal } from '../components/ConfirmModal'
 import { Empty } from '../components/Empty'
 import { LoadError } from '../components/LoadError'
 import type { Resource } from '../hooks/useResource'
+import { useEscape } from '../hooks/useEscape'
 
 export const NOTIFY_PATH='/api/v1/admin/settings/notifications'
 const PATH=NOTIFY_PATH
@@ -48,44 +55,38 @@ const TYPE_KEYS=Object.keys(TYPES) as NotifyType[]
 export function NotifyPanels({list}:{list:Resource<NotifySettings>}){
   const {t}=useI18n()
   const [busy,setBusy]=useState('')
-  const [notice,setNotice]=useState('')
-  const [error,setError]=useState('')
   const [editing,setEditing]=useState<NotifyChannel|'new'|null>(null)
   const [deleting,setDeleting]=useState<NotifyChannel|null>(null)
-  useEffect(()=>{if(!notice)return;const timer=window.setTimeout(()=>setNotice(''),4000);return()=>window.clearTimeout(timer)},[notice])
   const title=(c:NotifyChannel)=>c.name||t(TYPES[c.type].label)
-  // run does one request at a time and shows its outcome above the table.
+  // run does one request at a time and says when it failed.
   const run=async(key:string,action:()=>Promise<void>)=>{
     if(busy)return
-    setBusy(key);setError('');setNotice('')
-    try{await action()}catch(e){setError(t((e as Error).message))}
+    setBusy(key)
+    try{await action()}catch(e){toast.error(e)}
     finally{setBusy('')}
   }
   const patch=(key:string,path:string,body:unknown)=>run(key,async()=>list.setData(await api<NotifySettings>(path,{method:'PATCH',...jsonBody(body)})))
   const test=(c:NotifyChannel)=>run(`test-${c.id}`,async()=>{
     const result=await api<NotifyTest>(`${PATH}/test`,{method:'POST',...jsonBody({id:c.id,type:c.type})})
-    if(result.ok)setNotice(t('Test message sent to {name}',{name:title(c)}))
-    else setError(t('Could not send to {name}: {reason}',{name:title(c),reason:result.detail||''}))
+    if(result.ok)toast.ok(t('Test message sent to {name}',{name:title(c)}))
+    else toast.error(t('Could not send to {name}: {reason}',{name:title(c),reason:result.detail||''}))
   })
   const remove=()=>run('delete',async()=>{
     list.setData(await api<NotifySettings>(`${PATH}/channels/${deleting!.id}`,{method:'DELETE'}))
-    setDeleting(null)
+    setDeleting(null);toast.ok('Deleted')
   })
 
   if(!list.data)return <LoadError error={list.error} onRetry={list.reload}/>
   const {channels,interval_hours:interval}=list.data
   return <>
-    <Panel title={t('Low balance alerts')} icon={Bell} sub={t('When a model service refuses a request because its account is out of balance, all enabled channels are notified.')} flush>
+    <Panel title={t('Low balance alerts')} sub={t('When a model service refuses a request because its account is out of balance, all enabled channels are notified.')} flush>
       <SettingRow label={t('Repeat interval')} hint={t('While the problem remains, the same service and key are reported once per interval. A new shortage after topping up is reported again.')}>
-        <Select width="100%" value={String(interval)} aria-label={t('Repeat interval')} disabled={!!busy} onChange={hours=>void patch('interval',PATH,{interval_hours:Number(hours)})}>
-          {INTERVALS.map(h=><Select.Option key={h} value={String(h)}>{h<24?t(h===1?'{n} hour':'{n} hours',{n:h}):t(h===24?'{n} day':'{n} days',{n:h/24})}</Select.Option>)}
-        </Select>
+        <Select field label={t('Repeat interval')} value={String(interval)} disabled={!!busy} options={INTERVALS.map(h=>[String(h),h<24?t(h===1?'{n} hour':'{n} hours',{n:h}):t(h===24?'{n} day':'{n} days',{n:h/24})])} onChange={v=>void patch('interval',PATH,{interval_hours:Number(v)})}/>
       </SettingRow>
     </Panel>
-    <Panel title={t('Notification channels')} icon={Send} sub={t('Nothing is sent until a channel is added. Changes take effect immediately.')} flush
-      actions={<>{notice&&<span className="test-passed" role="status">{notice}</span>}<Button auto scale={.7} type="secondary" onClick={()=>setEditing('new')}>{t('Add channel')}</Button></>}>
-      {error&&!deleting&&<div className="mc-test"><p className="form-error" role="alert">{error}</p></div>}
-      {channels.length===0?<Empty title={t('No notification channels yet')} text={t('Bark, PushPlus, ServerChan, Telegram, WeCom, DingTalk, Feishu and custom webhooks are supported.')}/>:
+    <Panel title={t('Notification channels')} sub={t('Nothing is sent until a channel is added. Changes take effect immediately.')} flush
+      actions={<Button auto scale={.7} type="secondary" onClick={()=>setEditing('new')}>{t('Add channel')}</Button>}>
+      {channels.length===0?<Empty icon={Send} title={t('No notification channels yet')} text={t('Bark, PushPlus, ServerChan, Telegram, WeCom, DingTalk, Feishu and custom webhooks are supported.')}/>:
         <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Notification channels')}>
           <table className="data-table fixed-table card-table notify-table">
             <thead><tr><th>{t('Channel')}</th><th>{t('Destination')}</th><th>{t('Enabled')}</th><th className="num">{t('Action')}</th></tr></thead>
@@ -96,15 +97,15 @@ export function NotifyPanels({list}:{list:Resource<NotifySettings>}){
               <td className="c-act num"><RowActions items={[
                 {label:t('Test'),icon:<Send/>,loading:busy===`test-${c.id}`,disabled:!!busy,onAction:()=>void test(c)},
                 {label:t('Edit'),icon:<Edit2/>,onAction:()=>setEditing(c)},
-                {label:t('Delete'),icon:<Trash2/>,danger:true,onAction:()=>{setError('');setDeleting(c)}},
+                {label:t('Delete'),icon:<Trash2/>,danger:true,onAction:()=>{setDeleting(c)}},
               ]}/></td>
             </tr>)}</tbody>
           </table>
         </div>}
     </Panel>
-    {editing&&<ChannelModal channel={editing==='new'?null:editing} onClose={()=>setEditing(null)} onSaved={next=>{list.setData(next);setEditing(null);setError('');setNotice(t('Saved'))}}/>}
+    {editing&&<ChannelModal channel={editing==='new'?null:editing} onClose={()=>setEditing(null)} onSaved={next=>{list.setData(next);setEditing(null);toast.ok('Saved')}}/>}
     {deleting&&<ConfirmModal title={t('Delete notification channel')} target={title(deleting)} text={t('Alerts are no longer sent to this channel.')}
-      confirmLabel={t('Delete')} danger busy={busy==='delete'} error={error} onCancel={()=>{setDeleting(null);setError('')}} onConfirm={()=>void remove()}/>}
+      confirmLabel={t('Delete')} danger busy={busy==='delete'} onCancel={()=>{setDeleting(null)}} onConfirm={()=>void remove()}/>}
   </>
 }
 
@@ -118,13 +119,16 @@ function ChannelModal({channel,onClose,onSaved}:{channel:NotifyChannel|null;onCl
   const [busy,setBusy]=useState<''|'save'|'test'>('')
   const [error,setError]=useState('')
   const [passed,setPassed]=useState(false)
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  useEscape(onClose,busy)
   const kind=TYPES[type]
   const kept=(f:Field)=>!!f.secret&&!!channel?.secrets_set.includes(f.key)
-  const complete=kind.fields.every(f=>!f.required||kept(f)||(fields[f.key]||'').trim())
+  const check=useCheck(Object.fromEntries(kind.fields.map(f=>{
+    const value=fields[f.key]||''
+    return [f.key,f.required&&!kept(f)&&need(t,t(f.label),value)||(f.key==='webhook'||f.key==='server')&&address(t,t(f.label),value)]
+  })))
   const edited=()=>{setError('');setPassed(false)}
   const send=async(action:'save'|'test')=>{
-    if(busy)return
+    if(busy||!check.ok())return
     edited();setBusy(action)
     try{
       if(action==='test'){
@@ -144,26 +148,25 @@ function ChannelModal({channel,onClose,onSaved}:{channel:NotifyChannel|null;onCl
     <div className="modal-form">
       <div className="modal-field"><span>{t('Type')}</span>
         {channel?<strong>{t(kind.label)}</strong>
-          :<Select width="100%" value={type} aria-label={t('Type')} disabled={!!busy} onChange={v=>{setType(v as NotifyType);setFields({});edited()}}>
-            {TYPE_KEYS.map(k=><Select.Option key={k} value={k}>{t(TYPES[k].label)}</Select.Option>)}
-          </Select>}
+          :<Select field label={t('Type')} value={type} disabled={!!busy} options={TYPE_KEYS.map(k=>[k,t(TYPES[k].label)])} onChange={v=>{setType(v);setFields({});edited();check.clear()}}/>}
       </div>
-      <label className="modal-field"><span>{t('Name')}</span>
-        <input className="setting-input plain" value={name} maxLength={40} autoComplete="off" placeholder={t('Optional; tells channels of the same type apart')} onChange={e=>{setName(e.target.value);edited()}}/>
+      <label className="modal-field"><span>{t('Name')}<em>{t('optional')}</em></span>
+        <input className="setting-input plain" value={name} maxLength={40} autoComplete="off" placeholder={t('Tells channels of the same type apart')} onChange={e=>{setName(e.target.value);edited()}}/>
       </label>
-      {kind.fields.map(f=><label key={`${type}-${f.key}`} className="modal-field"><span>{t(f.label)}{!f.required&&<em>{t('Optional')}</em>}</span>
-        <input className="setting-input" type={f.secret?'password':'text'} autoComplete={f.secret?'new-password':'off'} spellCheck={false} maxLength={2048}
+      {kind.fields.map(f=><label key={`${type}-${f.key}`} className="modal-field"><span>{t(f.label)}{!f.required&&<em>{t('optional')}</em>}</span>
+        <input className="setting-input" type={f.secret?'password':'text'} autoComplete={f.secret?'new-password':'off'} spellCheck={false} maxLength={2048} aria-invalid={!!check.of(f.key)||undefined}
           placeholder={kept(f)?t('Set. Leave blank to keep it.'):f.placeholder} value={fields[f.key]||''} onChange={e=>{const value=e.target.value;setFields(v=>({...v,[f.key]:value}));edited()}}/>
+        <FieldError text={check.of(f.key)}/>
         {f.hint&&<small className="modal-hint">{t(f.hint)}</small>}
       </label>)}
       {kind.note&&<p className="modal-hint">{t(kind.note)}</p>}
     </div>
     {error&&<p className="form-error" role="alert">{error}</p>}
     <div className="modal-actions notify-modal-actions">
-      <Button auto scale={.8} loading={busy==='test'} disabled={!complete||busy==='save'} onClick={()=>void send('test')}>{t('Send test')}</Button>
+      <Button auto scale={.8} loading={busy==='test'} disabled={busy==='save'} onClick={()=>void send('test')}>{t('Send test')}</Button>
       {passed&&<span className="notify-sent" role="status">{t('Sent. Check that it arrived.')}</span>}
       <Button auto scale={.8} disabled={!!busy} onClick={onClose}>{t('Cancel')}</Button>
-      <Button auto scale={.8} type="secondary" htmlType="submit" loading={busy==='save'} disabled={!complete||busy==='test'}>{t(channel?'Save changes':'Add')}</Button>
+      <Button auto scale={.8} type="secondary" htmlType="submit" loading={busy==='save'} disabled={busy==='test'}>{t(channel?'Save changes':'Add')}</Button>
     </div>
   </form></div>
 }

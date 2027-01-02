@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -64,6 +65,14 @@ func owners(userID string, teamIDs []string, arg func(any) string) string {
 	return `(` + strings.Join(who, ` OR `) + `)`
 }
 
+// sqlArgs collects the arguments of a query and gives their placeholders.
+func sqlArgs(args *[]any) func(any) string {
+	return func(v any) string {
+		*args = append(*args, v)
+		return fmt.Sprintf("$%d", len(*args))
+	}
+}
+
 func sqlIn(list []string, arg func(any) string) string {
 	in := make([]string, len(list))
 	for i, v := range list {
@@ -74,10 +83,7 @@ func sqlIn(list []string, arg func(any) string) string {
 
 func (s sharedSQL) MemoryReviews(ctx context.Context, f domain.MemoryFilter, limit int) ([]domain.MemoryReview, error) {
 	var args []any
-	arg := func(v any) string {
-		args = append(args, v)
-		return fmt.Sprintf("$%d", len(args))
-	}
+	arg := sqlArgs(&args)
 	where := owners(f.UserID, f.TeamIDs, arg)
 	if where == "" {
 		return []domain.MemoryReview{}, nil
@@ -115,9 +121,27 @@ func (s sharedSQL) MemoryReviews(ctx context.Context, f domain.MemoryFilter, lim
 	return reviews, err
 }
 
-func (s sharedSQL) CountMemoryReviews(ctx context.Context, startedBy string, since time.Time) (n int, err error) {
-	err = s.conn().row(ctx, `SELECT count(*) FROM memory_reviews WHERE started_by=$1 AND created_at>=$2 AND (status='running' OR done>failed)`, startedBy, since).Scan(&n)
+func (s sharedSQL) CountMemoryReviews(ctx context.Context, startedBy string, since, dead time.Time) (n int, err error) {
+	err = s.conn().row(ctx, `SELECT count(*) FROM memory_reviews WHERE started_by=$1 AND created_at>=$2 AND source<>'`+domain.ReviewWeekly+`' AND (status='running' AND updated_at>=$3 OR done>failed)`, startedBy, since, dead).Scan(&n)
 	return n, err
+}
+
+func (s sharedSQL) SetWeeklyReview(ctx context.Context, owner domain.MemoryOwner, on bool) error {
+	query := `DELETE FROM memory_weekly WHERE team_id=$1 AND user_id=$2`
+	if on {
+		query = `INSERT INTO memory_weekly(team_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING`
+	}
+	return s.tx(ctx, func(c sqlConn) error {
+		_, err := c.exec(ctx, query, owner.TeamID, owner.UserID)
+		return err
+	})
+}
+
+func (s sharedSQL) WeeklyReviews(ctx context.Context) ([]domain.MemoryOwner, error) {
+	return sqlList(ctx, s.conn(), `SELECT user_id,team_id FROM memory_weekly ORDER BY team_id,user_id`, nil, func(row scanner) (domain.MemoryOwner, error) {
+		var o domain.MemoryOwner
+		return o, row.Scan(&o.UserID, &o.TeamID)
+	})
 }
 
 func (s sharedSQL) sealSuggestion(v domain.MemorySuggestion) (string, error) {
@@ -153,7 +177,7 @@ func (s sharedSQL) AddMemorySuggestions(ctx context.Context, list []domain.Memor
 			return err
 		}
 		for _, id := range old {
-			if _, err := c.exec(ctx, `UPDATE memory_suggestions SET status='stale' WHERE id=$1`, id); err != nil {
+			if _, err := c.exec(ctx, `UPDATE memory_suggestions SET status='stale' WHERE id=$1 AND status='pending'`, id); err != nil {
 				return err
 			}
 		}
@@ -185,10 +209,7 @@ func aboutSame(memories []domain.MemoryEdition, list []domain.MemorySuggestion) 
 
 func (s sharedSQL) MemorySuggestions(ctx context.Context, f domain.SuggestionFilter) ([]domain.MemorySuggestion, error) {
 	var args []any
-	arg := func(v any) string {
-		args = append(args, v)
-		return fmt.Sprintf("$%d", len(args))
-	}
+	arg := sqlArgs(&args)
 	where := owners(f.UserID, f.TeamIDs, arg)
 	if where == "" {
 		return []domain.MemorySuggestion{}, nil
@@ -244,8 +265,9 @@ func (s sharedSQL) ApplyMemoryBatch(ctx context.Context, b domain.MemoryBatch) e
 				return err
 			}
 		}
-		for _, id := range b.Delete {
-			if _, err := c.exec(ctx, `DELETE FROM project_memories WHERE id=$1`, id); err != nil {
+		for _, m := range b.Delete {
+			n, err := c.exec(ctx, `DELETE FROM project_memories WHERE id=$1 AND revision=$2`, m.ID, m.Revision)
+			if err = orMissing(ErrConflict, n, err); err != nil {
 				return err
 			}
 		}
@@ -263,10 +285,9 @@ func (s sharedSQL) ApplyMemoryBatch(ctx context.Context, b domain.MemoryBatch) e
 				return err
 			}
 		}
-		if b.DropRule != "" {
-			if _, err := c.exec(ctx, `DELETE FROM dev_rules WHERE id=$1`, b.DropRule); err != nil {
-				return err
-			}
+		if r := b.DropRule; r != nil {
+			n, err := c.exec(ctx, `DELETE FROM dev_rules WHERE id=$1 AND revision=$2`, r.ID, r.Revision)
+			return orMissing(ErrConflict, n, err)
 		}
 		return nil
 	})
@@ -340,16 +361,35 @@ func (m *Memory) MemoryReviews(_ context.Context, f domain.MemoryFilter, limit i
 	return out[:min(len(out), limit)], nil
 }
 
-func (m *Memory) CountMemoryReviews(_ context.Context, startedBy string, since time.Time) (int, error) {
+func (m *Memory) CountMemoryReviews(_ context.Context, startedBy string, since, dead time.Time) (int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	n := 0
 	for _, r := range m.reviews {
-		if r.StartedBy == startedBy && !r.CreatedAt.Before(since) && (r.Status == domain.ReviewRunning || r.Done > r.Failed) {
+		if r.StartedBy == startedBy && r.Source != domain.ReviewWeekly && !r.CreatedAt.Before(since) && (r.Status == domain.ReviewRunning && !r.UpdatedAt.Before(dead) || r.Done > r.Failed) {
 			n++
 		}
 	}
 	return n, nil
+}
+
+func (m *Memory) SetWeeklyReview(_ context.Context, owner domain.MemoryOwner, on bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if on {
+		m.weekly[owner] = true
+	} else {
+		delete(m.weekly, owner)
+	}
+	return nil
+}
+
+func (m *Memory) WeeklyReviews(context.Context) ([]domain.MemoryOwner, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.SortedFunc(maps.Keys(m.weekly), func(a, b domain.MemoryOwner) int {
+		return strings.Compare(a.TeamID+"\x00"+a.UserID, b.TeamID+"\x00"+b.UserID)
+	}), nil
 }
 
 func (m *Memory) AddMemorySuggestions(_ context.Context, list []domain.MemorySuggestion) error {
@@ -398,23 +438,27 @@ func (m *Memory) ApplyMemoryBatch(_ context.Context, b domain.MemoryBatch) error
 		}
 	}
 	for _, n := range b.State {
-		if old := m.notes[n.ID]; old == nil || old.memory.Version != n.Version {
+		if !m.canSetState(n) {
 			return ErrConflict
 		}
+	}
+	for _, n := range b.Delete {
+		if old := m.notes[n.ID]; old == nil || old.memory.Revision != n.Revision {
+			return ErrConflict
+		}
+	}
+	if r := b.DropRule; r != nil && (m.rules[r.ID] == nil || m.rules[r.ID].rule.Revision != r.Revision) {
+		return ErrConflict
 	}
 	*v = b.Suggestion
 	for _, n := range b.Save {
 		m.saveNote(n)
 	}
 	for _, n := range b.State {
-		n.Uses = 0
-		m.notes[n.ID].memory = n
-		if slices.Contains(b.Settled, n.ID) {
-			m.notes[n.ID].flags = map[string]domain.MemoryFlag{}
-		}
+		m.setNoteState(n, slices.Contains(b.Settled, n.ID))
 	}
-	for _, id := range b.Delete {
-		delete(m.notes, id)
+	for _, n := range b.Delete {
+		delete(m.notes, n.ID)
 	}
 	for _, f := range b.Flags {
 		if n := m.notes[f.MemoryID]; n != nil {
@@ -422,9 +466,13 @@ func (m *Memory) ApplyMemoryBatch(_ context.Context, b domain.MemoryBatch) error
 		}
 	}
 	if r := b.Rule; r != nil {
-		m.rules[r.ID] = &memoryRule{rule: *r, uses: map[string]int64{}, versions: []domain.RuleVersion{{RuleSettings: r.RuleSettings, Version: r.Version, ChangedBy: r.UpdatedBy, CreatedAt: r.UpdatedAt}}}
+		made := *r
+		made.Revision++
+		m.rules[r.ID] = &memoryRule{rule: made, uses: map[string]int64{}, versions: []domain.RuleVersion{{RuleSettings: r.RuleSettings, Version: r.Version, ChangedBy: r.UpdatedBy, CreatedAt: r.UpdatedAt}}}
 	}
-	delete(m.rules, b.DropRule)
+	if b.DropRule != nil {
+		delete(m.rules, b.DropRule.ID)
+	}
 	return nil
 }
 

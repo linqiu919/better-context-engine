@@ -1,49 +1,50 @@
+import { Activity, BarChart, Bell, Box, Briefcase, Building, Chip, CodeBox, DocKey, DocSearch, DocTime, Key, LogIn, Settings, Sliders, User, UserCard, Users, type Icon } from './icons'
 import type { Team, User } from './types'
 
 export type Release={version:string;notes:string;url:string}
-// client is the MCP client that last connected with the account; upgraded,
-// choose_usage and update are the one-time notes of the account menu.
-// model_content_days is set while requests to models are stored for review;
-// model_calls_missing (administrators) counts those the log could not store.
+// client is the MCP client that last connected with the account.
+// news_since is there after an upgrade the user has not read about: the release
+// they know, or empty. setup (administrators) opens the setup guide.
+// model_calls_missing (administrators) counts the requests to models that the
+// log could not store.
 // team_mode is set where teams exist; teams are the ones the user is in.
 export type AuthState={
   user:User; csrf_token:string; has_password:boolean; email_domains:string[]; passkey_origin:string
-  client?:{version:string;latest:string;outdated:boolean;seen_at:string}; upgraded?:boolean; choose_usage?:boolean; update?:Release
-  model_content_days?:number; model_calls_missing?:number
+  client?:{version:string;latest:string;outdated:boolean;seen_at:string}; news_since?:string; setup?:boolean; update?:Release
+  model_calls_missing?:number
   team_mode?:boolean; can_create_team?:boolean; teams?:Team[]
 }
 
-export type SectionKey='profile'|'security'|'tokens'|'usage'|'general'|'users'|'projects'|'login'|'health'|'models'|'retrieval'|'notify'|'audit'|'teams'|'members'|'repos'|'team-tokens'|'team-audit'|'team'
+export type SectionKey='profile'|'tokens'|'usage'|'general'|'users'|'projects'|'login'|'health'|'models'|'retrieval'|'notify'|'audit'|'teams'|'members'|'repos'|'team-tokens'|'team-audit'|'team'
 // Section is one entry of the settings. tabs are its parts, the first being
 // the one an address without a tab opens; finds names what the settings search
 // matches besides the label. All are i18n keys. manage limits a section of a
 // team to those who manage it.
-export type Section={key:SectionKey;label:string;tabs?:[string,string][];finds:string[];manage?:boolean}
+export type Section={key:SectionKey;icon:Icon;label:string;tabs?:[string,string][];finds:string[];manage?:boolean}
 export const personalSections:Section[]=[
-  {key:'profile',label:'Profile',finds:['Avatar','Email','Max output per retrieval (tokens)','Project memories','Auto-clean idle projects']},
-  {key:'security',label:'Sign-in & security',finds:['Email','Passkeys']},
-  {key:'tokens',label:'Access tokens',finds:['Personal token','Scopes','MCP client']},
-  {key:'usage',label:'My usage',tabs:[['','Usage'],['calls','Model calls']],finds:['MCP usage','Today’s quota','Storage','Model calls']},
+  {key:'profile',icon:User,label:'Profile',finds:['Avatar','Email','Passkeys','Max output per retrieval (tokens)','Project memories','Auto-clean idle projects']},
+  {key:'tokens',icon:Key,label:'Access tokens',finds:['Personal token','Scopes','MCP client']},
+  {key:'usage',icon:BarChart,label:'Usage details',tabs:[['','Usage'],['calls','Model calls']],finds:['MCP usage','Today’s quota','Storage','Model calls']},
 ]
 // teamSections are the settings of the team whose space is open.
 export const teamSections:Section[]=[
-  {key:'members',label:'Members',finds:['Invite member','Role','Pending invitations']},
-  {key:'repos',label:'Repositories',finds:['Add repository']},
-  {key:'team-tokens',label:'Team tokens',finds:['Scopes','New token'],manage:true},
-  {key:'team-audit',label:'Activity',finds:['Actor'],manage:true},
-  {key:'team',label:'Team settings',finds:['Team name','Storage','Check shared memories','Leave team','Dissolve team']},
+  {key:'members',icon:Users,label:'Member management',finds:['Invite member','Role','Pending invitations']},
+  {key:'repos',icon:CodeBox,label:'Code repositories',finds:['Add repository']},
+  {key:'team-tokens',icon:DocKey,label:'Team tokens',finds:['Scopes','New token'],manage:true},
+  {key:'team-audit',icon:DocTime,label:'Activity',finds:['Actor'],manage:true},
+  {key:'team',icon:Briefcase,label:'Team information',finds:['Team name','Storage','Check shared memories','Leave team','Dissolve team']},
 ]
 export const platformSections:Section[]=[
-  {key:'general',label:'General',finds:['How BCE is used','Company name','Company icon','Links','Allow creating cloud projects','Check for new versions']},
-  {key:'users',label:'Users',finds:['New user','Role','User quota']},
-  {key:'teams',label:'Teams',finds:['New team','Storage limit (MB)','Dissolve team']},
-  {key:'projects',label:'All projects',finds:['Vector coverage','Storage','Owner']},
-  {key:'login',label:'Login & signup',finds:['Allow self-service signup','Allowed email domains','OAuth2 login','LinuxDo']},
-  {key:'health',label:'Operations',tabs:[['','Performance'],['usage','Usage']],finds:['Latency','Cache hit rate','Per-user usage']},
-  {key:'models',label:'Model services',finds:['Embedding model','Reranker model','Enhancer model','Summary model','Language model provider','Organizing model','Thinking effort']},
-  {key:'retrieval',label:'Search & quotas',tabs:[['','Search tuning'],['quota','Quotas']],finds:['RRF fusion weights','Retrieval strategy','Default quotas','Rate limits (per minute)']},
-  {key:'notify',label:'Notifications & announcements',tabs:[['','Notifications'],['announcements','Announcements']],finds:['Notification channels','Publish announcement']},
-  {key:'audit',label:'Audit',tabs:[['','Activity'],['calls','Model calls'],['config','Change history']],finds:['Audit log','Model calls','Log settings','Change history']},
+  {key:'general',icon:Settings,label:'General',finds:['How BCE is used','Setup guide','Company name','Company icon','Links','Allow creating cloud projects','Check for new versions']},
+  {key:'users',icon:UserCard,label:'User management',finds:['New user','Role','User quota']},
+  {key:'teams',icon:Building,label:'Team management',finds:['New team','Storage limit (MB)','Dissolve team']},
+  {key:'projects',icon:Box,label:'Project management',finds:['Vector coverage','Storage','Owner']},
+  {key:'login',icon:LogIn,label:'Login & signup',finds:['Allow self-service signup','Allowed email domains','OAuth2 login','LinuxDo']},
+  {key:'health',icon:Activity,label:'Monitoring',tabs:[['','Performance'],['usage','Usage']],finds:['Latency','Cache hit rate','Per-user usage']},
+  {key:'models',icon:Chip,label:'Model services',finds:['Embedding model','Reranker model','Enhancer model','Summary model','Language model provider','Organizing model','Thinking effort']},
+  {key:'retrieval',icon:Sliders,label:'Search & quotas',tabs:[['','Search tuning'],['quota','Quotas']],finds:['RRF fusion weights','Retrieval strategy','Default quotas','Rate limits (per minute)']},
+  {key:'notify',icon:Bell,label:'Notifications & announcements',tabs:[['','Notifications'],['announcements','Announcements']],finds:['Notification channels','Publish announcement']},
+  {key:'audit',icon:DocSearch,label:'Audit log',tabs:[['','Activity'],['calls','Model calls'],['config','Change history']],finds:['Model calls','Log settings','Change history']},
 ]
 export const isManager=(team?:Team)=>team?.role==='owner'||team?.role==='admin'
 // openSections groups the sections the user may open while in the space of team.

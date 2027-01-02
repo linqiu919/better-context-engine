@@ -22,11 +22,18 @@ import (
 // memoryagent.go.
 
 const (
-	maxMemories = 300 // per project of a person or a team
+	// maxMemories bounds the memories in use, per project of a person or a team.
+	// Archived ones take no room, and nobody loses any who had more before.
+	maxMemories = 100
+	// memoryIdleDays is how long a memory must have been of no use before it
+	// makes room for a new one.
+	memoryIdleDays = 30
 
 	// memoryStaleDays is after how long personal memories are archived that
-	// only agents have ever confirmed.
+	// only agents have ever confirmed, and memoryWaitDays those that agents
+	// would like their owner to confirm.
 	memoryStaleDays = 90
+	memoryWaitDays  = 14
 	// memorySnapshots is in how many of a project's branches its code is looked
 	// for, memoryPreview how many lines of it a list shows.
 	memorySnapshots = 3
@@ -132,7 +139,12 @@ func (s *Server) memoryViews(ctx context.Context, a ruleAccess, memories []domai
 		return nil, err
 	}
 	authors := map[string]domain.User{a.user.ID: s.withAvatar(ctx, a.user)}
-	checks := s.checkMemories(ctx, a, memories)
+	// Of archived memories a list does not show the code.
+	checked := memories
+	if preview {
+		checked = slices.DeleteFunc(slices.Clone(memories), func(m domain.ProjectMemory) bool { return m.Status == domain.MemoryArchived })
+	}
+	checks := s.checkMemories(ctx, a, checked, 2*time.Second)
 	out := make([]memoryView, len(memories))
 	for i, m := range memories {
 		author, ok := authors[m.CreatedBy]
@@ -185,9 +197,10 @@ func previewCode(at *indexer.AnchorCheck, drop bool) {
 }
 
 // checkMemories looks at the code the memories are about, in the first of a
-// project's branches that has it. The caller can read these projects.
-func (s *Server) checkMemories(ctx context.Context, a ruleAccess, memories []domain.ProjectMemory) map[string]indexer.MemoryCheck {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+// project's branches that has it. The caller can read these projects. Memories
+// it does not get to within the limit are missing.
+func (s *Server) checkMemories(ctx context.Context, a ruleAccess, memories []domain.ProjectMemory, limit time.Duration) map[string]indexer.MemoryCheck {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	out, of := map[string]indexer.MemoryCheck{}, map[*ruleProject][]domain.ProjectMemory{}
 	for _, m := range memories {
@@ -270,17 +283,19 @@ func cleanMemory(w http.ResponseWriter, v *domain.MemoryContent) bool {
 
 // memoryPlaces checks the places in the code somebody named.
 func memoryPlaces(w http.ResponseWriter, places []indexer.CodePlace) bool {
+	problem := ""
 	if len(places) > indexer.MemoryAnchorsMax {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("a memory can refer to at most %d places in the code", indexer.MemoryAnchorsMax))
-		return false
+		problem = fmt.Sprintf("a memory can refer to at most %d places in the code", indexer.MemoryAnchorsMax)
 	}
 	for i, p := range places {
 		if places[i].Path = indexer.CleanCodePath(p.Path); places[i].Path == "" || p.Start < 0 || p.End < 0 || p.End > 0 && p.End < p.Start || len(p.Lines) > 1000 {
-			writeError(w, http.StatusBadRequest, "code must be a file in the project, given by its relative path, and lines in it")
-			return false
+			problem = "code must be a file in the project, given by its relative path, and lines in it"
 		}
 	}
-	return true
+	if problem != "" {
+		writeError(w, http.StatusBadRequest, problem)
+	}
+	return problem == ""
 }
 
 // memoryRoom selects the memories that share a limit with m.
@@ -292,17 +307,58 @@ func memoryRoom(m domain.ProjectMemory) domain.MemoryFilter {
 	return f
 }
 
+var memoriesFull = fmt.Sprintf("a project can have at most %d memories in use; archive some first", maxMemories)
+
+func memoriesInUse(memories []domain.ProjectMemory) (n int) {
+	for _, m := range memories {
+		if m.Status != domain.MemoryArchived {
+			n++
+		}
+	}
+	return n
+}
+
+// makeRoom lets agents go on saving when a person's project is full: of the
+// memories only agents have confirmed it archives the oldest that nobody was
+// given lately. It reports whether there is room, and what made it.
+func (s *Server) makeRoom(ctx context.Context, memories []domain.ProjectMemory) (room bool, archived *domain.ProjectMemory, err error) {
+	if memoriesInUse(memories) < maxMemories {
+		return true, nil, nil
+	}
+	before := time.Now().AddDate(0, 0, -memoryIdleDays)
+	for i, m := range memories {
+		if m.Status == domain.MemoryActive && m.TeamID == "" && m.ShareState == "" && m.Uses == 0 && m.ConfirmedBy == domain.MemoryFromAgent &&
+			m.ConfirmedAt.Before(before) && (archived == nil || m.ConfirmedAt.Before(archived.ConfirmedAt)) {
+			archived = &memories[i]
+		}
+	}
+	if archived == nil {
+		return false, nil, nil
+	}
+	archived.Status = domain.MemoryArchived
+	return true, archived, s.store.SetMemoryState(ctx, *archived, false)
+}
+
 func (s *Server) roomForMemory(w http.ResponseWriter, r *http.Request, m domain.ProjectMemory) bool {
-	memories, err := s.store.ListMemories(r.Context(), memoryRoom(m))
+	err := s.memoryRoomFor(r.Context(), m, 1)
+	var full problem
 	switch {
+	case errors.As(err, &full):
+		writeError(w, http.StatusConflict, string(full))
 	case err != nil:
 		writeError(w, 500, err.Error())
-	case len(memories) >= maxMemories:
-		writeError(w, http.StatusConflict, fmt.Sprintf("a project can have at most %d memories; delete some first", maxMemories))
-	default:
-		return true
 	}
-	return false
+	return err == nil
+}
+
+// memoryRoomFor reports as a problem when there is no room for more memories
+// like m.
+func (s *Server) memoryRoomFor(ctx context.Context, m domain.ProjectMemory, more int) error {
+	memories, err := s.store.ListMemories(ctx, memoryRoom(m))
+	if err == nil && memoriesInUse(memories)+more > maxMemories {
+		return problem(memoriesFull)
+	}
+	return err
 }
 
 // memoriesLike finds the memories of the same project the author can see that
@@ -399,14 +455,21 @@ func (s *Server) listMemories(w http.ResponseWriter, r *http.Request) {
 				ID      string `json:"id"`
 				Name    string `json:"name"`
 				Manager bool   `json:"manager"`
+				Weekly  bool   `json:"weekly"` // its memories are organized every week
+			}
+			weekly, err := s.store.WeeklyReviews(r.Context())
+			if err != nil {
+				writeError(w, 500, err.Error())
+				return
 			}
 			teams := make([]teamRef, len(a.teams))
 			for i, t := range a.teams {
-				teams[i] = teamRef{t.ID, t.Name, a.mayEdit(false, t.ID, "")}
+				teams[i] = teamRef{t.ID, t.Name, a.mayEdit(false, t.ID, ""), slices.Contains(weekly, domain.MemoryOwner{TeamID: t.ID})}
 			}
 			var organize organizeState
 			if organize, err = s.organizeState(r.Context(), a, memories); err == nil {
-				writeJSON(w, http.StatusOK, map[string]any{"memories": out, "projects": a.projects, "teams": teams, "off": a.user.MemoryOff, "organize": organize})
+				organize.Weekly = slices.Contains(weekly, domain.MemoryOwner{UserID: a.user.ID})
+				writeJSON(w, http.StatusOK, map[string]any{"memories": out, "projects": a.projects, "teams": teams, "off": a.user.MemoryOff, "organize": organize, "limit": maxMemories})
 				return
 			}
 		}
@@ -576,8 +639,7 @@ func (s *Server) updateMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	reworded := content.Title != m.Title || content.Body != m.Body
 	m.MemoryContent = content
-	if m.TeamID != "" && !a.mayEdit(false, m.TeamID, "") && a.reviewed(m) {
-		writeError(w, http.StatusForbidden, "the team checks memories like this one, so only its owner and administrators can change it")
+	if !mayPublish(w, a, m) {
 		return
 	}
 	if !req.Force && reworded && s.similarMemories(w, r, a, m, func(domain.ProjectMemory) bool { return true }) {
@@ -598,10 +660,23 @@ func (s *Server) updateMemory(w http.ResponseWriter, r *http.Request) {
 	s.writeMemory(w, r, http.StatusOK, a, m)
 }
 
+// mayPublish tells whether the caller may give the team's agents what m says.
+// It answers the request itself otherwise.
+func mayPublish(w http.ResponseWriter, a ruleAccess, m domain.ProjectMemory) bool {
+	ok := m.TeamID == "" || a.mayEdit(false, m.TeamID, "") || !a.reviewed(m)
+	if !ok {
+		writeError(w, http.StatusForbidden, "the team checks memories like this one, so only its owner and administrators can change it")
+	}
+	return ok
+}
+
 // setMemoryStatus confirms, restores (active) or archives a memory.
 func (s *Server) setMemoryStatus(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Status string `json:"status"`
+		// Version is the one the caller has seen: nobody confirms a text they
+		// have not read.
+		Version int `json:"version"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -610,9 +685,16 @@ func (s *Server) setMemoryStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req.Version != m.Version {
+		writeError(w, http.StatusConflict, memoryChanged)
+		return
+	}
 	var err error
 	switch req.Status {
 	case domain.MemoryActive:
+		if m.Status != domain.MemoryActive && !mayPublish(w, a, m) || m.Status == domain.MemoryArchived && !s.roomForMemory(w, r, m) {
+			return
+		}
 		err = s.confirmMemory(r.Context(), a, &m, domain.MemoryFromUser)
 	case domain.MemoryArchived:
 		m.Status, m.ShareTeamID, m.ShareState = req.Status, "", ""
@@ -643,7 +725,10 @@ func (s *Server) confirmMemoryIn(ctx context.Context, names []string, m *domain.
 	if m.Anchors, err = s.indexer.RenewAnchors(ctx, names, *m); err != nil {
 		return err
 	}
-	m.Status, m.ConfirmedAt, m.ConfirmedBy = domain.MemoryActive, time.Now(), by
+	m.Status = domain.MemoryActive
+	if by == domain.MemoryFromUser || m.ConfirmedBy != domain.MemoryFromUser {
+		m.ConfirmedAt, m.ConfirmedBy = time.Now(), by
+	}
 	return s.store.SetMemoryState(ctx, *m, true)
 }
 
@@ -675,8 +760,9 @@ func needsPerson(m domain.MemoryContent) bool {
 // personal after an agent suggested or its owner asked for that.
 func (s *Server) shareMemory(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Share bool `json:"share"`
-		Force bool `json:"force"`
+		Share   bool `json:"share"`
+		Force   bool `json:"force"`
+		Version int  `json:"version"` // as in setMemoryStatus
 	}
 	if !decode(w, r, &req) {
 		return
@@ -688,6 +774,10 @@ func (s *Server) shareMemory(w http.ResponseWriter, r *http.Request) {
 	owner := m.TeamID == "" && m.UserID == a.user.ID
 	if !owner && !a.mayReview(m) {
 		writeError(w, http.StatusForbidden, "you cannot change this memory")
+		return
+	}
+	if req.Version != m.Version {
+		writeError(w, http.StatusConflict, memoryChanged)
 		return
 	}
 	team, action := m.ShareTeamID, "memory.share"
@@ -760,12 +850,14 @@ func validVerdict(w http.ResponseWriter, verdict string, note *string) bool {
 
 // judgeMemory takes note of what somebody or their agent found out about a
 // memory. For a team's memory that decides only what they get themselves,
-// unless they may change it anyway.
+// unless they may change it anyway. An agent never confirms in place of a
+// person: a team's memory stays as it is, and one its owner has confirmed only
+// gets the code noted anew.
 func (s *Server) judgeMemory(ctx context.Context, a ruleAccess, m *domain.ProjectMemory, verdict, note, by string, names []string) error {
-	if verdict == domain.MemoryCorrect && a.mayChange(*m) && (m.Status == domain.MemoryActive || m.Status == domain.MemoryOutdated) {
+	if verdict == domain.MemoryCorrect && a.mayChange(*m) && (m.Status == domain.MemoryActive || m.Status == domain.MemoryOutdated) && (by == domain.MemoryFromUser || m.TeamID == "") {
 		return s.confirmMemoryIn(ctx, names, m, by)
 	}
-	if verdict == domain.MemoryWrong && m.TeamID == "" && m.Status == domain.MemoryActive {
+	if verdict == domain.MemoryWrong && m.TeamID == "" && a.mayChange(*m) && m.Status == domain.MemoryActive {
 		m.Status = domain.MemoryOutdated
 		if err := s.store.SetMemoryState(ctx, *m, false); err != nil {
 			return err
@@ -789,7 +881,8 @@ func (s *Server) deleteMemory(w http.ResponseWriter, r *http.Request) {
 
 // archiveMemories puts away what no person has looked at for long.
 func (s *Server) archiveMemories(ctx context.Context) {
-	n, err := s.store.ArchiveStaleMemories(ctx, time.Now().AddDate(0, 0, -memoryStaleDays))
+	now := time.Now()
+	n, err := s.store.ArchiveStaleMemories(ctx, now.AddDate(0, 0, -memoryStaleDays), now.AddDate(0, 0, -memoryWaitDays))
 	if err != nil {
 		s.logger.Warn("project memories: archiving failed", "error", err)
 	} else if n > 0 {

@@ -348,7 +348,7 @@ func (s *Server) createManagedProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.store.CreateManagedProject(r.Context(), project); err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeError(w, http.StatusConflict, "a managed project with this name and branch already exists")
+			writeError(w, http.StatusConflict, s.takenText(r.Context(), project, "a managed project with this name and branch already exists"))
 			return
 		}
 		writeError(w, 500, err.Error())
@@ -375,11 +375,19 @@ func (s *Server) managedProjectFiles(w http.ResponseWriter, r *http.Request) {
 // background. The purge passes no user ID so every user's checkpoint pointer
 // keeps protecting a content-identical MCP snapshot.
 func (s *Server) deleteManagedProject(w http.ResponseWriter, r *http.Request) {
+	s.deleteManaged(w, r, s.managedProject)
+}
+
+func (s *Server) adminDeleteManagedProject(w http.ResponseWriter, r *http.Request) {
+	s.deleteManaged(w, r, s.anyManagedProject)
+}
+
+func (s *Server) deleteManaged(w http.ResponseWriter, r *http.Request, find findManaged) {
 	user := currentUser(r)
 	id := r.PathValue("id")
 	s.deleteMu.Lock()
 	// Looked up under the lock: moving the project to a team changes both.
-	project, ok := s.managedProject(w, r, id, true)
+	project, ok := find(w, r, id, true)
 	if !ok {
 		s.deleteMu.Unlock()
 		return
@@ -402,7 +410,11 @@ func (s *Server) deleteManagedProject(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.AddQuotaUsage(r.Context(), holder, "upload_bytes", after-before)
 	}
 	s.deleteMu.Unlock()
-	s.auditIn(r.Context(), project.TeamID, user, "managed_project.delete", "managed_project", id, "success", map[string]any{"name": domain.BCEProjectLabel(project.Name, project.Branch)})
+	meta := map[string]any{"name": domain.BCEProjectLabel(project.Name, project.Branch)}
+	if project.OwnerID != user.ID && project.OwnerUsername != "" {
+		meta["owner"] = project.OwnerUsername
+	}
+	s.auditIn(r.Context(), project.TeamID, user, "managed_project.delete", "managed_project", id, "success", meta)
 	if snapID != "" && s.stopCtx.Err() == nil {
 		s.bgWG.Add(1)
 		go func() {

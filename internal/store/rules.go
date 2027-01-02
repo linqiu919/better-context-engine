@@ -18,7 +18,7 @@ import (
 // ruleUseDays is the window DevRule.Uses covers.
 const ruleUseDays = 30
 
-const ruleColumns = `id,scope,team_id,user_id,project_key,project,status,version,source_id,content,created_at,updated_at,updated_by`
+const ruleColumns = `id,scope,team_id,user_id,project_key,project,status,version,source_id,content,created_at,updated_at,updated_by,revision`
 
 func ruleAAD(id string) string { return "dev_rule:" + id }
 
@@ -41,7 +41,7 @@ func (c textCipher) openRule(id, sealed string, into *domain.RuleSettings) error
 func (s sharedSQL) scanRule(row scanner) (domain.DevRule, error) {
 	var r domain.DevRule
 	var sealed string
-	err := row.Scan(&r.ID, &r.Scope, &r.TeamID, &r.UserID, &r.ProjectKey, &r.Project, &r.Status, &r.Version, &r.SourceID, &sealed, &r.CreatedAt, &r.UpdatedAt, &r.UpdatedBy, &r.Uses)
+	err := row.Scan(&r.ID, &r.Scope, &r.TeamID, &r.UserID, &r.ProjectKey, &r.Project, &r.Status, &r.Version, &r.SourceID, &sealed, &r.CreatedAt, &r.UpdatedAt, &r.UpdatedBy, &r.Revision, &r.Uses)
 	if err != nil {
 		return r, mapSQLError(err)
 	}
@@ -53,10 +53,7 @@ const ruleQuery = `SELECT ` + ruleColumns + `,(SELECT cast(coalesce(sum(u.uses),
 
 func (s sharedSQL) ListRules(ctx context.Context, f domain.RuleFilter) ([]domain.DevRule, error) {
 	args := []any{usageDay(ruleUseDays)}
-	arg := func(v any) string {
-		args = append(args, v)
-		return fmt.Sprintf("$%d", len(args))
-	}
+	arg := sqlArgs(&args)
 	var who []string
 	if f.Org {
 		who = append(who, `scope='org'`)
@@ -71,6 +68,9 @@ func (s sharedSQL) ListRules(ctx context.Context, f domain.RuleFilter) ([]domain
 		return []domain.DevRule{}, nil
 	}
 	query := ruleQuery + ` WHERE (` + strings.Join(who, ` OR `) + `)`
+	if len(f.ProjectKeys) > 0 {
+		query += ` AND (scope<>'project' OR project_key` + sqlIn(f.ProjectKeys, arg) + `)`
+	}
 	if f.ActiveOnly {
 		query += ` AND status='active'`
 	}
@@ -105,12 +105,12 @@ func (s sharedSQL) saveRule(ctx context.Context, c sqlConn, r domain.DevRule) er
 		return err
 	}
 	if r.Version == 1 {
-		_, err = c.exec(ctx, `INSERT INTO dev_rules(`+ruleColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-			r.ID, r.Scope, r.TeamID, r.UserID, r.ProjectKey, r.Project, r.Status, r.Version, r.SourceID, sealed, r.CreatedAt, r.UpdatedAt, r.UpdatedBy)
+		_, err = c.exec(ctx, `INSERT INTO dev_rules(`+ruleColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+			r.ID, r.Scope, r.TeamID, r.UserID, r.ProjectKey, r.Project, r.Status, r.Version, r.SourceID, sealed, r.CreatedAt, r.UpdatedAt, r.UpdatedBy, r.Revision+1)
 	} else {
 		var n int64
-		n, err = c.exec(ctx, `UPDATE dev_rules SET status=$3,version=$4,source_id=$5,content=$6,updated_at=$7,updated_by=$8 WHERE id=$1 AND version=$2`,
-			r.ID, r.Version-1, r.Status, r.Version, r.SourceID, sealed, r.UpdatedAt, r.UpdatedBy)
+		n, err = c.exec(ctx, `UPDATE dev_rules SET status=$3,version=$4,source_id=$5,content=$6,updated_at=$7,updated_by=$8,revision=revision+1 WHERE id=$1 AND revision=$2`,
+			r.ID, r.Revision, r.Status, r.Version, r.SourceID, sealed, r.UpdatedAt, r.UpdatedBy)
 		err = orMissing(ErrConflict, n, err)
 	}
 	if err != nil {
@@ -122,10 +122,10 @@ func (s sharedSQL) saveRule(ctx context.Context, c sqlConn, r domain.DevRule) er
 	return nil
 }
 
-func (s sharedSQL) SetRuleStatus(ctx context.Context, id, status string) error {
+func (s sharedSQL) SetRuleStatus(ctx context.Context, r domain.DevRule) error {
 	return s.tx(ctx, func(c sqlConn) error {
-		n, err := c.exec(ctx, `UPDATE dev_rules SET status=$2 WHERE id=$1`, id, status)
-		return orMissing(ErrNotFound, n, err)
+		n, err := c.exec(ctx, `UPDATE dev_rules SET status=$3,revision=revision+1 WHERE id=$1 AND revision=$2`, r.ID, r.Revision, r.Status)
+		return orMissing(ErrConflict, n, err)
 	})
 }
 
@@ -227,7 +227,8 @@ func (m *Memory) ListRules(_ context.Context, f domain.RuleFilter) ([]domain.Dev
 	for _, r := range m.rules {
 		v := r.view()
 		mine := f.Org && v.Scope == domain.RuleOrg || v.TeamID != "" && slices.Contains(f.TeamIDs, v.TeamID) || v.UserID != "" && v.UserID == f.UserID
-		if mine && (!f.ActiveOnly || v.Status == domain.RuleActive) {
+		here := len(f.ProjectKeys) == 0 || v.Scope != domain.RuleProject || slices.Contains(f.ProjectKeys, v.ProjectKey)
+		if mine && here && (!f.ActiveOnly || v.Status == domain.RuleActive) {
 			out = append(out, v)
 		}
 	}
@@ -250,7 +251,7 @@ func (m *Memory) SaveRules(_ context.Context, rules []domain.DevRule, source *do
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, r := range rules {
-		if old, ok := m.rules[r.ID]; ok != (r.Version > 1) || ok && old.rule.Version != r.Version-1 {
+		if old, ok := m.rules[r.ID]; ok != (r.Version > 1) || ok && old.rule.Revision != r.Revision {
 			return ErrConflict
 		}
 	}
@@ -263,21 +264,22 @@ func (m *Memory) SaveRules(_ context.Context, rules []domain.DevRule, source *do
 			stored = &memoryRule{uses: map[string]int64{}}
 			m.rules[r.ID] = stored
 		}
-		r.Uses = 0
+		r.Uses, r.Revision = 0, r.Revision+1
 		stored.rule = r
 		stored.versions = append(stored.versions, domain.RuleVersion{RuleSettings: r.RuleSettings, Version: r.Version, ChangedBy: r.UpdatedBy, CreatedAt: r.UpdatedAt})
 	}
 	return nil
 }
 
-func (m *Memory) SetRuleStatus(_ context.Context, id, status string) error {
+func (m *Memory) SetRuleStatus(_ context.Context, r domain.DevRule) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, ok := m.rules[id]
-	if !ok {
-		return ErrNotFound
+	stored, ok := m.rules[r.ID]
+	if !ok || stored.rule.Revision != r.Revision {
+		return ErrConflict
 	}
-	r.rule.Status = status
+	stored.rule.Status = r.Status
+	stored.rule.Revision++
 	return nil
 }
 

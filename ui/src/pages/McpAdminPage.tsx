@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react'
 import { Loading } from '@geist-ui/core'
-import { Search, Users } from '../icons'
+import { Search } from '../icons'
 import { api } from '../api'
 import type { BceUsage, BceUsageDay } from '../types'
 import { useI18n } from '../i18n'
@@ -43,7 +43,7 @@ export function McpAdminPage(){
     }
     return [...by.values()].sort((a,b)=>callsOf(b,sort)-callsOf(a,sort))
   })()
-  const nameOf=(r:MergedUsage)=>r.username==='shared-token'?t('shared-token'):r.username
+  const nameOf=(r:MergedUsage)=>r.username==='shared-token'?t('shared-token'):/^team_[0-9a-f]{16,}$/.test(r.username)?t('Disbanded team'):r.username
   const q=query.trim().toLowerCase()
   const visible=q?merged.filter(r=>nameOf(r).toLowerCase().includes(q)):merged
   const pager=usePaged(visible)
@@ -57,7 +57,7 @@ export function McpAdminPage(){
     <PageHeader title={t('MCP management')} actions={<RangeSwitch days={days} onChange={setDays}/>}/>
     {loaded.error&&<LoadError error={loaded.error} onRetry={loaded.reload}/>}
     <UsageSummary daily={data.daily} days={data.days} note={t('{n} active accounts',{n:merged.filter(r=>r.user_id).length})}/>
-    <Panel title={t('Per-user usage')} icon={Users} flush actions={<label className="table-search compact"><Search size={13}/>
+    <Panel title={t('Per-user usage')} flush actions={<label className="table-search compact"><Search size={13}/>
       <input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t('Filter by username')} aria-label={t('Filter by username')}/></label>}>
       {visible.length===0?<p className="panel-note">{t(merged.length?'No matching users.':'No calls in this period.')}</p>:<>
         <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Per-user usage')}>

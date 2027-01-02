@@ -398,7 +398,7 @@ func (s *Server) ssoFirstSignIn(ctx context.Context, c ssoSettings, info map[str
 	if email != "" {
 		user, err := s.store.UserByEmail(ctx, email)
 		switch {
-		case err == nil && user.OAuthID == "" && !user.Disabled:
+		case err == nil && user.OAuthID == "" && !user.EmailUnverified && !user.Disabled:
 			user.OAuthID = oauthID
 			if err := s.store.UpdateUser(ctx, user); err != nil {
 				return user, "account_lookup_failed", err
@@ -408,7 +408,9 @@ func (s *Server) ssoFirstSignIn(ctx context.Context, c ssoSettings, info map[str
 		case err == nil && user.Disabled:
 			return user, "account_disabled", nil
 		case err == nil:
-			email = "" // taken by an account linked to someone else
+			// Taken by an account linked to someone else, or by one that only
+			// claims the address, perhaps to have its owner end up there.
+			email = ""
 		case !errors.Is(err, store.ErrNotFound):
 			return user, "account_lookup_failed", err
 		}

@@ -1,16 +1,23 @@
 import { Fragment, useEffect, useState } from 'react'
-import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { Check, Copy, RefreshCw } from '../icons'
+import { Input, Loading } from '@geist-ui/core'
+import { Select } from './Select'
+import { Button } from './Button'
+import { Check, Copy, GitBranch, RefreshCw } from '../icons'
 import { api, jsonBody } from '../api'
 import type { GitPolicy, GitProbeResult, ManagedGitSyncRun, ManagedProject, ProjectRow } from '../types'
 import { useI18n } from '../i18n'
+import { FieldError, TextField } from './Field'
+import { useCheck } from '../hooks/useCheck'
+import { need, needAddress, needSecret } from '../lib/checks'
+import { Segmented } from './Segmented'
 import { useCopy } from '../hooks/useCopy'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from './LoadError'
 import { Empty } from './Empty'
 import { Pagination } from './Pagination'
 import { siteBaseUrl } from '../site/mcpConfig'
-import { compact, formatDate, projectLabel } from '../lib/format'
+import { compact, formatRecent, projectLabel } from '../lib/format'
+import { useEscape } from '../hooks/useEscape'
 
 export const SYNC_INTERVALS = [0, 60, 360, 1440]
 
@@ -100,12 +107,14 @@ export function useGitProbe(params: {
 }
 
 export function BranchField({
+  error,
   value,
   onChange,
   branches,
   defaultBranch,
   truncated,
 }: {
+  error?: string
   value: string
   onChange: (v: string) => void
   branches: string[]
@@ -121,7 +130,7 @@ export function BranchField({
   const useDropdown = branches.length > 0 && !manual
   const options = value && !branches.includes(value) ? [value, ...branches] : branches
 
-  return <div className="modal-field branch-field">
+  return <div className={`modal-field branch-field field${error ? ' bad' : ''}`}>
     <div className="branch-field-head">
       <span>{t('Branch')}</span>
       {branches.length > 0 && <button type="button" className="branch-mode-link" onClick={() => setManual(m => !m)}>
@@ -129,13 +138,10 @@ export function BranchField({
       </button>}
     </div>
     {useDropdown ? <>
-      <Select width="100%" value={value} onChange={v => onChange(String(v))} aria-label={t('Branch')}>
-        {options.map(b => <Select.Option key={b} value={b}>
-          {b}{defaultBranch && b === defaultBranch ? ` (${t('default')})` : ''}
-        </Select.Option>)}
-      </Select>
+      <Select field label={t('Branch')} invalid={!!error} value={value} options={options.map(b => [b, defaultBranch && b === defaultBranch ? `${b} (${t('default')})` : b])} onChange={onChange} />
       {truncated && <p className="modal-hint">{t('Showing the first 200 branches; switch to manual input if yours is not listed.')}</p>}
-    </> : <Input crossOrigin="" width="100%" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} aria-label={t('Branch')} />}
+    </> : <Input crossOrigin="" width="100%" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} aria-label={t('Branch')} aria-invalid={!!error || undefined} />}
+    <FieldError text={error} />
   </div>
 }
 
@@ -223,7 +229,7 @@ function GitSyncHistoryPanel({ projectID, refresh }: { projectID: string; refres
     </div>
     {list.error && <LoadError error={list.error} onRetry={list.reload} />}
     {!list.data && !list.error ? <Loading /> : list.data && (list.data.runs.length === 0
-      ? <Empty title={t('No sync history yet.')} text={t('Completed remote Git syncs will appear here with trigger, commit and duration.')} />
+      ? <Empty icon={GitBranch} title={t('No sync history yet.')} text={t('Completed remote Git syncs will appear here with trigger, commit and duration.')} />
       : <>
         <div className="data-table-wrap sync-runs-wrap" role="region" tabIndex={0}>
           <table className="data-table fixed-table card-table sync-runs-table">
@@ -237,7 +243,7 @@ function GitSyncHistoryPanel({ projectID, refresh }: { projectID: string; refres
             </tr></thead>
             <tbody>{list.data.runs.map(r => <Fragment key={r.id}>
               <tr>
-                <td className="c-side">{formatDate(r.started_at, language)}</td>
+                <td className="c-side">{formatRecent(r.started_at, language)}</td>
                 <td>{triggerLabel(r.trigger, t)}</td>
                 <td className="c-main"><div className="cell-line">{statusPill(r.status)}{r.error && <button type="button" className="text-link strong" aria-expanded={opened === r.id} onClick={() => setOpened(opened === r.id ? '' : r.id)}>{t(opened === r.id ? 'Hide reason' : 'View reason')}</button>}</div></td>
                 <td className="c-meta">
@@ -301,16 +307,16 @@ export function GitSyncModal({
     },
   })
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !busy) onClose() }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [busy, onClose])
+  useEscape(onClose, busy)
   const cancel = () => { if (!busy) onClose() }
-  const canSave = Boolean(remoteURL.trim() && branch.trim() && (authType === 'none' || git.has_credential || token.trim()))
+  const check = useCheck({
+    url: needAddress(t, t('Repository URL'), remoteURL),
+    token: authType === 'pat' && !git.has_credential && needSecret(t, t('Access token'), token.trim()),
+    branch: need(t, t('Branch'), branch),
+  })
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (busy || !canSave) return
+    if (busy || !check.ok()) return
     setBusy(true); setError('')
     try {
       const updated = await api<ManagedProject>(`/api/v1/me/managed-projects/${encodeURIComponent(project.id || '')}/git`, {
@@ -336,42 +342,31 @@ export function GitSyncModal({
   return <div className="modal-backdrop" onClick={cancel}><div className={`modal-card${tab === 'history' ? ' guide-modal' : ''}`} role="dialog" aria-modal="true" aria-label={t('Remote Git settings')} onClick={e => e.stopPropagation()}>
     <h3>{t('Remote Git settings')}</h3>
     <p className="modal-target">{projectLabel(project.name, project.branch)}</p>
-    {!readOnly && <div className="purge-days scope-choice modal-mode-switch" role="tablist">
-      <button type="button" role="tab" aria-selected={tab === 'settings'} className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}>{t('Sync settings')}</button>
-      <button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>{t('Sync history')}</button>
-    </div>}
+    {!readOnly && <div className="modal-mode-switch"><Segmented large value={tab} label={t('Remote Git settings')} onChange={setTab} options={[['settings', t('Sync settings')], ['history', t('Sync history')]] as const} /></div>}
     {tab === 'history' ? <>
       <GitSyncHistoryPanel projectID={project.id || ''} refresh={refresh} />
       <div className="modal-actions"><Button auto scale={.8} type="secondary" onClick={cancel}>{t('Close')}</Button></div>
     </> : <form onSubmit={submit}>
       {git.status === 'error' && git.last_error && <p className="form-error">{t('Last sync failed')}: {git.last_error}</p>}
       <div className="modal-form">
-        <div>
-          <Input crossOrigin="" width="100%" autoComplete="off" value={remoteURL} onChange={e => setRemoteURL(e.target.value)}>{t('Repository URL')}</Input>
-          <p className="modal-hint">{gitPolicyHint(policy, t)}</p>
-        </div>
+        <TextField label={t('Repository URL')} value={remoteURL} onChange={setRemoteURL} error={check.of('url')} hint={gitPolicyHint(policy, t)} />
         <div className="modal-field">
           <span>{t('Authentication')}</span>
-          <div className="purge-days scope-choice" role="group">
+          <div className="scope-choice" role="group">
             <button type="button" className={authType === 'none' ? 'active' : ''} aria-pressed={authType === 'none'} onClick={() => setAuthType('none')}>{t('Public repository')}</button>
             <button type="button" className={authType === 'pat' ? 'active' : ''} aria-pressed={authType === 'pat'} onClick={() => setAuthType('pat')}>{t('Access token (PAT)')}</button>
           </div>
         </div>
-        {authType === 'pat' && <div>
-          <Input.Password crossOrigin="" width="100%" autoComplete="new-password" placeholder={git.has_credential ? t('Leave empty to keep stored token') : t('Read-only personal access token')} value={token} onChange={e => setToken(e.target.value)}>{t('Access token')}</Input.Password>
-          <p className="modal-hint">{t('Encrypted at rest and scoped to this repository origin only.')}</p>
-        </div>}
+        {authType === 'pat' && <TextField secret label={t('Access token')} placeholder={git.has_credential ? t('Leave empty to keep stored token') : t('Read-only personal access token')} value={token} onChange={setToken} error={check.of('token')} hint={t('Encrypted at rest and scoped to this repository origin only.')} />}
         <GitProbeBar probing={gitProbe.probing} canProbe={gitProbe.canProbe} result={gitProbe.result} error={gitProbe.probeError} onProbe={() => void gitProbe.probe()} />
-        <BranchField value={branch} onChange={setBranch} branches={gitProbe.result?.branches || []} defaultBranch={gitProbe.result?.default_branch} truncated={gitProbe.result?.truncated} />
+        <BranchField error={check.of('branch')} value={branch} onChange={setBranch} branches={gitProbe.result?.branches || []} defaultBranch={gitProbe.result?.default_branch} truncated={gitProbe.result?.truncated} />
         <div className="modal-field">
           <span>{t('Auto sync')}</span>
-          <Select width="100%" value={String(interval)} onChange={v => setInterval(Number(v))} aria-label={t('Auto sync')}>
-            {SYNC_INTERVALS.map(m => <Select.Option key={m} value={String(m)}>{syncIntervalLabel(m, t)}</Select.Option>)}
-          </Select>
+          <Select field label={t('Auto sync')} value={String(interval)} options={SYNC_INTERVALS.map(m => [String(m), syncIntervalLabel(m, t)])} onChange={v => setInterval(Number(v))} />
         </div>
         <div className="modal-field">
           <span>Webhook</span>
-          <div className="purge-days scope-choice" role="group">
+          <div className="scope-choice" role="group">
             <button type="button" className={webhookAction === 'keep' ? 'active' : ''} aria-pressed={webhookAction === 'keep'} onClick={() => setWebhookAction('keep')}>{git.has_webhook ? t('Keep current') : t('Off')}</button>
             {git.has_webhook
               ? <><button type="button" className={webhookAction === 'rotate' ? 'active' : ''} aria-pressed={webhookAction === 'rotate'} onClick={() => setWebhookAction('rotate')}>{t('Rotate secret')}</button>
@@ -381,7 +376,7 @@ export function GitSyncModal({
         </div>
       </div>
       {error && <p className="form-error">{error}</p>}
-      <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy} disabled={!canSave}>{t('Save')}</Button></div>
+      <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy}>{t('Save')}</Button></div>
     </form>}
   </div></div>
 }

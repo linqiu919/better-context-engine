@@ -1,8 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Button } from '@geist-ui/core'
+import { Sparkles } from '../icons'
+import { Button } from './Button'
 import { api, jsonBody } from '../api'
 import type { MemoryContent, MemoryList, MemorySuggestion, ProjectMemory, RuleSettings } from '../types'
+import { toast } from './Toasts'
 import { useI18n } from '../i18n'
+import { FieldError } from './Field'
+import { useCheck } from '../hooks/useCheck'
+import { need } from '../lib/checks'
 import { formatRecent } from '../lib/format'
 import { KINDS, notice, teamName } from '../lib/memories'
 import { prefersReducedMotion } from '../lib/motion'
@@ -29,7 +34,6 @@ export function MemoryTidy({list,memories,project,onOrganize,onOpen,onChanged,on
   const [picked,setPicked]=useState('')
   const [batch,setBatch]=useState<string[]|null>(null)
   const [busy,setBusy]=useState('')
-  const [error,setError]=useState('')
   const [history,setHistory]=useState(false)
   const items=useMemo(()=>{
     const byID=new Map(memories.map(m=>[m.id,m])),open=suggestionsOf(list,memories)
@@ -49,31 +53,38 @@ export function MemoryTidy({list,memories,project,onOrganize,onOpen,onChanged,on
   const finished=scopes.find(s=>s.last?.id===watched&&s.last.status==='done')?.last
 
   const settle=async(what:string,targets:Item[],state:State,more:{results?:MemoryContent[];keep?:string}={})=>{
-    if(busy)return
-    setBusy(what);setError('')
+    if(busy)return ''
+    setBusy(what)
+    const done=new Set<string>(),failed:Outcome['failed']=[]
+    let problem=''
+    // What the batches before a failed one did still counts.
     try{
-      const done=new Set<string>(),failed:Outcome['failed']=[]
       for(let i=0;i<targets.length;i+=BATCH){
         const ids=targets.slice(i,i+BATCH).map(v=>v.suggestion.id)
         const out=await api<Outcome>(`/api/v1/memories/suggestions/${state?'decide':'undo'}`,{method:'POST',...jsonBody(state?{ids,apply:state==='applied',...more}:{ids})})
         out.done.forEach(id=>done.add(id));failed.push(...out.failed)
       }
-      const hit=targets.filter(v=>done.has(v.suggestion.id))
-      // Going on by itself is for what leaves nothing to look at.
-      const next=what==='ignore'&&hit.length?after(done):shown
-      setPicked(next?.suggestion.id||'');setBatch(null)
-      setDecided(cur=>({...cur,...Object.fromEntries(hit.map(v=>[v.suggestion.id,{...v,state,kept:more.keep,suggestion:more.results&&state?{...v.suggestion,results:more.results}:v.suggestion}]))}))
-      if(failed.length)setError(failed.length===1?t(failed[0].error):t('{n} did not work: {reason}',{n:failed.length,reason:t(failed[0].error)}))
-      onChanged();if(hit.some(v=>v.suggestion.action==='rule'))onRules()
-    }catch(e){setError(t((e as Error).message))}finally{setBusy('')}
+    }catch(e){problem=(e as Error).message}
+    const hit=targets.filter(v=>done.has(v.suggestion.id))
+    // Going on by itself is for what leaves nothing to look at.
+    const next=what==='ignore'&&hit.length?after(done):shown
+    setPicked(next?.suggestion.id||'');setBatch(cur=>problem&&cur?cur.filter(id=>!done.has(id)):null)
+    setDecided(cur=>({...cur,...Object.fromEntries(hit.map(v=>[v.suggestion.id,{...v,state,kept:more.keep,suggestion:more.results&&state?{...v.suggestion,results:more.results}:v.suggestion}]))}))
+    problem=problem||(failed.length>1?t('{n} did not work: {reason}',{n:failed.length,reason:t(failed[0].error)}):failed[0]?.error||'')
+    setBusy('')
+    // An edited suggestion stays open with what went wrong.
+    if(problem&&more.results)return problem
+    if(problem)toast.error(problem)
+    onChanged();if(hit.some(v=>v.suggestion.action==='rule'))onRules()
+    return problem
   }
   const toggle=(id:string)=>setBatch(cur=>cur&&(cur.includes(id)?cur.filter(v=>v!==id):[...cur,id]))
   const chosen=items.filter(i=>batch?.includes(i.suggestion.id)),many=items.filter(able)
   return <div className="tidy">
     {running?<div className="idle-bar tidy-run" role="status"><i style={{width:`${running.total?running.done/running.total*100:0}%`}}/><p><strong>{t('Organizing the memories of {project}…',{project:running.project})}</strong> {t('You can leave this page; suggestions show up here.')}</p>{running.total>0&&<span>{running.done}/{running.total}</span>}</div>
-    :broken&&<div className="idle-bar"><i className="status-dot warn"/><p><strong>{t('Not all memories of {project} were looked at.',{project:broken.project})}</strong> {broken.problem||t('Run it again: only what is left is looked at.')}</p><div><Button auto scale={.7} disabled={!list.organize.available} onClick={onOrganize}>{t('Organize again')}</Button></div></div>}
+    :broken&&<div className="idle-bar"><i className="status-dot warn"/><p><strong>{t('Not all memories of {project} were looked at.',{project:broken.project})}</strong> {t(broken.problem||'Run it again: only what is left is looked at.')}</p><div><Button auto scale={.7} disabled={!list.organize.available} onClick={onOrganize}>{t('Organize again')}</Button></div></div>}
     {!running&&finished&&shown&&<div className="idle-bar" role="status"><i className="status-dot ok"/><p><strong>{t('Organized the memories of {project}.',{project:finished.project})}</strong> {finished.counts.length?t('New suggestions: {list}.',{list:countText(finished.counts,t)}):t('There is nothing new to suggest.')}</p></div>}
-    {!shown?running?null:<><Empty title={t(last?'Nothing to decide.':'Not organized yet.')} text={last?t(last.total||last.counts.length?'Last organized {when}.':'Last organized {when}: nothing was new or changed.',{when:formatRecent(last.created_at,language)}):t(list.organize.available?'A model finds what repeats, contradicts or is out of date. You decide what happens.':'organizing memories is not available: no model is set up for it')}/>
+    {!shown?running?null:<><Empty icon={Sparkles} title={t(last?'Nothing to decide.':'Not organized yet.')} text={last?t(last.total||last.counts.length?'Last organized {when}.':'Last organized {when}: nothing was new or changed.',{when:formatRecent(last.created_at,language)}):t(list.organize.available?'A model finds what repeats, contradicts or is out of date. You decide what happens.':'organizing memories is not available: no model is set up for it')}/>
       {last&&<div className="center-action"><button type="button" className="text-link" onClick={()=>setHistory(true)}>{t('Organizing history')}</button></div>}</>
     :<div className="tidy-grid">
       <div className="tidy-list">
@@ -82,17 +93,18 @@ export function MemoryTidy({list,memories,project,onOrganize,onOpen,onChanged,on
           :<><span>{todo.length?t('{n} to decide',{n:todo.length}):t('All decided')}</span>{many.length>1&&<button type="button" className="text-link" onClick={()=>setBatch(many.map(i=>i.suggestion.id))}>{t('Several at once')}</button>}<button type="button" className="text-link" onClick={()=>setHistory(true)}>{t('History')}</button></>}</header>
         <ol>{items.map(i=>{const s=i.suggestion;return <li key={s.id} className={`k-${i.from[0].kind}${i===shown?' on':''}${i.state?' settled':''}`}>
           {batch&&<input type="checkbox" aria-label={i.from[0].title} checked={batch.includes(s.id)} disabled={!able(i)} onChange={()=>toggle(s.id)}/>}
-          <button type="button" aria-current={i===shown||undefined} onClick={()=>{setPicked(s.id);setError('')}}><em className={i.state||undefined}>{i.state==='ignored'?t('Ignored'):i.state?t(ACTIONS[s.action][2]):actionName(s,t)}</em>{several&&<small>{i.from[0].project}</small>}<b>{i.from[0].title}</b></button></li>})}</ol>
+          <button type="button" aria-current={i===shown||undefined} onClick={()=>{setPicked(s.id)}}><em className={i.state||undefined}>{i.state==='ignored'?t('Ignored'):i.state?t(ACTIONS[s.action][2]):actionName(s,t)}</em>{several&&<small>{i.from[0].project}</small>}<b>{i.from[0].title}</b></button></li>})}</ol>
       </div>
-      <Stage key={shown.suggestion.id} item={shown} list={list} busy={busy} error={error} more={todo.length>0} onOpen={onOpen}
-        onApply={more=>settle('apply',[shown],'applied',more)} onIgnore={()=>void settle('ignore',[shown],'ignored')} onUndo={()=>void settle('undo',[shown],'')} onNext={()=>{setPicked(after()!.suggestion.id);setError('')}}/>
+      <Stage key={shown.suggestion.id} item={shown} list={list} busy={busy} more={todo.length>0} onOpen={onOpen}
+        onApply={more=>settle('apply',[shown],'applied',more)} onIgnore={()=>void settle('ignore',[shown],'ignored')} onUndo={()=>void settle('undo',[shown],'')} onNext={()=>{setPicked(after()!.suggestion.id)}}/>
     </div>}
     {history&&<TidyHistory list={list} memories={memories} project={project} onClose={()=>setHistory(false)} onChanged={()=>{setDecided({});onChanged();onRules()}}/>}
   </div>
 }
 
-type Decide=(more?:{results?:MemoryContent[];keep?:string})=>Promise<void>
-function Stage({item,list,busy,error,more,onOpen,onApply,onIgnore,onUndo,onNext}:{item:Item;list:MemoryList;busy:string;error:string;more:boolean;onOpen:(id:string)=>void;onApply:Decide;onIgnore:()=>void;onUndo:()=>void;onNext:()=>void}){
+// Decide answers with what went wrong, if anything did.
+type Decide=(more?:{results?:MemoryContent[];keep?:string})=>Promise<string>
+function Stage({item,list,busy,more,onOpen,onApply,onIgnore,onUndo,onNext}:{item:Item;list:MemoryList;busy:string;more:boolean;onOpen:(id:string)=>void;onApply:Decide;onIgnore:()=>void;onUndo:()=>void;onNext:()=>void}){
   const {t,language}=useI18n()
   const {suggestion:s,from,state}=item,conflict=s.action==='conflict'
   const [holds,setHolds]=useState(item.kept||'')
@@ -130,7 +142,6 @@ function Stage({item,list,busy,error,more,onOpen,onApply,onIgnore,onUndo,onNext}
       <div>{state?<><span className="state"><i className={`status-dot${state==='applied'?' ok':''}`}/>{t(state==='applied'?ACTIONS[s.action][2]:'Ignored')}</span>{s.can_decide&&button('undo','Undo',onUndo)}{more&&button('next','Next one',onNext,true)}</>
         :s.can_decide?<>{button('ignore','Ignore',onIgnore)}{results.length>0&&button('edit','Edit',()=>setEditing(true))}{button('apply',ACTIONS[s.action][1],()=>void onApply(conflict?{keep:holds}:undefined),true,conflict&&!holds)}</>
         :<span className="memory-hint">{t('The team’s owner and administrators decide.')}</span>}</div></header>
-    {error&&<p className="form-error" role="alert">{error}</p>}
     <div className="tidy-flow" ref={flow}>
       {lines&&<svg className="memory-ribbons" aria-hidden="true" viewBox={`0 0 ${lines.w} ${lines.h}`}>{lines.paths.map((p,i)=><path key={i} className={`k-${from[p.from].kind}`} d={p.d}/>)}</svg>}
       <div className={`tidy-from${from.length>2?' many':''}`} role={conflict?'radiogroup':undefined} aria-label={conflict?t('The one that holds'):undefined}>{from.map(m=>{const up=notice(m),kept=conflict&&m.id===(item.kept||holds)
@@ -144,7 +155,7 @@ function Stage({item,list,busy,error,more,onOpen,onApply,onIgnore,onUndo,onNext}
         {team&&<div className={`memory-card tidy-card k-${from[0].kind}`}><Content content={from[0]} from={from}/><span className="memory-meta"><em>{t(KINDS[from[0].kind][0])}</em><span className="memory-of">{t('Visible to {team}',{team})}</span></span></div>}
       </div>}
     </div>
-    {editing&&<EditResults action={ACTIONS[s.action][1]} results={results} onClose={()=>setEditing(false)} onSubmit={async next=>{setEditing(false);await onApply({results:next})}}/>}
+    {editing&&<EditResults action={ACTIONS[s.action][1]} results={results} onClose={()=>setEditing(false)} onSubmit={async next=>{const problem=await onApply({results:next});if(problem)throw new Error(problem);setEditing(false)}}/>}
   </section>
 }
 
@@ -159,11 +170,12 @@ function Content({content:m,from}:{content:MemoryContent;from:ProjectMemory[]}){
 function EditResults({action,results,onClose,onSubmit}:{action:string;results:MemoryContent[];onClose:()=>void;onSubmit:(results:MemoryContent[])=>Promise<void>}){
   const {t}=useI18n()
   const [value,setValue]=useState(results)
+  const check=useCheck(Object.fromEntries(value.flatMap((r,i)=>[[`title${i}`,need(t,t('Title'),r.title)],[`reason${i}`,need(t,t('Reason'),r.reason)]])))
   const set=(at:number,change:Partial<MemoryContent>)=>setValue(cur=>cur.map((r,i)=>i===at?{...r,...change}:r))
-  return <FormModal wide title={t('Edit the suggestion')} submitLabel={t(action)} disabled={value.some(r=>!r.title.trim()||!r.reason.trim())} onClose={onClose} onSubmit={()=>onSubmit(value)}>
+  return <FormModal wide title={t('Edit the suggestion')} submitLabel={t(action)} check={check} onClose={onClose} onSubmit={()=>onSubmit(value)}>
     {value.map((r,i)=><fieldset key={i} className="tidy-edit">{value.length>1&&<legend>{i+1}</legend>}
-      <label className="modal-field"><span>{t('Title')}</span><input className="rule-input" value={r.title} maxLength={80} autoFocus={i===0} onChange={e=>set(i,{title:e.target.value})}/></label>
+      <label className="modal-field"><span>{t('Title')}</span><input className="rule-input" value={r.title} maxLength={80} autoFocus={i===0} aria-invalid={!!check.of(`title${i}`)||undefined} onChange={e=>set(i,{title:e.target.value})}/><FieldError text={check.of(`title${i}`)}/></label>
       <label className="modal-field"><span>{t('What to do')}<em>{t('optional')}</em></span><textarea className="rule-input" rows={3} value={r.body} maxLength={500} onChange={e=>set(i,{body:e.target.value})}/></label>
-      <label className="modal-field"><span>{t('Reason')}</span><textarea className="rule-input" rows={2} value={r.reason} maxLength={300} onChange={e=>set(i,{reason:e.target.value})}/></label></fieldset>)}
+      <label className="modal-field"><span>{t('Reason')}</span><textarea className="rule-input" rows={2} value={r.reason} maxLength={300} aria-invalid={!!check.of(`reason${i}`)||undefined} onChange={e=>set(i,{reason:e.target.value})}/><FieldError text={check.of(`reason${i}`)}/></label></fieldset>)}
   </FormModal>
 }

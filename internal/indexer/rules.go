@@ -20,9 +20,14 @@ import (
 const (
 	// Token budgets of the rules that go with every task and of those picked
 	// for this one. What does not fit is listed by title, never dropped.
-	ruleAlwaysTokens = 600
+	RuleAlwaysTokens = 600
 	ruleTaskTokens   = 1200
 	ruleTaskMax      = 5
+	// The same when the agent asks for the rules, as it does before it changes
+	// code: nothing else shares the answer then.
+	askedAlwaysTokens = 1500
+	askedTaskTokens   = 3000
+	askedTaskMax      = 12
 
 	// ruleTopicTTL bounds the wait for the embedding service; without an
 	// answer topics are matched by their words alone.
@@ -61,6 +66,7 @@ type RuleTask struct {
 	Text  string
 	Files []string
 	IDs   []string // rules asked for by ID
+	Asked bool     // the agent asked for the rules; otherwise they come along
 	// Topics is the answer of MatchRuleTopics.
 	Topics map[string]string
 	// Given reports the rules the session already has the text of.
@@ -82,7 +88,7 @@ func (s *Service) MatchRuleTopics(ctx context.Context, rules []domain.DevRule, t
 			continue
 		}
 		for _, topic := range r.Topics {
-			if strings.Contains(lower, strings.ToLower(topic)) || wordShare(topic, words) >= ruleWordsMin {
+			if mentions(lower, strings.ToLower(topic)) || wordShare(topic, words) >= ruleWordsMin {
 				out[r.ID] = topic
 				break
 			}
@@ -130,6 +136,27 @@ func (s *Service) SimilarRules(ctx context.Context, r domain.RuleSettings, other
 		}
 	}
 	return out
+}
+
+// mentions reports whether a text contains a phrase, both in lower case. Where
+// the phrase begins or ends with an ASCII letter or digit it must be a word of
+// its own there: "ci" is not in "special".
+func mentions(text, phrase string) bool {
+	word := func(s string, i int) bool {
+		return i >= 0 && i < len(s) && (s[i] >= 'a' && s[i] <= 'z' || s[i] >= '0' && s[i] <= '9')
+	}
+	for from := 0; phrase != ""; {
+		i := strings.Index(text[from:], phrase)
+		if i < 0 {
+			return false
+		}
+		at, end := from+i, from+i+len(phrase)
+		if !(word(phrase, 0) && word(text, at-1)) && !(word(phrase, len(phrase)-1) && word(text, end)) {
+			return true
+		}
+		from = at + 1
+	}
+	return false
 }
 
 func ruleTitleKey(title string) string {
@@ -188,14 +215,18 @@ func (s *Service) ruleVectors(ctx context.Context, purpose string, texts []strin
 	}
 	ctx, cancel := context.WithTimeout(startOperation(ctx), ruleTopicTTL)
 	defer cancel()
-	vectors, err := embedTextsKind(ctx, cfg, missing, "query")
+	// What did come back is kept, so that the next time less is missing.
+	vectors, _, err := embedInputs(ctx, cfg, missing, "query", false)
+	for i, text := range missing {
+		if vectors[i] == nil {
+			continue
+		}
+		out[text] = vectors[i]
+		s.ruleVectorCache.put(queryEmbedCacheKey(cfg, text), vectors[i])
+	}
 	if err != nil {
 		slog.Warn("matching rules or memories: embedding failed, matching by words", "err", err)
 		return nil
-	}
-	for i, text := range missing {
-		out[text] = vectors[i]
-		s.ruleVectorCache.put(queryEmbedCacheKey(cfg, text), vectors[i])
 	}
 	return out
 }
@@ -263,13 +294,18 @@ func SelectRules(rules []domain.DevRule, task RuleTask) []RuleMatch {
 				picked = append(picked, m)
 			}
 		case r.Trigger == domain.RuleManual:
-			if lower != "" && (strings.Contains(lower, strings.ToLower(r.Title)) || strings.Contains(lower, r.ID)) {
+			if lower != "" && (mentions(lower, strings.ToLower(r.Title)) || strings.Contains(lower, r.ID)) {
 				picked = append(picked, m)
 			}
 		}
 	}
-	fitRules(always, ruleAlwaysTokens, len(always))
-	fitRules(picked, ruleTaskTokens, ruleTaskMax)
+	if task.Asked {
+		fitRules(always, askedAlwaysTokens, len(always))
+		fitRules(picked, askedTaskTokens, askedTaskMax)
+	} else {
+		fitRules(always, RuleAlwaysTokens, len(always))
+		fitRules(picked, ruleTaskTokens, ruleTaskMax)
+	}
 	return append(always, picked...)
 }
 
@@ -332,8 +368,8 @@ func RenderRules(matches []RuleMatch, named []domain.DevRule) string {
 	}
 	var b strings.Builder
 	b.WriteString("<development_rules>\n")
-	if len(matches) > 0 {
-		b.WriteString("Development rules for this work. Always follow [must] rules. Where [should] rules disagree, the more specific one wins: personal, project, team, company.\n")
+	if slices.ContainsFunc(matches, func(m RuleMatch) bool { return !m.Given }) {
+		b.WriteString("Rules the user, their team or company set for this work. Follow every [must] rule; if one conflicts with what the user asks for, tell the user. [should] rules are recommended: where they disagree, the more specific one wins, in the order personal, project, team, company. A rule that says what it is for does not apply to anything else.\n")
 	}
 	line := func(r domain.DevRule) string {
 		return fmt.Sprintf("- [%s] %s (%s)\n", ruleLevel(r), r.Title, r.ID)
@@ -344,8 +380,11 @@ func RenderRules(matches []RuleMatch, named []domain.DevRule) string {
 		switch {
 		case m.Full:
 			fmt.Fprintf(&b, "\n[%s] %s (%s, %s", ruleLevel(r), r.Title, r.ID, ruleScopeNames[r.Scope])
-			if m.Reason == domain.RuleFiles {
-				fmt.Fprintf(&b, "; for %s", strings.Join(r.Paths, ", "))
+			switch m.Reason {
+			case domain.RuleFiles:
+				fmt.Fprintf(&b, "; for the files %s", strings.Join(r.Paths, ", "))
+			case domain.RuleTopic:
+				fmt.Fprintf(&b, "; for tasks about %s", strings.Join(r.Topics, ", "))
 			}
 			b.WriteString(")\n")
 			if r.Body != "" && r.Body != r.Title {
@@ -361,7 +400,7 @@ func RenderRules(matches []RuleMatch, named []domain.DevRule) string {
 		}
 	}
 	if given != "" {
-		b.WriteString("\nGiven earlier in this session and still valid:\n" + given)
+		b.WriteString("\nThese still apply. You got their text earlier in this session; if you no longer have it, read it with load_rules, passing their IDs:\n" + given)
 	}
 	if left != "" {
 		b.WriteString("\nThese apply as well. Read them with load_rules, passing their IDs:\n" + left)
@@ -371,6 +410,41 @@ func RenderRules(matches []RuleMatch, named []domain.DevRule) string {
 		for _, r := range named {
 			b.WriteString(line(r))
 		}
+	}
+	b.WriteString("</development_rules>")
+	return b.String()
+}
+
+// maxListedRules is how many rules ListRules names.
+const maxListedRules = 100
+
+// ListRules names the rules in force for an agent that looks for one to change
+// or turn off, the ones it may change first.
+func ListRules(rules []domain.DevRule) string {
+	if len(rules) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	left := maxListedRules
+	list := func(intro string, own bool) {
+		first := true
+		for _, r := range rules {
+			if own != (r.UserID != "") || left == 0 {
+				continue
+			}
+			if first {
+				b.WriteString("\n" + intro + "\n")
+				first = false
+			}
+			fmt.Fprintf(&b, "- [%s] %s (%s, %s)\n", ruleLevel(r), r.Title, r.ID, ruleScopeNames[r.Scope])
+			left--
+		}
+	}
+	b.WriteString("<development_rules>")
+	list("The user's own rules. To change one, pass its ID to save_rule, and to turn one off, enabled false as well:", true)
+	list("These apply to other people as well and can only be changed in the BCE console:", false)
+	if more := len(rules) - maxListedRules; more > 0 {
+		fmt.Fprintf(&b, "%d more are on the Rules page of the BCE console.\n", more)
 	}
 	b.WriteString("</development_rules>")
 	return b.String()
@@ -434,7 +508,7 @@ func MatchRulePath(pattern, file string) bool {
 
 // ValidRulePath reports whether the pattern can match anything.
 func ValidRulePath(pattern string) bool {
-	if strings.TrimSpace(pattern) == "" || strings.Count(pattern, "**") > 4 {
+	if strings.TrimSpace(pattern) == "" || strings.Count(pattern, "**") > 4 || len(expandBraces(pattern, 0)) > maxBraceChoices {
 		return false
 	}
 	for _, p := range expandBraces(pattern, 0) {
@@ -446,31 +520,33 @@ func ValidRulePath(pattern string) bool {
 }
 
 func matchSegments(pattern, parts []string) bool {
-	for len(pattern) > 0 {
-		if pattern[0] == "**" {
-			for len(pattern) > 1 && pattern[1] == "**" {
-				pattern = pattern[1:]
+	// fits[i] tells whether the pattern so far matches the first i parts.
+	fits := make([]bool, len(parts)+1)
+	fits[0] = true
+	for at, segment := range pattern {
+		next := make([]bool, len(parts)+1)
+		for i := range next {
+			switch {
+			case segment == "**":
+				next[i] = fits[i] || i > 0 && next[i-1]
+			case i > 0 && fits[i-1]:
+				ok, err := path.Match(segment, parts[i-1])
+				next[i] = err == nil && ok
 			}
-			if len(pattern) == 1 {
-				return len(parts) > 0
+		}
+		if segment == "**" && at == len(pattern)-1 {
+			// "folder/**" is what is in the folder, not the folder itself.
+			for i := len(next) - 1; i >= 0; i-- {
+				next[i] = i > 0 && next[i-1]
 			}
-			for i := range parts {
-				if matchSegments(pattern[1:], parts[i:]) {
-					return true
-				}
-			}
-			return false
 		}
-		if len(parts) == 0 {
-			return false
-		}
-		if ok, err := path.Match(pattern[0], parts[0]); err != nil || !ok {
-			return false
-		}
-		pattern, parts = pattern[1:], parts[1:]
+		fits = next
 	}
-	return len(parts) == 0
+	return fits[len(parts)]
 }
+
+// maxBraceChoices bounds what the groups of one pattern multiply to.
+const maxBraceChoices = 64
 
 // expandBraces resolves the {a,b} groups of a pattern, up to three of them.
 func expandBraces(pattern string, depth int) []string {

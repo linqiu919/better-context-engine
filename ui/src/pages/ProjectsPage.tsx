@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
-import { Button } from '@geist-ui/core'
-import { Info, Search } from '../icons'
+import { Button } from '../components/Button'
+import { Box, Folder, Info, Search } from '../icons'
 import { api } from '../api'
 import type { MemoryList, ProjectRow, RuleList, Team } from '../types'
 import { useI18n } from '../i18n'
@@ -59,14 +59,14 @@ export function ProjectsPage({list,rules,memories,team,onNavigate}:{rules:RuleLi
       <div><button type="button" className="text-link" onClick={()=>{snoozeIdle();setSnoozed(true)}}>{t('Don\'t remind me for 30 days')}</button>
       <Button auto scale={.7} onClick={()=>setCleaning(true)}>{t('Review and clean up')}</Button></div>
     </div>}
-    {!projects.length?team?<Empty title={t('This team has no projects yet.')} text={t(canManage?'Create a cloud project here, or move one of yours into the team from its settings.':'The team’s administrators can add cloud projects.')}/>
-      :<Empty title={t('No BCE projects yet.')} text={t('Run a search from your MCP client to index one, or create a cloud project.')}/>
-    :!filtered.length?<Empty title={t('No projects match.')} text={t('Try a different keyword.')}/>
+    {!projects.length?team?<Empty icon={Box} title={t('This team has no projects yet.')} text={t(canManage?'Create a cloud project here, or move one of yours into the team from its settings.':'The team’s administrators can add cloud projects.')}/>
+      :<Empty icon={Box} title={t('No BCE projects yet.')} text={t('Run a search from your MCP client to index one, or create a cloud project.')}/>
+    :!filtered.length?<Empty icon={Search} title={t('No projects match.')} text={t('Try a different keyword.')}/>
     :<div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Projects')}>
       <table className="data-table fixed-table card-table project-list">
         <thead><tr><th>{t('Name')}</th><th className="num">{t('Branches')}</th><th className="num wide-only">{t('Rules')}</th><th className="num wide-only">{t('Memories')}</th><th>{t('Status')}</th><th>{t('Last used')}</th></tr></thead>
         <tbody>{filtered.map(p=>{const cloud=p.rows.find(isManaged),failed=p.rows.find(r=>r.git?.status==='error'),known=memories&&memoriesOfProject(memories,projectOf(memories,p.name,p.rows));return <tr key={p.name} onClick={()=>onNavigate(projectPath(p.name))}>
-          <td className="c-main"><span className="repo-title"><a href={'#'+projectPath(p.name)} title={p.name} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey){e.stopPropagation();return}e.preventDefault()}}>{p.name}</a>{cloud&&<SourceBadge project={cloud}/>}</span></td>
+          <td className="c-main"><span className="repo-title"><Folder size={16}/><a href={'#'+projectPath(p.name)} title={p.name} onClick={e=>{if(e.metaKey||e.ctrlKey||e.shiftKey){e.stopPropagation();return}e.preventDefault()}}>{p.name}</a>{cloud&&<SourceBadge project={cloud}/>}</span></td>
           <td className="num c-extra" data-label={t('Branches')}>{p.rows.length}</td>
           <td className="num wide-only">{rules?activeCount(rulesOfProject(rules,projectOf(rules,p.name,p.rows))):'—'}</td>
           <td className="num wide-only">{known?.some(isTodo)&&<i className="status-dot warn" title={t('Some need a look')}/>}{known?kept(known).length:'—'}</td>

@@ -59,7 +59,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   let response = await requestOnce(path, options)
 
   // On stale CSRF token for a mutating request, refresh /api/v1/me once and retry.
-  if (response.status === 403 && method !== 'GET' && method !== 'HEAD' && !path.startsWith('/api/v1/auth/')) {
+  if (response.status === 403 && method !== 'GET' && method !== 'HEAD' && (!path.startsWith('/api/v1/auth/') || path === '/api/v1/auth/logout')) {
     const body = await response.clone().json().catch(() => null)
     const msg = typeof body?.error === 'string' ? body.error : ''
     if (/csrf/i.test(msg)) {

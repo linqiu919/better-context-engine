@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Button } from '@geist-ui/core'
+import { Button } from './Button'
 import { ChevronDown } from '../icons'
 import { useI18n } from '../i18n'
+import { useEscape } from '../hooks/useEscape'
 
 export type RowAction={label:string;icon:React.ReactNode;title?:string;danger?:boolean;disabled?:boolean;loading?:boolean;onAction:()=>void}
 
@@ -29,16 +30,16 @@ export function RowMenu({items,label,scale=.62}:{items:RowAction[];label?:string
     el.style.top=`${at.bottom+gap+el.offsetHeight>window.innerHeight-edge?at.top-gap-el.offsetHeight:at.bottom+gap}px`
     el.querySelector('button')?.focus({preventScroll:true})
   },[open])
+  useEscape(()=>{setOpen(false);trigger.current?.focus()},false,open)
   useEffect(()=>{
     if(!open)return
     const hide=()=>setOpen(false)
     const inside=(node:EventTarget|null)=>!!list.current?.contains(node as Node)||!!trigger.current?.contains(node as Node)
-    const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'){hide();trigger.current?.focus()}}
     const onAway=(e:Event)=>{if(!inside(e.target))hide()}
-    document.addEventListener('keydown',onKey);document.addEventListener('pointerdown',onAway);document.addEventListener('focusin',onAway)
+    document.addEventListener('pointerdown',onAway);document.addEventListener('focusin',onAway)
     document.addEventListener('scroll',hide,true);window.addEventListener('resize',hide)
     return()=>{
-      document.removeEventListener('keydown',onKey);document.removeEventListener('pointerdown',onAway);document.removeEventListener('focusin',onAway)
+      document.removeEventListener('pointerdown',onAway);document.removeEventListener('focusin',onAway)
       document.removeEventListener('scroll',hide,true);window.removeEventListener('resize',hide)
     }
   },[open])

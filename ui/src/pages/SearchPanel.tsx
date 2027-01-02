@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Loading, Select } from '@geist-ui/core'
+import { Search } from '../icons'
+import { Loading } from '@geist-ui/core'
+import { Select } from '../components/Select'
+import { Button } from '../components/Button'
 import { api, jsonBody } from '../api'
 import type { ProjectRow, SearchResponse } from '../types'
 import { useI18n } from '../i18n'
@@ -43,9 +46,7 @@ export function SearchPanel({projects}:{projects:ProjectRow[]}){
   return <div className="search-workbench">
     <section className="query-panel">
       <label>{t('Branch')}</label>
-      <Select width="100%" value={selected?rowKey(selected):''} disabled={!selected} placeholder={t('Projects are being indexed; try again shortly.')} onChange={v=>setSelectedKey(String(v))}>
-        {projects.map(p=><Select.Option key={rowKey(p)} value={rowKey(p)} disabled={!isReady(p)}>{optionLabel(p)}</Select.Option>)}
-      </Select>
+      <Select field label={t('Branch')} value={selected?rowKey(selected):''} disabled={!selected} placeholder={t('Projects are being indexed; try again shortly.')} options={projects.map(p=>[rowKey(p),optionLabel(p),!isReady(p)])} onChange={setSelectedKey}/>
       <label>{t('Information request')}</label>
       <textarea value={query} onChange={e=>setQuery(e.target.value)} rows={7} placeholder={t('e.g. Where is authentication implemented?')}/>
       <div className="query-actions"><Button auto type="secondary" loading={busy} disabled={!snapshotID||!query.trim()} onClick={run}>{t('Run retrieval')}</Button></div>
@@ -54,7 +55,7 @@ export function SearchPanel({projects}:{projects:ProjectRow[]}){
     <section className="result-panel">
       {busy?<div className="center"><Loading>{t('Running hybrid retrieval')}</Loading></div>
       :result?<SearchResults result={result}/>
-      :<Empty title={t('No retrieval yet')} text={t('Choose a branch and run a query to inspect ranked context.')}/>}
+      :<Empty icon={Search} title={t('No retrieval yet')} text={t('Choose a branch and run a query to inspect ranked context.')}/>}
     </section>
   </div>
 }

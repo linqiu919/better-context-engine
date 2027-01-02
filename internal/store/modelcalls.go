@@ -17,8 +17,9 @@ import (
 // large, encrypted and kept for a shorter time than the calls.
 
 const (
-	modelCallColumns = `id,operation_id,attempt,kind,purpose,model,host,user_id,project,shared_with,items,dimensions,input_tokens,output_tokens,duration_ms,status,http_status,error,created_at,reasoning_tokens`
+	modelCallColumns = `id,operation_id,attempt,kind,purpose,model,host,user_id,project,shared_with,items,dimensions,input_tokens,output_tokens,duration_ms,status,http_status,error,created_at,reasoning_tokens,cached_tokens,cost`
 	modelCallSelect  = `SELECT ` + modelCallColumns + `,EXISTS(SELECT 1 FROM model_call_bodies b WHERE b.call_id=model_calls.id) FROM model_calls`
+	modelCallSums    = `SELECT count(*),coalesce(sum(input_tokens),0),coalesce(sum(output_tokens),0),coalesce(sum(reasoning_tokens),0),coalesce(sum(cached_tokens),0),count(cost),sum(cost) FROM model_calls`
 
 	// memoryModelCalls is how many calls the in-memory store keeps.
 	memoryModelCalls = 2000
@@ -31,18 +32,24 @@ func modelCallAAD(id string) string { return "model_call:" + id }
 
 func modelCallArgs(c domain.ModelCall) []any {
 	return []any{c.ID, c.OperationID, c.Attempt, c.Kind, c.Purpose, c.Model, c.Host, c.UserID, c.Project, strings.Join(c.SharedWith, ","),
-		c.Items, c.Dimensions, c.InputTokens, c.OutputTokens, c.DurationMS, c.Status, c.HTTPStatus, c.Error, c.CreatedAt, c.ReasoningTokens}
+		c.Items, c.Dimensions, c.InputTokens, c.OutputTokens, c.DurationMS, c.Status, c.HTTPStatus, c.Error, c.CreatedAt, c.ReasoningTokens, c.CachedTokens, c.Cost}
 }
 
 func scanModelCall(row scanner) (domain.ModelCall, error) {
 	var c domain.ModelCall
 	var shared string
 	err := row.Scan(&c.ID, &c.OperationID, &c.Attempt, &c.Kind, &c.Purpose, &c.Model, &c.Host, &c.UserID, &c.Project, &shared,
-		&c.Items, &c.Dimensions, &c.InputTokens, &c.OutputTokens, &c.DurationMS, &c.Status, &c.HTTPStatus, &c.Error, &c.CreatedAt, &c.ReasoningTokens, &c.HasContent)
+		&c.Items, &c.Dimensions, &c.InputTokens, &c.OutputTokens, &c.DurationMS, &c.Status, &c.HTTPStatus, &c.Error, &c.CreatedAt, &c.ReasoningTokens, &c.CachedTokens, &c.Cost, &c.HasContent)
 	if shared != "" {
 		c.SharedWith = strings.Split(shared, ",")
 	}
 	return c, mapSQLError(err)
+}
+
+func scanModelCallTotals(row scanner) (domain.ModelCallTotals, error) {
+	var t domain.ModelCallTotals
+	err := row.Scan(&t.Calls, &t.InputTokens, &t.OutputTokens, &t.ReasoningTokens, &t.CachedTokens, &t.CostCalls, &t.Cost)
+	return t, err
 }
 
 func (c textCipher) sealModelCall(call domain.ModelCall) (string, error) {
@@ -65,9 +72,22 @@ func (c textCipher) openModelCall(id, sealed string) (*domain.ModelCallContent, 
 	return &content, nil
 }
 
-// modelCallQuery builds the listing for a dialect: mark introduces a numbered
-// parameter and find is the function returning a substring's position.
+// modelCallQuery builds the listing for a dialect, see modelCallWhere.
 func modelCallQuery(f domain.ModelCallFilter, mark, find string) (string, []any) {
+	where, args := modelCallWhere(f, mark, find)
+	args = append(args, f.Limit)
+	return fmt.Sprintf(`%s%s ORDER BY created_at DESC,id DESC LIMIT %s%d`, modelCallSelect, where, mark, len(args)), args
+}
+
+func modelCallSumQuery(f domain.ModelCallFilter, mark, find string) (string, []any) {
+	f.BeforeID = ""
+	where, args := modelCallWhere(f, mark, find)
+	return modelCallSums + where, args
+}
+
+// modelCallWhere builds the condition of a filter: mark introduces a numbered
+// parameter and find is the function returning a substring's position.
+func modelCallWhere(f domain.ModelCallFilter, mark, find string) (string, []any) {
 	var where []string
 	var args []any
 	arg := func(v any) string {
@@ -76,6 +96,9 @@ func modelCallQuery(f domain.ModelCallFilter, mark, find string) (string, []any)
 	}
 	if f.UserID != "" {
 		where = append(where, `user_id=`+arg(f.UserID))
+	}
+	if f.Project != "" {
+		where = append(where, `project=`+arg(f.Project))
 	}
 	if f.OperationID != "" {
 		where = append(where, `operation_id=`+arg(f.OperationID))
@@ -106,11 +129,10 @@ func modelCallQuery(f domain.ModelCallFilter, mark, find string) (string, []any)
 	if f.BeforeID != "" {
 		where = append(where, `(created_at,id)<(`+arg(f.BeforeTime)+`,`+arg(f.BeforeID)+`)`)
 	}
-	query := modelCallSelect
-	if len(where) > 0 {
-		query += ` WHERE ` + strings.Join(where, ` AND `)
+	if len(where) == 0 {
+		return "", args
 	}
-	return query + ` ORDER BY created_at DESC,id DESC LIMIT ` + arg(f.Limit), args
+	return ` WHERE ` + strings.Join(where, ` AND `), args
 }
 
 // ---- Postgres ----
@@ -123,7 +145,7 @@ func (p *Postgres) RecordModelCalls(ctx context.Context, calls []domain.ModelCal
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, c := range calls {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO model_calls(`+modelCallColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) ON CONFLICT DO NOTHING`, modelCallArgs(c)...); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO model_calls(`+modelCallColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) ON CONFLICT DO NOTHING`, modelCallArgs(c)...); err != nil {
 			return err
 		}
 		if c.Content == nil {
@@ -156,6 +178,11 @@ func (p *Postgres) ListModelCalls(ctx context.Context, f domain.ModelCallFilter)
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+func (p *Postgres) SumModelCalls(ctx context.Context, f domain.ModelCallFilter) (domain.ModelCallTotals, error) {
+	query, args := modelCallSumQuery(f, "$", "strpos")
+	return scanModelCallTotals(p.db.QueryRowContext(ctx, query, args...))
 }
 
 func (p *Postgres) ModelCallByID(ctx context.Context, id string) (domain.ModelCall, error) {
@@ -230,7 +257,7 @@ func (s *SQLite) RecordModelCalls(ctx context.Context, calls []domain.ModelCall)
 	}
 	return s.write(ctx, func(tx *sql.Tx) error {
 		for i, c := range calls {
-			if _, err := sqliteExec(ctx, tx, `INSERT INTO model_calls(`+modelCallColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20) ON CONFLICT DO NOTHING`, modelCallArgs(c)...); err != nil {
+			if _, err := sqliteExec(ctx, tx, `INSERT INTO model_calls(`+modelCallColumns+`) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22) ON CONFLICT DO NOTHING`, modelCallArgs(c)...); err != nil {
 				return err
 			}
 			if sealed[i] == nil {
@@ -247,6 +274,11 @@ func (s *SQLite) RecordModelCalls(ctx context.Context, calls []domain.ModelCall)
 func (s *SQLite) ListModelCalls(ctx context.Context, f domain.ModelCallFilter) ([]domain.ModelCall, error) {
 	query, args := modelCallQuery(f, "?", "instr")
 	return sqliteList(ctx, s.r, query, args, scanModelCall)
+}
+
+func (s *SQLite) SumModelCalls(ctx context.Context, f domain.ModelCallFilter) (domain.ModelCallTotals, error) {
+	query, args := modelCallSumQuery(f, "?", "instr")
+	return scanModelCallTotals(sqliteQueryRow(ctx, s.r, query, args...))
 }
 
 func (s *SQLite) ModelCallByID(ctx context.Context, id string) (domain.ModelCall, error) {
@@ -323,7 +355,7 @@ func (m *Memory) ListModelCalls(_ context.Context, f domain.ModelCallFilter) ([]
 		if len(out) == f.Limit {
 			break
 		}
-		if f.UserID != "" && c.UserID != f.UserID || f.OperationID != "" && c.OperationID != f.OperationID || f.Kind != "" && c.Kind != f.Kind ||
+		if f.UserID != "" && c.UserID != f.UserID || f.Project != "" && c.Project != f.Project || f.OperationID != "" && c.OperationID != f.OperationID || f.Kind != "" && c.Kind != f.Kind ||
 			f.Status == domain.ModelCallFailed && c.Status == domain.ModelCallOK || f.Status != "" && f.Status != domain.ModelCallFailed && c.Status != f.Status ||
 			!f.Since.IsZero() && c.CreatedAt.Before(f.Since) || !f.Until.IsZero() && !c.CreatedAt.Before(f.Until) ||
 			f.BeforeID != "" && compareModelCalls(c, domain.ModelCall{ID: f.BeforeID, CreatedAt: f.BeforeTime}) >= 0 {
@@ -336,6 +368,27 @@ func (m *Memory) ListModelCalls(_ context.Context, f domain.ModelCallFilter) ([]
 		out = append(out, c)
 	}
 	return out, nil
+}
+
+func (m *Memory) SumModelCalls(ctx context.Context, f domain.ModelCallFilter) (domain.ModelCallTotals, error) {
+	f.BeforeID, f.Limit = "", -1
+	calls, err := m.ListModelCalls(ctx, f)
+	t := domain.ModelCallTotals{Calls: len(calls)}
+	for _, c := range calls {
+		t.InputTokens += int64(c.InputTokens)
+		t.OutputTokens += int64(c.OutputTokens)
+		t.ReasoningTokens += int64(c.ReasoningTokens)
+		t.CachedTokens += int64(c.CachedTokens)
+		if c.Cost != nil {
+			sum := *c.Cost
+			if t.Cost != nil {
+				sum += *t.Cost
+			}
+			t.Cost = &sum
+			t.CostCalls++
+		}
+	}
+	return t, err
 }
 
 func (m *Memory) ModelCallByID(_ context.Context, id string) (domain.ModelCall, error) {

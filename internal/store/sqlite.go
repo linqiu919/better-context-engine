@@ -182,12 +182,18 @@ func sqliteAdd(ctx context.Context, tx *sql.Tx) error {
 		{"announcements", "updated_at", `ALTER TABLE announcements ADD COLUMN updated_at INTEGER`},
 		{"users", "oauth_id", `ALTER TABLE users ADD COLUMN oauth_id TEXT NOT NULL DEFAULT ''`},
 		{"users", "memory_off", `ALTER TABLE users ADD COLUMN memory_off INTEGER NOT NULL DEFAULT 0`},
+		{"users", "seen_version", `ALTER TABLE users ADD COLUMN seen_version TEXT NOT NULL DEFAULT ''`},
+		{"users", "email_unverified", `ALTER TABLE users ADD COLUMN email_unverified INTEGER NOT NULL DEFAULT 0`},
 		{"model_calls", "reasoning_tokens", `ALTER TABLE model_calls ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0`},
+		{"model_calls", "cached_tokens", `ALTER TABLE model_calls ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0`},
+		{"model_calls", "cost", `ALTER TABLE model_calls ADD COLUMN cost REAL`},
 		{"teams", "share_review", `ALTER TABLE teams ADD COLUMN share_review INTEGER NOT NULL DEFAULT 0`},
 		{"user_ace_projects", "protected", `ALTER TABLE user_ace_projects ADD COLUMN protected INTEGER NOT NULL DEFAULT 0`},
 		{"user_ace_projects", "repo_key", `ALTER TABLE user_ace_projects ADD COLUMN repo_key TEXT NOT NULL DEFAULT ''`},
 		{"managed_projects", "team_id", `ALTER TABLE managed_projects ADD COLUMN team_id TEXT NOT NULL DEFAULT ''`},
 		{"api_tokens", "team_id", `ALTER TABLE api_tokens ADD COLUMN team_id TEXT NOT NULL DEFAULT ''`},
+		{"dev_rules", "revision", `ALTER TABLE dev_rules ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`},
+		{"project_memories", "revision", `ALTER TABLE project_memories ADD COLUMN revision INTEGER NOT NULL DEFAULT 0`},
 		{"audit_events", "team_id", `ALTER TABLE audit_events ADD COLUMN team_id TEXT NOT NULL DEFAULT ''`},
 	} {
 		var present int
@@ -419,6 +425,7 @@ CREATE INDEX IF NOT EXISTS team_repos_team_idx ON team_repos(team_id);
 CREATE TABLE IF NOT EXISTS team_repo_keys (team_id TEXT NOT NULL, repo_key TEXT NOT NULL, repo_id TEXT NOT NULL REFERENCES team_repos(id) ON DELETE CASCADE, label TEXT NOT NULL, PRIMARY KEY(team_id,repo_key));
 CREATE INDEX IF NOT EXISTS team_repo_keys_key_idx ON team_repo_keys(repo_key);
 CREATE INDEX IF NOT EXISTS team_repo_keys_repo_idx ON team_repo_keys(repo_id);
+CREATE TABLE IF NOT EXISTS project_usage (owner_id TEXT NOT NULL, project TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner_id,project,day));
 CREATE TABLE IF NOT EXISTS team_usage (team_id TEXT NOT NULL, user_id TEXT NOT NULL, day TEXT NOT NULL, endpoint TEXT NOT NULL, calls INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(team_id,day,user_id,endpoint));
 CREATE TABLE IF NOT EXISTS dev_rules (id TEXT PRIMARY KEY, org_id TEXT NOT NULL DEFAULT 'org_default', scope TEXT NOT NULL, team_id TEXT NOT NULL DEFAULT '', user_id TEXT NOT NULL DEFAULT '', project_key TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, version INTEGER NOT NULL, source_id TEXT NOT NULL DEFAULT '', content TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS dev_rules_team_idx ON dev_rules(team_id) WHERE team_id <> '';
@@ -441,6 +448,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS memory_reviews_running_unique ON memory_review
 CREATE TABLE IF NOT EXISTS memory_suggestions (id TEXT PRIMARY KEY, review_id TEXT NOT NULL REFERENCES memory_reviews(id) ON DELETE CASCADE, team_id TEXT NOT NULL, user_id TEXT NOT NULL, project_key TEXT NOT NULL, action TEXT NOT NULL, memories TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL, decided_by TEXT NOT NULL, decided_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS memory_suggestions_owner_idx ON memory_suggestions(team_id,user_id,status);
 CREATE INDEX IF NOT EXISTS memory_suggestions_review_idx ON memory_suggestions(review_id);
+CREATE TABLE IF NOT EXISTS memory_weekly (team_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (team_id,user_id));
 `
 
 // sqliteSchema keeps Postgres' table and column names. In blobs and the vector

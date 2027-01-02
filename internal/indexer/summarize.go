@@ -163,10 +163,7 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 // callSummaries is the bare model call for n numbered snippets, shared with
 // the settings test.
 func callSummaries(ctx context.Context, cfg EnhanceConfig, prompt string, n int, persistMandatory bool) (parsed []string, finish string, err error) {
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	var response struct {
 		Choices []struct {
 			Message struct {

@@ -26,6 +26,7 @@ const (
 	modelCallPage       = 100
 	modelCallExportPage = 1000
 	modelLogMaxDays     = 3650
+	modelCallSumWait    = 3 * time.Second
 )
 
 type modelCallView struct {
@@ -128,6 +129,26 @@ func (s *Server) listModelCalls(ctx context.Context, f domain.ModelCallFilter, p
 	return calls, next, nil
 }
 
+// modelCallTotals adds up what listModelCalls lists over all pages. The list does
+// not wait long for it: nil when it takes too long, or after the first page.
+func (s *Server) modelCallTotals(ctx context.Context, f domain.ModelCallFilter, values map[string]string) *domain.ModelCallTotals {
+	if f.BeforeID != "" {
+		return nil
+	}
+	keepCalls, _ := indexer.CallLogRetention(values)
+	if oldest := time.Now().Add(-keepCalls); f.Since.Before(oldest) {
+		f.Since = oldest
+	}
+	ctx, cancel := context.WithTimeout(ctx, modelCallSumWait)
+	defer cancel()
+	totals, err := s.store.SumModelCalls(ctx, f)
+	if err != nil {
+		s.logger.Warn("model call totals failed", "error", err)
+		return nil
+	}
+	return &totals
+}
+
 func (s *Server) modelCalls(w http.ResponseWriter, r *http.Request) {
 	f, ok := modelCallFilter(w, r)
 	if !ok {
@@ -153,7 +174,7 @@ func (s *Server) modelCalls(w http.ResponseWriter, r *http.Request) {
 	for i, c := range calls {
 		views[i] = viewModelCall(c, names)
 	}
-	writeJSON(w, 200, map[string]any{"calls": views, "next": next})
+	writeJSON(w, 200, map[string]any{"calls": views, "next": next, "totals": s.modelCallTotals(r.Context(), f, values)})
 }
 
 // myModelCalls lists the caller's own calls, without what concerns the
@@ -177,7 +198,7 @@ func (s *Server) myModelCalls(w http.ResponseWriter, r *http.Request) {
 	for i := range calls {
 		calls[i].Host, calls[i].Error, calls[i].HTTPStatus, calls[i].SharedWith = "", "", 0, nil
 	}
-	writeJSON(w, 200, map[string]any{"calls": calls, "next": next})
+	writeJSON(w, 200, map[string]any{"calls": calls, "next": next, "totals": s.modelCallTotals(r.Context(), f, values)})
 }
 
 // findModelCall loads the call in the path. HasContent and Content follow the
@@ -316,13 +337,17 @@ func (s *Server) exportModelCalls(w http.ResponseWriter, r *http.Request) {
 }
 
 func modelCallCSV(w http.ResponseWriter) (write func(modelCallView) error, finish func()) {
-	return exportCSV(w, []string{"time", "id", "operation_id", "attempt", "kind", "purpose", "model", "host", "username", "project", "shared_with", "items", "dimensions", "input_tokens", "output_tokens", "reasoning_tokens", "duration_ms", "status", "http_status", "error"}, func(c modelCallView) []string {
+	return exportCSV(w, []string{"time", "id", "operation_id", "attempt", "kind", "purpose", "model", "host", "username", "project", "shared_with", "items", "dimensions", "input_tokens", "output_tokens", "reasoning_tokens", "duration_ms", "status", "http_status", "error", "cached_tokens", "cost_usd"}, func(c modelCallView) []string {
 		username := c.Username
 		if c.UserID == "" {
 			username = "background"
 		}
+		cost := ""
+		if c.Cost != nil {
+			cost = strconv.FormatFloat(*c.Cost, 'f', -1, 64)
+		}
 		return []string{c.CreatedAt.UTC().Format(time.RFC3339Nano), c.ID, c.OperationID, strconv.Itoa(c.Attempt), c.Kind, c.Purpose, c.Model, c.Host, username, c.Project, strings.Join(c.SharedWith, " "),
-			strconv.Itoa(c.Items), strconv.Itoa(c.Dimensions), strconv.Itoa(c.InputTokens), strconv.Itoa(c.OutputTokens), strconv.Itoa(c.ReasoningTokens), strconv.FormatInt(c.DurationMS, 10), c.Status, strconv.Itoa(c.HTTPStatus), c.Error}
+			strconv.Itoa(c.Items), strconv.Itoa(c.Dimensions), strconv.Itoa(c.InputTokens), strconv.Itoa(c.OutputTokens), strconv.Itoa(c.ReasoningTokens), strconv.FormatInt(c.DurationMS, 10), c.Status, strconv.Itoa(c.HTTPStatus), c.Error, strconv.Itoa(c.CachedTokens), cost}
 	})
 }
 

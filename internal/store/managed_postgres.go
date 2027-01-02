@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/linqiu919/better-context-engine/internal/domain"
@@ -28,11 +29,26 @@ func scanAPIToken(row interface{ Scan(...any) error }) (domain.APIToken, error) 
 	if err := json.Unmarshal([]byte(projects), &t.ProjectIDs); err != nil {
 		return t, err
 	}
-	if t.ProjectIDs == nil {
+	if t.ProjectIDs == nil || slices.Equal(t.ProjectIDs, everyTeamProject) {
 		t.ProjectIDs = []string{}
 	}
 	t.ExpiresAt, t.LastUsedAt, t.RevokedAt = nullTimePtr(expires), nullTimePtr(used), nullTimePtr(revoked)
 	return t, nil
+}
+
+// everyTeamProject is stored for a team token that reaches every project of the
+// team. Up to v0.5.9 no project listed meant every project of whoever made the
+// token, so going back to it must find something listed.
+var everyTeamProject = []string{"*"}
+
+func storedProjects(t domain.APIToken) []string {
+	if t.TeamID != "" && len(t.ProjectIDs) == 0 {
+		return everyTeamProject
+	}
+	if t.ProjectIDs == nil {
+		return []string{}
+	}
+	return t.ProjectIDs
 }
 
 func nullTimePtr(t sql.NullTime) *time.Time {
@@ -44,17 +60,22 @@ func nullTimePtr(t sql.NullTime) *time.Time {
 }
 
 func (p *Postgres) CreateAPIToken(ctx context.Context, t domain.APIToken) error {
-	if t.ProjectIDs == nil {
-		t.ProjectIDs = []string{}
-	}
 	_, err := p.db.ExecContext(ctx, `INSERT INTO api_tokens(id, owner_id, name, token_prefix, token_hash, scopes, project_ids, expires_at, created_at, team_id)
 		VALUES($1,$2,$3,$4,$5,$6::text[],$7::text[],$8,$9,$10)`,
-		t.ID, t.OwnerID, t.Name, t.TokenPrefix, t.TokenHash, t.Scopes, t.ProjectIDs, t.ExpiresAt, t.CreatedAt, t.TeamID)
+		t.ID, t.OwnerID, t.Name, t.TokenPrefix, t.TokenHash, t.Scopes, storedProjects(t), t.ExpiresAt, t.CreatedAt, t.TeamID)
 	return err
 }
 
 func (p *Postgres) ListAPITokens(ctx context.Context, holderID string) ([]domain.APIToken, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT `+apiTokenColumns+` FROM api_tokens WHERE (team_id=$1 OR (team_id='' AND owner_id=$1)) AND revoked_at IS NULL ORDER BY created_at DESC`, holderID)
+	return p.listTokens(ctx, `(team_id=$1 OR (team_id='' AND owner_id=$1))`, holderID)
+}
+
+func (p *Postgres) ListTeamTokensBy(ctx context.Context, userID string) ([]domain.APIToken, error) {
+	return p.listTokens(ctx, `owner_id=$1 AND team_id<>''`, userID)
+}
+
+func (p *Postgres) listTokens(ctx context.Context, which, id string) ([]domain.APIToken, error) {
+	rows, err := p.db.QueryContext(ctx, `SELECT `+apiTokenColumns+` FROM api_tokens WHERE `+which+` AND revoked_at IS NULL ORDER BY created_at DESC`, id)
 	if err != nil {
 		return nil, err
 	}

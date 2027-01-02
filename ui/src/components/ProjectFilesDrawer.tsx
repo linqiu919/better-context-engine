@@ -11,6 +11,8 @@ import { TextSwap } from './TextSwap'
 import { Pagination } from './Pagination'
 import { LoadError } from './LoadError'
 import { bytes, compact } from '../lib/format'
+import { Select } from './Select'
+import { useEscape } from '../hooks/useEscape'
 
 type SubView = 'dirs' | 'files'
 type FileFilter = 'all' | 'noisy' | 'unembedded'
@@ -54,13 +56,7 @@ export function ProjectFilesDrawer({
     path ??
     `/api/v1/me/ace-projects/${encodeURIComponent(project)}/files${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
-    }
-    document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscape(onClose)
 
   useEffect(() => {
     const ac = new AbortController()
@@ -246,19 +242,15 @@ export function ProjectFilesDrawer({
                       aria-label={t('Filter by path')}
                     />
                   </label>
-                  <select
-                    className="files-select"
+                  <Select<FileFilter>
+                    label={t('Filter files')}
                     value={filter}
-                    aria-label={t('Filter files')}
-                    onChange={e => {
-                      setFilter(e.target.value as FileFilter)
+                    options={[['all', t('All')], ['noisy', t('Redundant')], ['unembedded', t('Pending vectors')]]}
+                    onChange={v => {
+                      setFilter(v)
                       setPage(1)
                     }}
-                  >
-                    <option value="all">{t('All')}</option>
-                    <option value="noisy">{t('Redundant')}</option>
-                    <option value="unembedded">{t('Pending vectors')}</option>
-                  </select>
+                  />
                 </div>
               ) : (
                 <span className="files-bar-hint">{t('Click a directory to inspect its files')}</span>

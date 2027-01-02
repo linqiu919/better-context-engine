@@ -1,10 +1,10 @@
 import { SettingsFrame } from '../components/PageHeader'
 import { Tabs } from '../components/Tabs'
 import { useI18n } from '../i18n'
-import { configPath, configTab, sectionOf, settingsPath } from '../nav'
+import { configPath, configTab, sectionOf, settingsPath, teamSections } from '../nav'
 import type { AuthState, Route } from '../nav'
 import type { Team } from '../types'
-import { MyUsagePage, ProfilePage, SecurityPage, TokensPage } from './AccountPages'
+import { MyUsagePage, ProfilePage, TokensPage } from './AccountPages'
 import { AllProjectsPage } from './AllProjectsPage'
 import { AnalyticsPage } from './AnalyticsPage'
 import { AnnouncementsPage } from './AnnouncementsPage'
@@ -41,7 +41,6 @@ export function SettingsPage({route,auth,team,refresh,onAccount,onTeams,onNaviga
       case'team':return <TeamSettingsPage team={team} auth={auth} onTeams={onTeams} onNavigate={onNavigate}/>
     }
     switch(section){
-      case'security':return <SecurityPage auth={auth} onAccount={onAccount}/>
       case'tokens':return <TokensPage auth={auth} onAccount={onAccount}/>
       case'usage':return tab?<ModelCallsPage key="mine" mine/>:<MyUsagePage admin={auth.user.role==='admin'}/>
       case'users':return <UsersPage/>
@@ -55,7 +54,7 @@ export function SettingsPage({route,auth,team,refresh,onAccount,onTeams,onNaviga
     }
   }
   return <div className={`page-container page-${kind}`}>
-    <SettingsFrame title={t(label)} tabs={tabs&&<Tabs value={tab} label={t(label)} onChange={next=>onNavigate(settingsPath(section,next))} items={tabs.map(([key,name])=>({key,label:t(name)}))}/>}>
+    <SettingsFrame title={t(label)} team={teamSections.some(s=>s.key===section)?team?.name:undefined} tabs={tabs&&<Tabs value={tab} label={t(label)} onChange={next=>onNavigate(settingsPath(section,next))} items={tabs.map(([key,name])=>({key,label:t(name)}))}/>}>
       {page()}
     </SettingsFrame>
   </div>

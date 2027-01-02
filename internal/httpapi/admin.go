@@ -134,11 +134,6 @@ func (s *Server) adminResetQuota(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
-	target, err := s.store.UserByID(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeError(w, 404, "user not found")
-		return
-	}
 	var req struct {
 		Disabled            *bool       `json:"disabled"`
 		Role                domain.Role `json:"role"`
@@ -153,6 +148,21 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		RPMEnhance          *int        `json:"rpm_enhance"`
 	}
 	if !decode(w, r, &req) {
+		return
+	}
+	// Before the account is read: it takes long enough for something else to
+	// change the account.
+	hash := ""
+	if req.Password != "" {
+		var err error
+		if hash, err = auth.HashPassword(req.Password); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
+	target, err := s.store.UserByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, 404, "user not found")
 		return
 	}
 	quotaChanged := false
@@ -210,12 +220,7 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		target.Role = req.Role
 	}
-	if req.Password != "" {
-		hash, err := auth.HashPassword(req.Password)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
+	if hash != "" {
 		target.PasswordHash = hash
 	}
 	oldEmail := target.Email
@@ -230,7 +235,7 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "email already registered")
 			return
 		}
-		target.Email = email
+		target.Email, target.EmailUnverified = email, false
 	}
 	if !s.saveUser(w, r, target) {
 		return
@@ -403,6 +408,10 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		checks = append(s.indexer.TestLanguageModels(ctx, req.Settings), s.indexer.TestQueryHelpers(ctx, req.Settings)...)
 	case "organizer":
+		if err := validateOrganizer(req.Settings); err != nil {
+			writeConfigError(w, err)
+			return
+		}
 		checks = s.indexer.TestOrganizer(ctx, req.Settings)
 	default:
 		writeError(w, 400, "target must be semantic, language or organizer")

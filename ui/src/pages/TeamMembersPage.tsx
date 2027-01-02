@@ -1,10 +1,14 @@
 import { useRef, useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
+import { Loading } from '@geist-ui/core'
+import { Button } from '../components/Button'
 import { RefreshCw, Search, Trash2, UserCheck, UserPlus } from '../icons'
 import { api, jsonBody } from '../api'
 import { isManager, type AuthState } from '../nav'
 import type { Team, TeamInvite, TeamMember, TeamRole, User } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
+import { useCheck } from '../hooks/useCheck'
+import { needChoice } from '../lib/checks'
 import { Avatar } from '../components/Avatar'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { Empty } from '../components/Empty'
@@ -19,7 +23,7 @@ import { InviteModal, TEAM_ROLES, UserSelect, teamApi } from '../components/Team
 import { useFitRows } from '../hooks/useFitRows'
 import { usePaged } from '../hooks/usePaged'
 import { useResource, waiting } from '../hooks/useResource'
-import { formatDate, formatRecent } from '../lib/format'
+import { formatRecent } from '../lib/format'
 
 // TeamMembersPage lists a team's members and, for those who manage it, the
 // open invitations. With users it is part of the platform's team list: an
@@ -39,17 +43,16 @@ export function TeamMembersPage({team,auth,users,onTeams}:{team:Team;auth:AuthSt
   const [adding,setAdding]=useState(false)
   const [pending,setPending]=useState<{kind:'remove'|'transfer';member:TeamMember}|{kind:'withdraw';invite:TeamInvite}|null>(null)
   const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
   const run=async(change:()=>Promise<unknown>)=>{
     if(busy)return
-    setBusy(true);setError('')
+    setBusy(true)
     try{await change();setPending(null);list.reload();invites.reload();void onTeams()}
-    catch(e){setError(t((e as Error).message))}
+    catch(e){toast.error(e)}
     finally{setBusy(false)}
   }
   const member=(m:TeamMember)=>teamApi(team.id,`/members/${encodeURIComponent(m.user_id)}`)
   const setRole=(m:TeamMember,role:TeamRole)=>run(()=>api(member(m),{method:'PATCH',...jsonBody({role})}))
-  const ask=(next:NonNullable<typeof pending>)=>{setError('');setPending(next)}
+  const ask=(next:NonNullable<typeof pending>)=>{setPending(next)}
   // Nobody changes their own role or the owner's; administrators are up to the
   // owner. Leaving is in the team's settings.
   const actions=(m:TeamMember):RowAction[]=>m.role==='owner'||m.user_id===auth.user.id&&!users||!(m.role==='admin'?lead:manage)?[]:[
@@ -67,7 +70,6 @@ export function TeamMembersPage({team,auth,users,onTeams}:{team:Team;auth:AuthSt
     :<PageHeader title={t('Members')} actions={<>
       <label className="table-search compact"><Search size={13}/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder={t('Name or email')} aria-label={t('Name or email')}/></label>{add}</>}/>}
     {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
-    {error&&!pending&&<p className="form-error">{error}</p>}
     <div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Members')}>
       <table className="data-table fixed-table card-table users-table member-table">
         <thead><tr><th>{t('Member')}</th><th>{t('Role')}</th><th>{t('Last used')}</th><th/></tr></thead>
@@ -78,22 +80,22 @@ export function TeamMembersPage({team,auth,users,onTeams}:{team:Team;auth:AuthSt
           <td className="c-act">{items.length>0&&<div className="row-actions"><RowMenu items={items} label={t('Manage')}/></div>}</td>
         </tr>})}</tbody>
       </table>
-      {!visible.length&&<Empty title={t('No matching members.')} text={t('Try a different keyword.')}/>}
+      {!visible.length&&<Empty icon={Search} title={t('No matching members.')} text={t('Try a different keyword.')}/>}
     </div>
     <Pagination total={pager.total} page={pager.page} onChange={pager.setPage} size={pager.size}/>
     {invites.error&&<LoadError error={invites.error} onRetry={invites.reload}/>}
     {!!invites.data?.length&&<Panel title={t('Pending invitations')} flush>
-      {invites.data.map(v=><SettingRow key={v.id} inline label={v.email||t('Anyone with the link')} hint={t('{role}, valid until {time}',{role:t(TEAM_ROLES[v.role]),time:formatDate(v.expires_at,language)})}>
+      {invites.data.map(v=><SettingRow key={v.id} inline label={v.email||t('Anyone with the link')} hint={t('{role}, valid until {time}',{role:t(TEAM_ROLES[v.role]),time:formatRecent(v.expires_at,language)})}>
         <Button auto scale={.7} disabled={busy} onClick={()=>ask({kind:'withdraw',invite:v})}>{t('Withdraw')}</Button></SettingRow>)}
     </Panel>}
     {adding&&(users?<AddMemberModal team={team} users={users.filter(u=>!u.disabled&&!members.some(m=>m.user_id===u.id))} onClose={()=>setAdding(false)} onAdded={()=>{setAdding(false);list.reload();void onTeams()}}/>
       :<InviteModal team={team} lead={lead} onClose={()=>setAdding(false)} onCreated={invites.reload}/>)}
     {pending?.kind==='remove'&&<ConfirmModal title={t('Remove from the team')} target={pending.member.username} text={t('They lose access to the team’s projects right away. Projects and tokens they created for the team stay.')}
-      confirmLabel={t('Remove')} danger busy={busy} error={error} onCancel={()=>setPending(null)} onConfirm={()=>void run(()=>api(member(pending.member),{method:'DELETE'}))}/>}
+      confirmLabel={t('Remove')} danger busy={busy} onCancel={()=>setPending(null)} onConfirm={()=>void run(()=>api(member(pending.member),{method:'DELETE'}))}/>}
     {pending?.kind==='transfer'&&<ConfirmModal title={t('Hand over the team')} target={pending.member.username} text={t('They become the owner, and the previous owner becomes a team administrator.')}
-      confirmLabel={t('Hand over')} busy={busy} error={error} onCancel={()=>setPending(null)} onConfirm={()=>void run(()=>api(teamApi(team.id,'/transfer'),{method:'POST',...jsonBody({user_id:pending.member.user_id})}))}/>}
+      confirmLabel={t('Hand over')} busy={busy} onCancel={()=>setPending(null)} onConfirm={()=>void run(()=>api(teamApi(team.id,'/transfer'),{method:'POST',...jsonBody({user_id:pending.member.user_id})}))}/>}
     {pending?.kind==='withdraw'&&<ConfirmModal title={t('Withdraw the invitation')} target={pending.invite.email||undefined} text={t('Its link stops working right away.')}
-      confirmLabel={t('Withdraw')} danger busy={busy} error={error} onCancel={()=>setPending(null)} onConfirm={()=>void run(()=>api(teamApi(team.id,`/invites/${encodeURIComponent(pending.invite.id)}`),{method:'DELETE'}))}/>}
+      confirmLabel={t('Withdraw')} danger busy={busy} onCancel={()=>setPending(null)} onConfirm={()=>void run(()=>api(teamApi(team.id,`/invites/${encodeURIComponent(pending.invite.id)}`),{method:'DELETE'}))}/>}
   </>
 }
 
@@ -101,9 +103,10 @@ function AddMemberModal({team,users,onClose,onAdded}:{team:Team;users:User[];onC
   const {t}=useI18n()
   const [user,setUser]=useState('')
   const [role,setRole]=useState<TeamRole>('member')
-  return <FormModal title={t('Add member')} target={team.name} submitLabel={t('Add')} disabled={!user} onClose={onClose}
+  const check=useCheck({user:needChoice(t,t('User'),user)})
+  return <FormModal title={t('Add member')} target={team.name} submitLabel={t('Add')} check={check} onClose={onClose}
     onSubmit={async()=>{await api(teamApi(team.id,'/members'),{method:'POST',...jsonBody({user_id:user,role})});onAdded()}}>
-    <UserSelect label={t('User')} users={users} value={user} onChange={setUser}/>
+    <UserSelect label={t('User')} error={check.of('user')} users={users} value={user} onChange={setUser}/>
     <Choice label={t('Role')} value={role} onChange={setRole} options={[['member',t(TEAM_ROLES.member)],['admin',t(TEAM_ROLES.admin)]]}/>
   </FormModal>
 }

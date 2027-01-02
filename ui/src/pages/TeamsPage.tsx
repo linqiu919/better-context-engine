@@ -1,10 +1,15 @@
 import { useState } from 'react'
-import { Button, Input, Loading } from '@geist-ui/core'
+import { Input, Loading } from '@geist-ui/core'
+import { Button } from '../components/Button'
 import { Edit2, Plus, Trash2, Users } from '../icons'
 import { api, jsonBody } from '../api'
 import type { AuthState } from '../nav'
 import type { Team, TeamDetail, User } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
+import { TextField } from '../components/Field'
+import { useCheck } from '../hooks/useCheck'
+import { need, whole } from '../lib/checks'
 import { ConfirmModal } from '../components/ConfirmModal'
 import { Drawer } from '../components/Drawer'
 import { Empty } from '../components/Empty'
@@ -32,14 +37,13 @@ export function TeamsPage({auth,onTeams}:{auth:AuthState;onTeams:()=>Promise<voi
   const [editing,setEditing]=useState<TeamDetail|null>(null)
   const [dissolving,setDissolving]=useState<Team|null>(null)
   const [busy,setBusy]=useState(false)
-  const [error,setError]=useState('')
   const pager=usePaged(list.data||[],15)
   const changed=async()=>{list.reload();await onTeams()}
   const dissolve=async()=>{
     if(!dissolving||busy)return
-    setBusy(true);setError('')
-    try{await api(teamApi(dissolving.id),{method:'DELETE'});setDissolving(null);void changed()}
-    catch(e){setError(t((e as Error).message))}
+    setBusy(true)
+    try{await api(teamApi(dissolving.id),{method:'DELETE'});setDissolving(null);void changed();toast.ok('Team dissolved')}
+    catch(e){toast.error(e)}
     finally{setBusy(false)}
   }
   if(waiting(list,users))return <Loading/>
@@ -48,7 +52,7 @@ export function TeamsPage({auth,onTeams}:{auth:AuthState;onTeams:()=>Promise<voi
   return <>
     <PageHeader title={t('Teams')} actions={<Button auto scale={.7} type="secondary" icon={<Plus/>} onClick={()=>setCreating(true)}>{t('New team')}</Button>}/>
     {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
-    {!list.data.length?<Empty title={t('No teams yet.')} text={t('Members of a team share its cloud projects and repositories.')}/>
+    {!list.data.length?<Empty icon={Users} title={t('No teams yet.')} text={t('Members of a team share its cloud projects and repositories.')}/>
     :<div className="data-table-wrap" role="region" tabIndex={0} aria-label={t('Teams')}>
       <table className="data-table fixed-table card-table teams-table">
         <thead><tr><th>{t('Name')}</th><th>{t('Owner')}</th><th className="num wide-only">{t('Members')}</th><th className="num wide-only">{t('Projects')}</th><th className="num wide-only">{t('Searches, 30 days')}</th><th className="num wide-only">{t('Enhancements, 30 days')}</th><th>{t('Storage')}</th><th/></tr></thead>
@@ -63,7 +67,7 @@ export function TeamsPage({auth,onTeams}:{auth:AuthState;onTeams:()=>Promise<voi
           <td className="c-act"><RowActions items={[
             {label:t('Members'),icon:<Users/>,onAction:()=>setOpened(v.id)},
             {label:t('Edit'),icon:<Edit2/>,onAction:()=>setEditing(v)},
-            {label:t('Dissolve'),icon:<Trash2/>,danger:true,disabled:v.projects>0,title:v.projects>0?t('Delete its cloud projects or move them out first: {n} left.',{n:v.projects}):undefined,onAction:()=>{setError('');setDissolving(v)}},
+            {label:t('Dissolve'),icon:<Trash2/>,danger:true,disabled:v.projects>0,title:v.projects>0?t('Delete its cloud projects or move them out first: {n} left.',{n:v.projects}):undefined,onAction:()=>{setDissolving(v)}},
           ]}/></td>
         </tr>)}</tbody>
       </table>
@@ -72,7 +76,7 @@ export function TeamsPage({auth,onTeams}:{auth:AuthState;onTeams:()=>Promise<voi
     {creating&&<CreateTeamModal users={users.data} me={auth.user.id} onClose={()=>setCreating(false)} onCreated={()=>{setCreating(false);void changed()}}/>}
     {editing&&<EditTeamModal team={editing} onClose={()=>setEditing(null)} onSaved={()=>{setEditing(null);void changed()}}/>}
     {open&&<Drawer title={open.name} onClose={()=>setOpened('')}><div className="drawer-members"><TeamMembersPage team={open} auth={auth} users={users.data} onTeams={changed}/></div></Drawer>}
-    {dissolving&&<ConfirmModal title={t('Dissolve team')} target={dissolving.name} text={t(DISSOLVE_TEXT)} confirmLabel={t('Dissolve')} danger busy={busy} error={error} onCancel={()=>setDissolving(null)} onConfirm={()=>void dissolve()}/>}
+    {dissolving&&<ConfirmModal title={t('Dissolve team')} target={dissolving.name} text={t(DISSOLVE_TEXT)} confirmLabel={t('Dissolve')} danger busy={busy} onCancel={()=>setDissolving(null)} onConfirm={()=>void dissolve()}/>}
   </>
 }
 
@@ -80,10 +84,10 @@ function EditTeamModal({team,onClose,onSaved}:{team:TeamDetail;onClose:()=>void;
   const {t}=useI18n()
   const [name,setName]=useState(team.name)
   const [limit,setLimit]=useState(team.storage_limit_mb?String(team.storage_limit_mb):'')
-  return <FormModal title={t('Edit team')} target={team.name} submitLabel={t('Save')} disabled={!name.trim()} onClose={onClose}
+  const check=useCheck({name:need(t,t('Team name'),name),limit:whole(t,t('Storage limit (MB)'),limit,0,MAX_STORAGE_MB,true)})
+  return <FormModal title={t('Edit team')} target={team.name} submitLabel={t('Save')} check={check} onClose={onClose}
     onSubmit={async()=>{await api(teamApi(team.id),{method:'PATCH',...jsonBody({name,storage_limit_mb:Number(limit)||0})});onSaved()}}>
-    <Input crossOrigin="" width="100%" autoFocus autoComplete="off" maxLength={TEAM_NAME_MAX} value={name} onChange={e=>setName(e.target.value)}>{t('Team name')}</Input>
-    <div><Input crossOrigin="" width="100%" htmlType="number" min={0} max={MAX_STORAGE_MB} placeholder={team.storage_limit_mb?undefined:`${t('Default')} ${team.storage_limit}`} value={limit} onChange={e=>setLimit(e.target.value)}>{t('Storage limit (MB)')}</Input>
-      <p className="modal-hint">{t('Leave blank to use the default for teams.')}</p></div>
+    <TextField autoFocus label={t('Team name')} maxLength={TEAM_NAME_MAX} value={name} onChange={setName} error={check.of('name')}/>
+    <TextField number optional label={t('Storage limit (MB)')} min={0} max={MAX_STORAGE_MB} placeholder={team.storage_limit_mb?undefined:`${t('Default')} ${team.storage_limit}`} value={limit} onChange={setLimit} error={check.of('limit')} hint={t('Leave blank to use the default for teams.')}/>
   </FormModal>
 }

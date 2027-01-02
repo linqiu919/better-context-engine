@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loading } from '@geist-ui/core'
-import { api, setCSRF, setUnauthorizedHandler } from './api'
+import { api, type ApiError, setCSRF, setUnauthorizedHandler } from './api'
 import type { AuthConfig } from './types'
+import { toast } from './components/Toasts'
 import { useI18n } from './i18n'
 import { parsePath, pathOf } from './nav'
 import type { AuthState } from './nav'
@@ -71,7 +72,8 @@ export default function App({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>voi
   // account starts on the overview.
   const signIn=(v:AuthState)=>{setCSRF(v.csrf_token);if(entry==='login'||entry==='register'){history.replaceState(null,'',location.pathname+location.search+'#'+pathOf(wanted.current||{view:'overview'}));setEntry('landing')};setAuth(v)}
   const closeInvite=useCallback(()=>{sessionStorage.removeItem(INVITE_KEY);setInvite('')},[])
-  const logout=async()=>{await api('/api/v1/auth/logout',{method:'POST'}).catch(()=>{});setCSRF('');location.hash='';wanted.current=null;setEntry('landing');setAuth(null)}
+  // Someone who could not be signed out has to know it.
+  const logout=async()=>{try{await api('/api/v1/auth/logout',{method:'POST'})}catch(e){if((e as ApiError).status!==401){toast.error(e);return}};setCSRF('');location.hash='';wanted.current=null;setEntry('landing');setAuth(null)}
   if(loading)return <div className="center"><Loading/></div>
   // Signed-in users can still open '#mcp' / '#skill' (e.g. from the account
   // menu, which opens a new tab): show the public page, not the console.

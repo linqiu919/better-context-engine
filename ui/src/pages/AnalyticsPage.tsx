@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Button, Loading } from '@geist-ui/core'
+import { Loading } from '@geist-ui/core'
+import { Button } from '../components/Button'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from '../api'
 import type { Analytics, AnalyticsHour } from '../types'
@@ -62,12 +63,11 @@ function HourChart({data,kind,dataKey,fmt,label}:{data:AnalyticsPoint[];kind:'ar
     <ResponsiveContainer width="100%" height="100%">
       {kind==='area'?
       <AreaChart data={data} margin={{top:10,right:chartPx(14),left:0,bottom:0}}>
-        <defs><linearGradient id={`fill-${String(dataKey)}`} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="currentColor" stopOpacity={.16}/><stop offset="100%" stopColor="currentColor" stopOpacity={0}/></linearGradient></defs>
         <CartesianGrid stroke="currentColor" strokeOpacity={.07} vertical={false}/>
         <XAxis dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']} tickFormatter={tick} minTickGap={44} {...chartXAxis()}/>
         <YAxis tickFormatter={v=>fmt(Number(v))} width={chartPx(56)} {...chartAxis}/>
         <Tooltip formatter={v=>[fmt(Number(v)),label]} labelFormatter={v=>clock(Number(v),language)} cursor={{stroke:'var(--line-strong)'}} {...chartTooltip}/>
-        <Area type="monotone" dataKey={String(dataKey)} stroke="currentColor" strokeWidth={1.5} fill={`url(#fill-${String(dataKey)})`} dot={false} activeDot={{r:3}} isAnimationActive={false}/>
+        <Area type="linear" dataKey={String(dataKey)} stroke="var(--c1)" strokeWidth={2} fill="var(--c1)" fillOpacity={.09} dot={false} activeDot={{r:3}} isAnimationActive={false}/>
       </AreaChart>
       :
       <BarChart data={data} margin={{top:10,right:chartPx(14),left:0,bottom:0}}>
@@ -75,7 +75,7 @@ function HourChart({data,kind,dataKey,fmt,label}:{data:AnalyticsPoint[];kind:'ar
         <XAxis dataKey="time" type="number" scale="time" domain={['dataMin','dataMax']} tickFormatter={tick} minTickGap={44} {...chartXAxis()}/>
         <YAxis tickFormatter={v=>fmt(Number(v))} width={chartPx(56)} {...chartAxis}/>
         <Tooltip formatter={v=>[fmt(Number(v)),label]} labelFormatter={v=>clock(Number(v),language)} cursor={{fill:'var(--line)',fillOpacity:.35}} {...chartTooltip}/>
-        <Bar dataKey={String(dataKey)} fill="currentColor" fillOpacity={.55} radius={[3,3,0,0]} isAnimationActive={false}/>
+        <Bar dataKey={String(dataKey)} fill="var(--c1)" radius={[3,3,0,0]} isAnimationActive={false}/>
       </BarChart>}
     </ResponsiveContainer>}
   </div></div>

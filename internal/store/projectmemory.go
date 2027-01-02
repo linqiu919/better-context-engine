@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
-	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -17,7 +17,7 @@ import (
 // Project memories, stored like development rules: shared SQL, the text
 // encrypted, whom it belongs to readable for queries.
 
-const memoryColumns = `id,team_id,user_id,project_key,project,branch,status,source,version,share_team,share_state,content,confirmed_at,confirmed_by,created_by,created_at,updated_by,updated_at`
+const memoryColumns = `id,team_id,user_id,project_key,project,branch,status,source,version,share_team,share_state,content,confirmed_at,confirmed_by,created_by,created_at,updated_by,updated_at,revision`
 
 func memoryAAD(id string) string { return "project_memory:" + id }
 
@@ -41,7 +41,7 @@ func (s sharedSQL) scanMemory(row scanner) (domain.ProjectMemory, error) {
 	var m domain.ProjectMemory
 	var sealed string
 	err := row.Scan(&m.ID, &m.TeamID, &m.UserID, &m.ProjectKey, &m.Project, &m.Branch, &m.Status, &m.Source, &m.Version, &m.ShareTeamID, &m.ShareState, &sealed,
-		&m.ConfirmedAt, &m.ConfirmedBy, &m.CreatedBy, &m.CreatedAt, &m.UpdatedBy, &m.UpdatedAt, &m.Uses)
+		&m.ConfirmedAt, &m.ConfirmedBy, &m.CreatedBy, &m.CreatedAt, &m.UpdatedBy, &m.UpdatedAt, &m.Revision, &m.Uses)
 	if err != nil {
 		return m, mapSQLError(err)
 	}
@@ -53,10 +53,7 @@ const memoryQuery = `SELECT ` + memoryColumns + `,(SELECT cast(coalesce(sum(u.us
 
 func (s sharedSQL) ListMemories(ctx context.Context, f domain.MemoryFilter) ([]domain.ProjectMemory, error) {
 	args := []any{usageDay(ruleUseDays)}
-	arg := func(v any) string {
-		args = append(args, v)
-		return fmt.Sprintf("$%d", len(args))
-	}
+	arg := sqlArgs(&args)
 	var who []string
 	if f.UserID != "" {
 		who = append(who, `user_id=`+arg(f.UserID))
@@ -72,11 +69,7 @@ func (s sharedSQL) ListMemories(ctx context.Context, f domain.MemoryFilter) ([]d
 	}
 	query := memoryQuery + ` WHERE (` + strings.Join(who, ` OR `) + `)`
 	if len(f.ProjectKeys) > 0 {
-		var in []string
-		for _, key := range f.ProjectKeys {
-			in = append(in, arg(key))
-		}
-		query += ` AND project_key IN (` + strings.Join(in, `,`) + `)`
+		query += ` AND project_key` + sqlIn(f.ProjectKeys, arg)
 	}
 	if f.ActiveOnly {
 		query += ` AND status='` + domain.MemoryActive + `'`
@@ -98,12 +91,12 @@ func (s sharedSQL) saveMemory(ctx context.Context, c sqlConn, m domain.ProjectMe
 		return err
 	}
 	if m.Version == 1 {
-		_, err = c.exec(ctx, `INSERT INTO project_memories(`+memoryColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-			m.ID, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Branch, m.Status, m.Source, m.Version, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy, m.CreatedBy, m.CreatedAt, m.UpdatedBy, m.UpdatedAt)
+		_, err = c.exec(ctx, `INSERT INTO project_memories(`+memoryColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+			m.ID, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Branch, m.Status, m.Source, m.Version, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy, m.CreatedBy, m.CreatedAt, m.UpdatedBy, m.UpdatedAt, m.Revision+1)
 	} else {
 		var n int64
-		n, err = c.exec(ctx, `UPDATE project_memories SET team_id=$3,user_id=$4,project_key=$5,project=$6,branch=$7,status=$8,version=$9,share_team=$10,share_state=$11,content=$12,confirmed_at=$13,confirmed_by=$14,updated_by=$15,updated_at=$16 WHERE id=$1 AND version=$2`,
-			m.ID, m.Version-1, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Branch, m.Status, m.Version, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy, m.UpdatedBy, m.UpdatedAt)
+		n, err = c.exec(ctx, `UPDATE project_memories SET team_id=$3,user_id=$4,project_key=$5,project=$6,branch=$7,status=$8,version=$9,share_team=$10,share_state=$11,content=$12,confirmed_at=$13,confirmed_by=$14,updated_by=$15,updated_at=$16,revision=revision+1 WHERE id=$1 AND revision=$2`,
+			m.ID, m.Revision, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Branch, m.Status, m.Version, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy, m.UpdatedBy, m.UpdatedAt)
 		err = orMissing(ErrConflict, n, err)
 	}
 	if err != nil {
@@ -128,8 +121,8 @@ func (s sharedSQL) setMemoryState(ctx context.Context, c sqlConn, m domain.Proje
 	if err != nil {
 		return err
 	}
-	n, err := c.exec(ctx, `UPDATE project_memories SET team_id=$3,user_id=$4,project_key=$5,project=$6,status=$7,share_team=$8,share_state=$9,content=$10,confirmed_at=$11,confirmed_by=$12 WHERE id=$1 AND version=$2`,
-		m.ID, m.Version, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Status, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy)
+	n, err := c.exec(ctx, `UPDATE project_memories SET team_id=$3,user_id=$4,project_key=$5,project=$6,status=$7,share_team=$8,share_state=$9,content=$10,confirmed_at=$11,confirmed_by=$12,revision=revision+1 WHERE id=$1 AND revision=$2`,
+		m.ID, m.Revision, m.TeamID, m.UserID, m.ProjectKey, m.Project, m.Status, m.ShareTeamID, m.ShareState, sealed, m.ConfirmedAt, m.ConfirmedBy)
 	if err = orMissing(ErrConflict, n, err); err != nil || !settled {
 		return err
 	}
@@ -140,19 +133,25 @@ func (s sharedSQL) setMemoryState(ctx context.Context, c sqlConn, m domain.Proje
 // deleteTeamMemories drops what a deleted team leaves behind. What waited to be
 // shared with it stays its owner's.
 func deleteTeamMemories(ctx context.Context, c sqlConn, teamID string) error {
-	for _, table := range []string{"project_memories", "memory_reviews"} {
+	for _, table := range []string{"project_memories", "memory_reviews", "memory_weekly"} {
 		if _, err := c.exec(ctx, `DELETE FROM `+table+` WHERE team_id=$1`, teamID); err != nil {
 			return err
 		}
 	}
-	_, err := c.exec(ctx, `UPDATE project_memories SET share_team='',share_state='' WHERE share_team=$1`, teamID)
+	_, err := c.exec(ctx, `UPDATE project_memories SET share_team='',share_state='',revision=revision+1 WHERE share_team=$1`, teamID)
 	return err
 }
 
 func (s sharedSQL) DeleteMemory(ctx context.Context, id string) error {
 	return s.tx(ctx, func(c sqlConn) error {
 		n, err := c.exec(ctx, `DELETE FROM project_memories WHERE id=$1`, id)
-		return orMissing(ErrNotFound, n, err)
+		if err = orMissing(ErrNotFound, n, err); err != nil {
+			return err
+		}
+		// Suggestions about it keep a copy of its text and can neither be applied
+		// nor undone any more.
+		_, err = c.exec(ctx, `DELETE FROM memory_suggestions WHERE memories LIKE $1`, `%"`+id+`"%`)
+		return err
 	})
 }
 
@@ -197,13 +196,10 @@ func (s sharedSQL) flagMemory(ctx context.Context, c sqlConn, f domain.MemoryFla
 func (s sharedSQL) MemoryFlags(ctx context.Context, ids []string) ([]domain.MemoryFlag, error) {
 	out := []domain.MemoryFlag{}
 	for part := range slices.Chunk(ids, 500) {
-		args, in := []any{}, []string{}
-		for _, id := range part {
-			args = append(args, id)
-			in = append(in, fmt.Sprintf("$%d", len(args)))
-		}
+		var args []any
+		in := sqlIn(part, sqlArgs(&args))
 		flags, err := sqlList(ctx, s.conn(), `SELECT f.memory_id,f.user_id,coalesce(u.username,''),f.verdict,f.note,f.created_at FROM project_memory_flags f LEFT JOIN users u ON u.id=f.user_id
-			WHERE f.memory_id IN (`+strings.Join(in, `,`)+`) ORDER BY f.created_at,f.user_id`, args, func(row scanner) (domain.MemoryFlag, error) {
+			WHERE f.memory_id`+in+` ORDER BY f.created_at,f.user_id`, args, func(row scanner) (domain.MemoryFlag, error) {
 			var f domain.MemoryFlag
 			var sealed string
 			err := row.Scan(&f.MemoryID, &f.UserID, &f.Username, &f.Verdict, &sealed, &f.CreatedAt)
@@ -223,12 +219,9 @@ func (s sharedSQL) MemoryFlags(ctx context.Context, ids []string) ([]domain.Memo
 func (s sharedSQL) MemoryVectors(ctx context.Context, model string, ids []string) (map[string][]float32, error) {
 	out := map[string][]float32{}
 	for part := range slices.Chunk(ids, 500) {
-		args, in := []any{model}, []string{}
-		for _, id := range part {
-			args = append(args, id)
-			in = append(in, fmt.Sprintf("$%d", len(args)))
-		}
-		err := s.conn().rows(ctx, `SELECT memory_id,vec FROM project_memory_vectors WHERE model=$1 AND memory_id IN (`+strings.Join(in, `,`)+`)`, args, func(row scanner) error {
+		args := []any{model}
+		in := sqlIn(part, sqlArgs(&args))
+		err := s.conn().rows(ctx, `SELECT memory_id,vec FROM project_memory_vectors WHERE model=$1 AND memory_id`+in, args, func(row scanner) error {
 			var key string
 			var raw []byte
 			if err := row.Scan(&key, &raw); err != nil {
@@ -248,15 +241,16 @@ func (s sharedSQL) MemoryVectors(ctx context.Context, model string, ids []string
 	return out, nil
 }
 
-func (s sharedSQL) PutMemoryVectors(ctx context.Context, model string, vectors map[string][]float32) error {
+func (s sharedSQL) PutMemoryVectors(ctx context.Context, model string, vectors []domain.MemoryVector) error {
 	return s.tx(ctx, func(c sqlConn) error {
-		for id, vec := range vectors {
-			raw := make([]byte, 0, len(vec)*4)
-			for _, v := range vec {
-				raw = binary.LittleEndian.AppendUint32(raw, math.Float32bits(v))
+		for _, v := range vectors {
+			raw := make([]byte, 0, len(v.Vec)*4)
+			for _, x := range v.Vec {
+				raw = binary.LittleEndian.AppendUint32(raw, math.Float32bits(x))
 			}
-			if _, err := c.exec(ctx, `INSERT INTO project_memory_vectors(memory_id,model,vec) SELECT id,$2,$3 FROM project_memories WHERE id=$1
-				ON CONFLICT(memory_id) DO UPDATE SET model=excluded.model,vec=excluded.vec`, id, model, raw); err != nil {
+			// A memory reworded in the meantime waits for the vector of its new text.
+			if _, err := c.exec(ctx, `INSERT INTO project_memory_vectors(memory_id,model,vec) SELECT id,$2,$3 FROM project_memories WHERE id=$1 AND version=$4
+				ON CONFLICT(memory_id) DO UPDATE SET model=excluded.model,vec=excluded.vec`, v.ID, model, raw, v.Version); err != nil {
 				return err
 			}
 		}
@@ -264,10 +258,10 @@ func (s sharedSQL) PutMemoryVectors(ctx context.Context, model string, vectors m
 	})
 }
 
-func (s sharedSQL) ArchiveStaleMemories(ctx context.Context, before time.Time) (int64, error) {
+func (s sharedSQL) ArchiveStaleMemories(ctx context.Context, before, waiting time.Time) (int64, error) {
 	var n int64
 	err := s.tx(ctx, func(c sqlConn) (err error) {
-		n, err = c.exec(ctx, `UPDATE project_memories SET status='archived' WHERE status='active' AND team_id='' AND confirmed_by='agent' AND confirmed_at<$1`, before)
+		n, err = c.exec(ctx, `UPDATE project_memories SET status='archived',revision=revision+1 WHERE status IN ('active','pending') AND team_id='' AND confirmed_by='agent' AND (confirmed_at<$1 OR status='pending' AND source='agent' AND confirmed_at<$2)`, before, waiting)
 		return err
 	})
 	return n, err
@@ -334,7 +328,7 @@ func (m *Memory) SaveMemory(_ context.Context, v domain.ProjectMemory) error {
 
 func (m *Memory) canSave(v domain.ProjectMemory) bool {
 	n, ok := m.notes[v.ID]
-	return ok == (v.Version > 1) && (!ok || n.memory.Version == v.Version-1)
+	return ok == (v.Version > 1) && (!ok || n.memory.Revision == v.Revision)
 }
 
 // saveNote stores a version that canSave; callers hold m.mu.
@@ -344,7 +338,7 @@ func (m *Memory) saveNote(v domain.ProjectMemory) {
 		n = &memoryNote{uses: map[string]int64{}}
 		m.notes[v.ID] = n
 	}
-	v.Uses = 0
+	v.Uses, v.Revision = 0, v.Revision+1
 	n.memory, n.flags, n.vec = v, map[string]domain.MemoryFlag{}, nil
 	n.versions = append(n.versions, domain.MemoryVersion{MemoryContent: v.MemoryContent, Version: v.Version, ChangedBy: v.UpdatedBy, CreatedAt: v.UpdatedAt})
 }
@@ -352,20 +346,31 @@ func (m *Memory) saveNote(v domain.ProjectMemory) {
 func (m *Memory) SetMemoryState(_ context.Context, v domain.ProjectMemory, settled bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	n, ok := m.notes[v.ID]
-	if !ok || n.memory.Version != v.Version {
+	if !m.canSetState(v) {
 		return ErrConflict
 	}
-	v.Uses = 0
+	m.setNoteState(v, settled)
+	return nil
+}
+
+func (m *Memory) canSetState(v domain.ProjectMemory) bool {
+	n, ok := m.notes[v.ID]
+	return ok && n.memory.Revision == v.Revision
+}
+
+// setNoteState stores what canSetState; callers hold m.mu.
+func (m *Memory) setNoteState(v domain.ProjectMemory, settled bool) {
+	n := m.notes[v.ID]
+	v.Uses, v.Revision = 0, v.Revision+1
 	n.memory = v
 	if settled {
 		n.flags = map[string]domain.MemoryFlag{}
 	}
-	return nil
 }
 
 // deleteTeamMemories is the counterpart of the SQL one; callers hold m.mu.
 func (m *Memory) deleteTeamMemories(teamID string) {
+	delete(m.weekly, domain.MemoryOwner{TeamID: teamID})
 	for id, r := range m.reviews {
 		if r.TeamID == teamID {
 			m.dropReview(id)
@@ -376,6 +381,7 @@ func (m *Memory) deleteTeamMemories(teamID string) {
 			delete(m.notes, id)
 		} else if n.memory.ShareTeamID == teamID {
 			n.memory.ShareTeamID, n.memory.ShareState = "", ""
+			n.memory.Revision++
 		}
 	}
 }
@@ -387,6 +393,9 @@ func (m *Memory) DeleteMemory(_ context.Context, id string) error {
 		return ErrNotFound
 	}
 	delete(m.notes, id)
+	maps.DeleteFunc(m.suggestions, func(_ string, v *domain.MemorySuggestion) bool {
+		return slices.ContainsFunc(v.Memories, func(e domain.MemoryEdition) bool { return e.ID == id })
+	})
 	return nil
 }
 
@@ -456,25 +465,27 @@ func (m *Memory) MemoryVectors(_ context.Context, model string, ids []string) (m
 	return out, nil
 }
 
-func (m *Memory) PutMemoryVectors(_ context.Context, model string, vectors map[string][]float32) error {
+func (m *Memory) PutMemoryVectors(_ context.Context, model string, vectors []domain.MemoryVector) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for id, vec := range vectors {
-		if n, ok := m.notes[id]; ok {
-			n.model, n.vec = model, vec
+	for _, v := range vectors {
+		if n, ok := m.notes[v.ID]; ok && n.memory.Version == v.Version {
+			n.model, n.vec = model, v.Vec
 		}
 	}
 	return nil
 }
 
-func (m *Memory) ArchiveStaleMemories(_ context.Context, before time.Time) (int64, error) {
+func (m *Memory) ArchiveStaleMemories(_ context.Context, before, waiting time.Time) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var count int64
 	for _, n := range m.notes {
 		v := &n.memory
-		if v.Status == domain.MemoryActive && v.TeamID == "" && v.ConfirmedBy == domain.MemoryFromAgent && v.ConfirmedAt.Before(before) {
+		if (v.Status == domain.MemoryActive || v.Status == domain.MemoryPending) && v.TeamID == "" && v.ConfirmedBy == domain.MemoryFromAgent &&
+			(v.ConfirmedAt.Before(before) || v.Status == domain.MemoryPending && v.Source == domain.MemoryFromAgent && v.ConfirmedAt.Before(waiting)) {
 			v.Status = domain.MemoryArchived
+			v.Revision++
 			count++
 		}
 	}

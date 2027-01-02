@@ -2,12 +2,13 @@ import { createContext, useContext, useState } from 'react'
 import { createPortal } from 'react-dom'
 
 // SettingsFrame draws the title and tabs of a settings section right away;
-// the page inside only adds its actions to them.
+// the page inside only adds its actions to them. team names the team a section
+// of its settings is about.
 const Frame=createContext<{slot:HTMLElement|null}|null>(null)
-export function SettingsFrame({title,tabs,children}:{title:string;tabs?:React.ReactNode;children:React.ReactNode}){
+export function SettingsFrame({title,team,tabs,children}:{title:string;team?:string;tabs?:React.ReactNode;children:React.ReactNode}){
   const [slot,setSlot]=useState<HTMLElement|null>(null)
   return <>
-    <div className={`page-header compact${tabs?' with-tabs':''}`}><div className="page-header-copy"><h1>{title}</h1></div><div className="page-actions" ref={setSlot}/>{tabs}</div>
+    <div className={`page-header compact${tabs?' with-tabs':''}`}><div className="page-header-copy"><h1>{title}</h1>{team&&<span className="header-team" title={team}>{team}</span>}</div><div className="page-actions" ref={setSlot}/>{tabs}</div>
     <Frame.Provider value={{slot}}>{children}</Frame.Provider>
   </>
 }
