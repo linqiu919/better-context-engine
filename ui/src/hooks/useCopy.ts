@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { toast } from '../components/Toasts'
 
 // fallbackCopy writes text via a temporary offscreen textarea and
 // document.execCommand('copy') so copying still works on self-hosted HTTP
@@ -57,7 +58,7 @@ async function writeClipboard(text:string):Promise<boolean>{
 }
 
 // useCopy writes text to the clipboard and flips `copied` for 1.6s so the
-// caller can swap its button label/icon; clipboard failures are swallowed.
+// caller can swap its button label/icon; a failure is said in a toast.
 // A repeat copy restarts the 1.6s window and the timer dies with the caller.
 export function useCopy():[boolean,(text:string)=>Promise<void>]{
   const [copied,setCopied]=useState(false)
@@ -68,7 +69,7 @@ export function useCopy():[boolean,(text:string)=>Promise<void>]{
       setCopied(true)
       window.clearTimeout(timer.current)
       timer.current=window.setTimeout(()=>setCopied(false),1600)
-    }
+    }else toast.error('Could not copy. Select the text and copy it by hand.')
   }
   return [copied,copy]
 }

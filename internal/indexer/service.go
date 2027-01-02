@@ -172,6 +172,8 @@ type Service struct {
 
 	tfCache         tfLRU
 	queryEmbedCache queryLRU[[]float32]
+	ruleVectorCache queryLRU[[]float32]
+	memoryChecks    queryLRU[MemoryCheck]
 	expansions      expansionPool
 	enhancements    enhancePool
 
@@ -182,6 +184,8 @@ type Service struct {
 	settingsMu    sync.Mutex
 	settingsCache map[string]string
 	settingsExp   time.Time
+
+	calls *callLog // every model request, see calllog.go
 
 	lowBalance atomic.Pointer[balanceHook] // see OnLowBalance
 
@@ -196,11 +200,13 @@ const settingsCacheTTL = 5 * time.Second
 func New(st store.Store, broker *events.Broker, defaults ModelDefaults) *Service {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	s := &Service{store: st, events: broker, defaults: defaults, embedding: map[string]bool{}, embedRejected: map[string]bool{}, embedWake: make(chan struct{}, 1), embedWrites: make(chan struct{}, embedWriteConcurrency), stopCtx: stopCtx, stopCancel: stopCancel, tfCache: tfLRU{max: max(0, defaults.TFCacheMB) << 20}}
+	s.calls = newCallLog(st, s.cachedSettings)
 	s.embedBacklog.Store(true)
 	return s
 }
 
-// Close cancels background work and waits for it until ctx expires.
+// Close cancels background work, waits for it and stores the rest of the model
+// call log, until ctx expires.
 func (s *Service) Close(ctx context.Context) {
 	s.expansions.mu.Lock()
 	s.enhancements.mu.Lock()
@@ -216,6 +222,11 @@ func (s *Service) Close(ctx context.Context) {
 	case <-done:
 	case <-ctx.Done():
 	}
+	// Storing the log is quick, and must not fail because the rest used up the
+	// time.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	s.calls.close(ctx)
 }
 
 func (s *Service) cachedSettings(ctx context.Context) map[string]string {
@@ -481,7 +492,7 @@ func (s *Service) SyncRepository(ctx context.Context, repo domain.Repository, re
 		job.Stage = domain.StageEmbedding
 		_ = s.store.UpdateJob(ctx, job)
 		s.events.Publish("index.progress", job)
-		go s.finishEmbedding(repo.ID, job, names, cfg, start)
+		go s.finishEmbedding(repo.ID, repo.Name, job, names, cfg, start)
 		return job, nil
 	}
 	s.completeJob(ctx, repo.ID, job, start, nil)
@@ -503,11 +514,11 @@ func (s *Service) completeJob(ctx context.Context, repoID string, job domain.Ind
 	s.events.Publish("index.completed", job)
 }
 
-func (s *Service) finishEmbedding(repoID string, job domain.IndexJob, blobNames []string, cfg EmbeddingConfig, start time.Time) {
+func (s *Service) finishEmbedding(repoID, project string, job domain.IndexJob, blobNames []string, cfg EmbeddingConfig, start time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	embedStart := time.Now()
-	_, err := s.embedMissing(ctx, cfg, blobNames)
+	_, err := s.embedMissing(WithOperation(ctx, NewOperation("", project)), cfg, blobNames)
 	s.wakeBackfill(err)
 	job.EmbeddingMS = time.Since(embedStart).Milliseconds()
 	s.completeJob(ctx, repoID, job, start, err)
@@ -522,8 +533,8 @@ func (s *Service) finishEmbedding(repoID string, job domain.IndexJob, blobNames 
 }
 
 // EnsureEmbeddingsAsync backfills vectors for blobs uploaded outside a sync
-// job (the BCE batch-upload path).
-func (s *Service) EnsureEmbeddingsAsync(blobNames []string) {
+// job (the BCE batch-upload path). project is only for the model call log.
+func (s *Service) EnsureEmbeddingsAsync(project string, blobNames []string) {
 	if len(blobNames) == 0 {
 		return
 	}
@@ -534,7 +545,7 @@ func (s *Service) EnsureEmbeddingsAsync(blobNames []string) {
 		if !cfg.enabled() {
 			return
 		}
-		_, err := s.embedMissing(ctx, cfg, blobNames)
+		_, err := s.embedMissing(WithOperation(ctx, NewOperation("", project)), cfg, blobNames)
 		s.wakeBackfill(err)
 	}()
 }
@@ -620,7 +631,7 @@ func (s *Service) drainMissingEmbeddings() {
 			cancel()
 			return
 		}
-		done, err := s.embedMissing(ctx, cfg, names)
+		done, err := s.embedMissing(WithOperation(ctx, NewOperation("", "")), cfg, names)
 		cancel()
 		// Without progress or error, all that is left is held by other workers
 		// or refused by the provider.
@@ -756,8 +767,10 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 	if enh := s.enhanceConfig(ctx); enh.summariesEnabled() {
 		applySummaries(s.summarizeChunks(ctx, enh, pending, texts, blobPath))
 	}
+	sent := make([]sentCode, len(pending))
 	for i, c := range pending {
 		texts[i] = embedDocText(blobPath[c.BlobName], c, texts[i])
+		sent[i] = sentCode{texts[i], []domain.CodeRef{chunkRef(blobPath[c.BlobName], c)}}
 	}
 	// Embed and commit in independent concurrent groups: a deadline or API
 	// error near the end of a big backlog batch must not discard vectors
@@ -777,12 +790,13 @@ func (s *Service) embedMissing(ctx context.Context, cfg EmbeddingConfig, blobNam
 			end = len(pending)
 		}
 		group, groupTexts := pending[start:end], texts[start:end]
+		gctx := withSentCode(ctx, sent[start:end])
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(group []domain.Chunk, groupTexts []string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			vectors, rejected, err := embedInputs(ctx, cfg, groupTexts, "document", false)
+			vectors, rejected, err := embedInputs(gctx, cfg, groupTexts, "document", false)
 			puts := make([]domain.ChunkEmbedding, 0, len(group))
 			for i, c := range group {
 				if rejected[i] {
@@ -1041,6 +1055,7 @@ func (s *Service) SearchBlobNamesWithFilter(ctx context.Context, query string, n
 	// accounting (missing = referenced but never uploaded), since skipping
 	// most blobs is now intentional, and hands over the query-embed channel
 	// it started so the pipeline reuses the same embedding call.
+	ctx = startOperation(ctx)
 	begin := time.Now()
 	ghostBlobs := 0
 	if filter.Active() {
@@ -1205,6 +1220,7 @@ func (s *Service) SearchRepository(ctx context.Context, repoID, query string, ma
 // SearchRepositoryWithFilter mirrors SearchRepository with an optional
 // stateless path filter applied before retrieval.
 func (s *Service) SearchRepositoryWithFilter(ctx context.Context, repoID, query string, maxOutput int, filter SearchFilter) (SearchResponse, error) {
+	ctx = startOperation(ctx)
 	files, err := s.store.RepositoryFiles(ctx, repoID)
 	if err != nil {
 		return SearchResponse{}, err
@@ -1812,7 +1828,7 @@ func (s *Service) semanticRank(ctx context.Context, q queryEmbedResult, candidat
 			}
 		}
 		// The background does the rest, unless a worker already is.
-		s.EnsureEmbeddingsAsync(slices.Collect(maps.Keys(blobs)))
+		s.EnsureEmbeddingsAsync(operationFrom(ctx).projectName(), slices.Collect(maps.Keys(blobs)))
 		inlineMS = time.Since(inlineStart).Seconds() * 1000
 	}
 	if len(scores) == 0 {
@@ -1973,14 +1989,15 @@ func (s *Service) embedCandidatesNow(ctx context.Context, cfg EmbeddingConfig, m
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			texts := make([]string, len(batch))
+			texts, sent := make([]string, len(batch)), make([]sentCode, len(batch))
 			for i, c := range batch {
 				// Inline embeds cannot wait for the summarizer, but the free
 				// path+symbol enrichment (plus any summary already persisted)
 				// keeps them in the same document shape as background vectors.
 				texts[i] = embedDocText(c.path, c.chunk, c.content)
+				sent[i] = sentCode{texts[i], []domain.CodeRef{chunkRef(c.path, c.chunk)}}
 			}
-			vectors, _, _ := embedInputs(work, cfg, texts, "document", false)
+			vectors, _, _ := embedInputs(withSentCode(work, sent), cfg, texts, "document", false)
 			results <- result{n, batch, vectors}
 			// The answer needs the vectors, not the rows: storing them must not
 			// hold it up.

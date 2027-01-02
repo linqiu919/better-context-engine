@@ -28,6 +28,7 @@ type enhanceCall struct {
 	done chan struct{}
 	text string
 	err  error
+	op   *Operation // for the call log
 }
 
 // enhanceKey is a digest, so prompts and chat history are not retained. The
@@ -37,7 +38,7 @@ func (s *Service) enhanceKey(ctx context.Context, cfg EnhanceConfig, snapshotID,
 	raw, _ := json.Marshal([]any{
 		snapshotID, s.RetrievalConfigFingerprint(ctx),
 		cfg.URL, cfg.Model, cfg.Providers, cfg.Reasoning, cfg.EnhancerOverrides,
-		history, prompt,
+		history, prompt, rulesFrom(ctx), memoriesFrom(ctx),
 	})
 	digest := sha256.Sum256(raw)
 	return string(digest[:])
@@ -50,6 +51,9 @@ func (s *Service) enhanceKey(ctx context.Context, cfg EnhanceConfig, snapshotID,
 // context; only a missing configuration or a failing chat model returns an
 // error.
 func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws WorkspaceMeta, prompt string, history []ChatTurn) (string, error) {
+	if operationFrom(ctx) == nil {
+		ctx = WithOperation(ctx, NewOperation(userID, ws.Name))
+	}
 	cfg := s.enhanceConfig(ctx)
 	snapshot, err := s.contextSnapshot(ctx, userID, ws)
 	if err != nil {
@@ -73,7 +77,7 @@ func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws Workspace
 	}
 	call := p.active[key]
 	if call == nil {
-		call = &enhanceCall{done: make(chan struct{})}
+		call = &enhanceCall{done: make(chan struct{}), op: operationFrom(ctx).part()}
 		if p.active == nil {
 			p.active = make(map[string]*enhanceCall)
 		}
@@ -82,7 +86,9 @@ func (s *Service) EnhancePrompt(ctx context.Context, userID string, ws Workspace
 		s.bgWG.Add(1)
 		// Others may be waiting for this run, so it must survive its first
 		// caller going away.
-		go s.runEnhance(context.WithoutCancel(ctx), key, call, cfg, snapshot, prompt, history)
+		go s.runEnhance(WithOperation(context.WithoutCancel(ctx), call.op), key, call, cfg, snapshot, prompt, history)
+	} else {
+		call.op.Share(userID)
 	}
 	p.mu.Unlock()
 	select {

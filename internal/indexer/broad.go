@@ -203,10 +203,7 @@ func (s *Service) startDecompose(ctx context.Context, query string) <-chan []str
 
 // callDecompose is the bare model call, shared with the settings test.
 func callDecompose(ctx context.Context, cfg EnhanceConfig, query string, persistMandatory bool) (subs []string, finish string, err error) {
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	var response struct {
 		Choices []struct {
 			Message struct {
@@ -223,7 +220,7 @@ func callDecompose(ctx context.Context, cfg EnhanceConfig, query string, persist
 	}
 	// Hybrid models burn the whole budget on <think> and return empty
 	// content otherwise, which silently kills sub-query decomposition.
-	if err := cfg.postQuery(ctx, url, body, &response, persistMandatory); err != nil {
+	if err := cfg.postQuery(ctx, purposeDecompose, url, body, &response, persistMandatory); err != nil {
 		return nil, "", err
 	}
 	if len(response.Choices) == 0 {

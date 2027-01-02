@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"bytes"
+	"cmp"
 	"container/list"
 	"context"
 	"encoding/json"
@@ -45,6 +46,9 @@ type EmbeddingConfig struct {
 	// line of background work.
 	search  bool
 	balance balanceHook
+	log     *callLog
+	attempt int    // of the request being sent, for the log
+	purpose string // for the log, when the kind of texts does not tell it
 }
 
 // EmbeddingDimensionsFields lists the accepted JSON field names for requesting
@@ -135,7 +139,7 @@ func (s *Service) embeddingConfig(ctx context.Context) EmbeddingConfig {
 	if !isTrial(ctx) {
 		cfg.limiter, cfg.share = &s.embedLimiter, &s.embedShare
 	}
-	cfg.balance = s.balanceHook(ctx)
+	cfg.balance, cfg.log = s.balanceHook(ctx), s.calls
 	return cfg
 }
 
@@ -415,13 +419,14 @@ func embedBatch(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind 
 			return nil, err
 		}
 		// The slot goes back before waiting for texts others are embedding.
-		vectors, missing, err := share.request(ctx, cfg, inputs, search, func(texts []string) (vectors [][]float32, err error) {
+		cfg.attempt = try
+		vectors, missing, err := share.request(ctx, cfg, inputs, search, func(ctx context.Context, texts []string) (vectors [][]float32, err error) {
 			switch {
 			case len(texts) == 0:
 				cfg.limiter.release(cfg, grant, nil, true)
 				return nil, nil
 			case strings.EqualFold(cfg.Provider, "ollama"):
-				vectors, err = embedOllama(ctx, cfg, grant.key, texts)
+				vectors, err = embedOllama(ctx, cfg, grant.key, texts, kind)
 			default:
 				vectors, err = embedOpenAI(ctx, cfg, grant.key, texts, kind)
 			}
@@ -453,12 +458,28 @@ func embedBatch(ctx context.Context, cfg EmbeddingConfig, inputs []string, kind 
 	}
 }
 
-func embedOllama(ctx context.Context, cfg EmbeddingConfig, key string, inputs []string) ([][]float32, error) {
+// embedCall describes an embedding request to the call log.
+func embedCall(cfg EmbeddingConfig, inputs int, kind string, dims func() int) callMeta {
+	purpose := purposeCode
+	if kind == "query" {
+		purpose = purposeQuery
+	}
+	purpose = cmp.Or(cfg.purpose, purpose)
+	return callMeta{log: cfg.log, kind: callEmbedding, purpose: purpose, model: cfg.Model, attempt: cfg.attempt, items: inputs, dims: dims}
+}
+
+func embedOllama(ctx context.Context, cfg EmbeddingConfig, key string, inputs []string, kind string) ([][]float32, error) {
 	var response struct {
 		Embeddings [][]float32 `json:"embeddings"`
 	}
 	url := strings.TrimSuffix(cfg.URL, "/") + "/api/embed"
-	err := postJSON(ctx, url, key, map[string]any{"model": cfg.Model, "input": inputs}, &response)
+	call := embedCall(cfg, len(inputs), kind, func() int {
+		if len(response.Embeddings) == 0 {
+			return 0
+		}
+		return len(response.Embeddings[0])
+	})
+	err := postJSON(ctx, call, url, key, map[string]any{"model": cfg.Model, "input": inputs}, &response)
 	cfg.balance.check(err, "embedding", cfg.URL, cfg.Model, key)
 	if err != nil {
 		return nil, err
@@ -473,10 +494,7 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, key string, inputs []
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
 	}
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	body := map[string]any{"model": cfg.Model, "input": inputs}
 	// Asymmetric retrieval providers can opt in to receiving input_type
 	// ("query" / "document") via settings; off by default because strict
@@ -489,7 +507,13 @@ func embedOpenAI(ctx context.Context, cfg EmbeddingConfig, key string, inputs []
 	if d := cfg.requestDimensions(); d > 0 {
 		body[NormalizeEmbeddingDimensionsField(cfg.DimensionsField)] = d
 	}
-	err := postJSON(ctx, url+"/embeddings", key, body, &response)
+	call := embedCall(cfg, len(inputs), kind, func() int {
+		if len(response.Data) == 0 {
+			return 0
+		}
+		return len(response.Data[0].Embedding)
+	})
+	err := postJSON(ctx, call, url+"/embeddings", key, body, &response)
 	cfg.balance.check(err, "embedding", cfg.URL, cfg.Model, key)
 	if err != nil {
 		return nil, err
@@ -613,8 +637,8 @@ func (c EnhanceConfig) applyChatOptions(body map[string]any, url string, r Reaso
 // postQuery serves the search-time helpers (query expansion and
 // decomposition). They keep their own overrides, independent of the enhancer
 // and summary ones. url is the /v1 base.
-func (c EnhanceConfig) postQuery(ctx context.Context, url string, body map[string]any, output any, persistMandatory bool) error {
-	return c.postChatWithPolicy(ctx, url, body, output, reasoningOff, c.QueryOverrides, persistMandatory)
+func (c EnhanceConfig) postQuery(ctx context.Context, purpose, url string, body map[string]any, output any, persistMandatory bool) error {
+	return c.postChatWithPolicy(ctx, purpose, url, body, output, reasoningOff, c.QueryOverrides, persistMandatory)
 }
 
 type httpClientKey struct{}
@@ -631,18 +655,20 @@ func httpClientFrom(ctx context.Context) *http.Client {
 }
 
 func (c EnhanceConfig) postEnhance(ctx context.Context, url string, body map[string]any, output any) error {
-	return c.postChatWithPolicy(ctx, url, body, output, c.Reasoning, c.EnhancerOverrides, true)
+	return c.postChatWithPolicy(ctx, purposeEnhance, url, body, output, c.Reasoning, c.EnhancerOverrides, true)
 }
 
-func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, url string, body map[string]any, output any, r Reasoning, rawOverrides string, persistMandatory bool) error {
+func (c EnhanceConfig) postChatWithPolicy(ctx context.Context, purpose, url string, body map[string]any, output any, r Reasoning, rawOverrides string, persistMandatory bool) error {
 	overrides, err := ParseChatOverrides(rawOverrides)
 	if err != nil {
 		return err
 	}
 	model, _ := body["model"].(string)
+	call := callMeta{log: c.log, kind: callLLM, purpose: purpose, model: model}
 	post := func() error {
 		key := c.apiKey()
-		err := postJSON(ctx, url+"/chat/completions", key, body, output)
+		call.attempt++
+		err := postJSON(ctx, call, url+"/chat/completions", key, body, output)
 		c.balance.check(err, "language", c.URL, model, key)
 		return err
 	}
@@ -684,12 +710,14 @@ func ParseProviderList(raw string) []string {
 
 // postJSON is the shared HTTP client for all model backends (embedding,
 // reranker, enhancer). A non-empty apiKey is sent as a Bearer token so cloud
-// platforms (SiliconFlow, OpenAI, ...) work; local servers ignore the header.
-func postJSON(ctx context.Context, url, apiKey string, input, output any) error {
-	return postJSONWithClient(ctx, httpClientFrom(ctx), url, apiKey, input, output)
+// platforms (SiliconFlow, OpenAI, ...) work, or as call.auth puts it; local
+// servers ignore the header.
+// Every request it sends goes to the call log, described by call.
+func postJSON(ctx context.Context, call callMeta, url, apiKey string, input, output any) error {
+	return postJSONWithClient(ctx, httpClientFrom(ctx), call, url, apiKey, input, output)
 }
 
-func postJSONWithClient(ctx context.Context, client *http.Client, url, apiKey string, input, output any) error {
+func postJSONWithClient(ctx context.Context, client *http.Client, call callMeta, url, apiKey string, input, output any) (err error) {
 	raw, err := json.Marshal(input)
 	if err != nil {
 		return err
@@ -699,20 +727,30 @@ func postJSONWithClient(ctx context.Context, client *http.Client, url, apiKey st
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if apiKey != "" {
+	if call.auth != nil {
+		call.auth(req.Header, apiKey)
+	} else if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
+	record, status := call.begin(ctx, url, apiKey, raw), 0
+	defer func() { record.finish(status, err) }()
 	res, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer res.Body.Close()
+	status = res.StatusCode
 	if res.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(res.Body, errorBodyBytes))
+		record.refused(body)
 		return &modelHTTPError{StatusCode: res.StatusCode, Status: res.Status, Body: strings.TrimSpace(string(body)), RetryAfter: parseRetryAfter(res.Header.Get("Retry-After"))}
 	}
 	var head bodyHead
-	if err := json.NewDecoder(io.TeeReader(io.LimitReader(res.Body, maxModelResponseBytes), &head)).Decode(output); err != nil {
+	var seen io.Writer = &head
+	if record != nil {
+		seen = io.MultiWriter(&head, record)
+	}
+	if err := json.NewDecoder(io.TeeReader(io.LimitReader(res.Body, maxModelResponseBytes), seen)).Decode(output); err != nil {
 		return err
 	}
 	return head.refusal(res)

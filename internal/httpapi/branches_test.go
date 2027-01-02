@@ -162,14 +162,14 @@ func TestDeleteBranchIndex(t *testing.T) {
 	}
 
 	// The sibling still answers once the background purge is done.
-	s.bgWG.Add(-2) // autoPurgeLoop and gitSyncLoop run until Close
+	s.bgWG.Add(-3) // autoPurgeLoop, gitSyncLoop and weeklyReviewLoop run until Close
 	s.bgWG.Wait()
-	s.bgWG.Add(2)
+	s.bgWG.Add(3)
 	if text := search(ann, "app", "main", mainBlobs); !bytes.Contains([]byte(text), []byte("auth.go")) {
 		t.Fatalf("main lost its content: %q", text)
 	}
 
-	events, err := st.ListAudit(t.Context(), 50, 0)
+	events, err := st.ListAudit(t.Context(), domain.AuditFilter{Limit: 50})
 	if err != nil {
 		t.Fatal(err)
 	}

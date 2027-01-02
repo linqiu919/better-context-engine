@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -50,7 +52,8 @@ func (s *Server) currentBCEToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"token": user.BCEToken})
+	// A token can exist without its text, which is then no longer readable.
+	writeJSON(w, 200, map[string]any{"token": user.BCEToken, "exists": user.BCETokenHash != ""})
 }
 
 func (s *Server) myBCEProjects(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +115,22 @@ func (s *Server) serveSnapshotFiles(w http.ResponseWriter, r *http.Request, snap
 // deleteMyBCEProject purges one project row; ?branch= selects the row of a
 // git-aware client (empty for rows archived without branch tracking).
 func (s *Server) deleteMyBCEProject(w http.ResponseWriter, r *http.Request) {
-	err := s.removeBCEProject(r.Context(), currentUser(r), r.PathValue("name"), r.URL.Query().Get("branch"), nil, nil)
+	user := currentUser(r)
+	s.deleteBCEProject(w, r, user, user.ID, nil)
+}
+
+// adminDeleteBCEProject purges a project row of any user.
+func (s *Server) adminDeleteBCEProject(w http.ResponseWriter, r *http.Request) {
+	owner, err := s.store.UserByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err, "user not found", "")
+		return
+	}
+	s.deleteBCEProject(w, r, currentUser(r), owner.ID, map[string]any{"owner": owner.Username})
+}
+
+func (s *Server) deleteBCEProject(w http.ResponseWriter, r *http.Request, by domain.User, ownerID string, meta map[string]any) {
+	err := s.removeBCEProject(r.Context(), by, ownerID, r.PathValue("name"), r.URL.Query().Get("branch"), nil, meta)
 	if errors.Is(err, store.ErrNotFound) {
 		writeError(w, 404, "project not found")
 		return
@@ -150,28 +168,28 @@ func (s *Server) setBCEProjectProtection(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// removeBCEProject deletes one of the user's project rows and refunds its
+// removeBCEProject deletes one of the owner's project rows and refunds its
 // share of today's upload volume. Only the row removal happens before it
 // returns; the snapshot/blob cascade, which takes seconds on large workspaces,
 // finishes in the background. allow, when given, may refuse the deletion; it
 // runs under the lock, so what it checked still holds when the row goes.
-func (s *Server) removeBCEProject(ctx context.Context, user domain.User, name, branch string, allow func() error, meta map[string]any) error {
-	snapID, err := s.detachBCEProject(ctx, user.ID, name, branch, allow)
+func (s *Server) removeBCEProject(ctx context.Context, by domain.User, ownerID, name, branch string, allow func() error, meta map[string]any) error {
+	snapID, err := s.detachBCEProject(ctx, ownerID, name, branch, allow)
 	if err != nil {
 		return err
 	}
 	label := domain.BCEProjectLabel(name, branch)
-	s.audit(ctx, user, "ace_project.delete", "ace_project", label, "success", meta)
+	s.audit(ctx, by, "ace_project.delete", "ace_project", label, "success", meta)
 	if s.stopCtx.Err() == nil {
 		s.bgWG.Add(1)
 		go func() {
 			defer s.bgWG.Done()
 			start := time.Now()
-			if err := s.indexer.PurgeBCESnapshot(s.stopCtx, user.ID, snapID); err != nil {
-				s.logger.Warn("ace project purge", "user", user.Username, "project", label, "error", err)
+			if err := s.indexer.PurgeBCESnapshot(s.stopCtx, ownerID, snapID); err != nil {
+				s.logger.Warn("ace project purge", "user", by.Username, "project", label, "error", err)
 				return
 			}
-			s.logger.Info("ace project purge", "user", user.Username, "project", label, "duration_ms", time.Since(start).Milliseconds())
+			s.logger.Info("ace project purge", "user", by.Username, "project", label, "duration_ms", time.Since(start).Milliseconds())
 		}()
 	}
 	return nil
@@ -265,11 +283,18 @@ func (s *Server) batchUpload(w http.ResponseWriter, r *http.Request) {
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "ingest_bytes", Value: rawBytes, Timestamp: now})
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "ingest_blobs", Value: float64(len(req.Blobs)), Timestamp: now})
 	}
-	s.indexer.EnsureEmbeddingsAsync(names)
+	fresh := []string{}
+	for _, name := range names {
+		if !held[name] {
+			fresh = append(fresh, name)
+		}
+	}
+	s.noteUploads(r.Context(), currentUser(r).ID, fresh)
+	s.indexer.EnsureEmbeddingsAsync(req.ProjectName, names)
 	// Restricted tokens push managed projects only; they never create the
 	// MCP placeholder row a project_name would otherwise announce.
 	if restrictedGrant(r) == nil {
-		s.indexer.EnsurePendingBCEProject(r.Context(), currentUser(r).ID, workspaceMeta(req.ProjectName, req.Git))
+		s.indexer.EnsurePendingBCEProject(r.Context(), currentUser(r).ID, workspaceMeta(r, req.ProjectName, req.Git))
 	}
 	s.recordBCEUsage(r, "upload", int64(len(names)))
 	s.noteStoredBytes(r, incoming)
@@ -284,8 +309,8 @@ type gitMeta struct {
 	Worktree bool   `json:"worktree"`
 }
 
-func workspaceMeta(name string, git *gitMeta) indexer.WorkspaceMeta {
-	ws := indexer.WorkspaceMeta{Name: name}
+func workspaceMeta(r *http.Request, name string, git *gitMeta) indexer.WorkspaceMeta {
+	ws := indexer.WorkspaceMeta{Name: name, RepoKey: requestRepoKey(r)}
 	if git != nil {
 		ws.Git, ws.Branch, ws.Worktree = true, git.Branch, git.Worktree
 	}
@@ -300,8 +325,30 @@ const maxMissingProbe = 50000
 // ones referenced by one of their own project snapshots. Upload accounting
 // and the missing-blob probe share it so what a client is told to skip is
 // exactly what it is not charged for.
+//
+// What the caller's teams store counts too: publishing a new version of a team
+// project then sends only what changed.
 func (s *Server) heldBlobNames(r *http.Request, names []string) (map[string]bool, error) {
-	return s.store.UserHeldBlobNames(r.Context(), currentUser(r).ID, names)
+	ctx, userID := r.Context(), currentUser(r).ID
+	held, err := s.store.UserHeldBlobNames(ctx, userID, names)
+	if err != nil || len(held) == len(names) {
+		return held, err
+	}
+	teams, err := s.store.ListTeams(ctx, userID, false)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range teams {
+		if t.Projects == 0 {
+			continue
+		}
+		shared, err := s.store.UserHeldBlobNames(ctx, t.ID, names)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(held, shared)
+	}
+	return held, nil
 }
 
 // blobsMissing tells a client which of its content-addressed blob names it
@@ -421,7 +468,7 @@ func (s *Server) checkpointBlobs(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceRPM(w, r, "checkpoint", s.userQuotaSettings(r.Context(), currentUser(r)).RPMUpload, "checkpoint") {
 		return
 	}
-	newCheckpointID, blobNames, resolveMS, archiveMS, ok := s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(req.ProjectName, req.Git))
+	newCheckpointID, blobNames, resolveMS, archiveMS, ok := s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(r, req.ProjectName, req.Git))
 	if !ok {
 		return
 	}
@@ -488,22 +535,30 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var blobs []string
 	var resolveMS, archiveMS int64
+	projectName := req.ProjectName
+	var project domain.ManagedProject
 	if projectID != "" {
-		project, snapshot, ok := s.managedSnapshot(w, r, projectID)
-		if !ok {
+		var snapshot domain.Snapshot
+		if project, snapshot, ok = s.managedSnapshot(w, r, projectID); !ok {
 			refund()
 			return
 		}
-		checkpointID, blobs = snapshot.ID, snapshot.BlobNames
+		checkpointID, blobs, projectName = snapshot.ID, snapshot.BlobNames, project.Name
 		ident = map[string]any{"project_id": project.ID, "snapshot_id": snapshot.ID, "commit": project.Commit}
 	} else {
 		var ok bool
-		checkpointID, blobs, resolveMS, archiveMS, ok = s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(req.ProjectName, req.Git))
+		checkpointID, blobs, resolveMS, archiveMS, ok = s.advanceCheckpoint(w, r, checkpointID, req.Blobs, workspaceMeta(r, req.ProjectName, req.Git))
 		if !ok {
 			refund()
 			return
 		}
 		ident["checkpoint_id"] = checkpointID
+	}
+	rules, memories := s.findRules(r, project, req.ProjectName, req.InformationRequest), s.findMemories(r, project, req.ProjectName, req.InformationRequest)
+	// The rules and memories are the caller's, so they are added to what is
+	// cached and shared.
+	complete := func(files []string, spans []indexer.CodeSpan, retrieval string) string {
+		return s.withMemories(r, memories, searched{req.InformationRequest, spans, nil, checkpointID, blobs, workspaceMeta(r, "", req.Git).Branch}, s.withRules(r, rules, req.InformationRequest, files, retrieval))
 	}
 	// Same workspace content + same question + same output cap + same model
 	// settings = same answer: any file or model change misses naturally.
@@ -514,7 +569,9 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		// 1/0 sample is what the analytics hit-rate and QPS curves read.
 		_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 1, Timestamp: time.Now()})
 		s.recordBCEUsage(r, "retrieval", entry.Tokens)
-		writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": entry.Formatted, "retrieval_status": retrievalStatus{Cached: true}}))
+		s.recordTeamUsage(r, "retrieval", project)
+		s.recordProjectSearch(r, projectName, project)
+		writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": complete(entry.Files, entry.Spans, entry.Formatted), "retrieval_status": retrievalStatus{Cached: true}}))
 		return
 	}
 	_ = s.store.RecordMetric(r.Context(), domain.MetricPoint{Scope: "ace", Name: "search_cache_hit", Value: 0, Timestamp: time.Now()})
@@ -522,15 +579,26 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 	// so disconnected followers release their goroutines immediately, while
 	// the shared leader run carries a bounded timeout independent of the
 	// leader's request cancellation.
+	op := indexer.NewOperation(currentUser(r).ID, projectName)
+	running, joined := s.searchOps.LoadOrStore(cacheKey, op)
+	if joined {
+		running.(*indexer.Operation).Share(currentUser(r).ID)
+	} else {
+		defer s.searchOps.CompareAndDelete(cacheKey, op)
+	}
 	ch := s.searchGroup.DoChan(cacheKey, func() (any, error) {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 20*time.Second)
 		defer cancel()
+		// The run that was joined may have ended just before this one began.
+		s.searchOps.Store(cacheKey, op)
+		defer s.searchOps.CompareAndDelete(cacheKey, op)
+		sctx = indexer.WithOperation(sctx, op)
 		result, err := s.indexer.SearchBlobNamesWithFilter(sctx, req.InformationRequest, blobs, maxOutput, filter)
 		if err != nil {
 			return nil, err
 		}
 		if !result.Degraded && !result.Incomplete && result.MissingBlobs == 0 && result.FormattedRetrieval != "" {
-			s.searchCachePut(sctx, cacheKey, searchCacheEntry{Formatted: result.FormattedRetrieval, Tokens: int64(result.TokenEstimate)})
+			s.searchCachePut(sctx, cacheKey, searchCacheEntry{Formatted: result.FormattedRetrieval, Tokens: int64(result.TokenEstimate), Files: hitFiles(result), Spans: hitSpans(result)})
 		}
 		return result, nil
 	})
@@ -565,7 +633,9 @@ func (s *Server) bceSearch(w http.ResponseWriter, r *http.Request) {
 		"fuse_ms", result.Stages.FuseMS, "relate_ms", result.Stages.RelateMS, "tail_ms", result.Stages.TailMS,
 		"budget_left_ms", result.Stages.BudgetLeftMS)
 	s.recordBCEUsage(r, "retrieval", int64(result.TokenEstimate))
-	writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": result.FormattedRetrieval, "retrieval_status": newRetrievalStatus(result)}))
+	s.recordTeamUsage(r, "retrieval", project)
+	s.recordProjectSearch(r, projectName, project)
+	writeJSON(w, 200, withIdent(ident, map[string]any{"formatted_retrieval": complete(hitFiles(result), hitSpans(result), result.FormattedRetrieval), "retrieval_status": newRetrievalStatus(result)}))
 }
 
 // retrievalStatus is the machine-readable side of a retrieval answer, added
@@ -649,16 +719,33 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ws := workspaceMeta(req.ProjectName, req.Git)
+	ws, projectName := workspaceMeta(r, req.ProjectName, req.Git), req.ProjectName
+	var project domain.ManagedProject
 	if projectID != "" {
-		_, snapshot, ok := s.managedSnapshot(w, r, projectID)
-		if !ok {
+		var snapshot domain.Snapshot
+		if project, snapshot, ok = s.managedSnapshot(w, r, projectID); !ok {
 			refund()
 			return
 		}
-		ws = indexer.WorkspaceMeta{SnapshotID: snapshot.ID}
+		ws, projectName = indexer.WorkspaceMeta{SnapshotID: snapshot.ID}, project.Name
 	}
-	text, err := s.indexer.EnhancePrompt(r.Context(), currentUser(r).ID, ws, prompt, req.ChatHistory)
+	ctx := indexer.WithOperation(r.Context(), indexer.NewOperation(currentUser(r).ID, projectName))
+	// The rewritten prompt has to respect the rules; the agent itself still
+	// gets them with its first search.
+	memories := s.findMemories(r, project, req.ProjectName, prompt)
+	if found := <-s.findRules(r, project, req.ProjectName, prompt); len(found.rules) > 0 {
+		ctx = indexer.WithRules(ctx, indexer.RenderRules(indexer.SelectRules(found.rules, indexer.RuleTask{Text: prompt, Topics: found.topics}), nil))
+	}
+	if found := <-memories; len(found.memories) > 0 {
+		ranked := indexer.RankMemories(found.memories, indexer.MemoryTask{Text: prompt, Close: found.closeness})
+		ranked = ranked[:min(len(ranked), 10)]
+		checking, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		checks := s.indexer.CheckMemories(checking, s.indexer.CurrentSnapshot(checking, currentUser(r).ID, ws), nil, ranked, false)
+		cancel()
+		fit, _ := indexer.FitMemories(ranked, checks, false)
+		ctx = indexer.WithMemories(ctx, indexer.RenderMemories(fit, checks, ws.Branch, nil, nil))
+	}
+	text, err := s.indexer.EnhancePrompt(ctx, currentUser(r).ID, ws, prompt, req.ChatHistory)
 	if err != nil {
 		refund()
 		if errors.Is(err, indexer.ErrEnhancerNotConfigured) {
@@ -669,6 +756,7 @@ func (s *Server) promptEnhance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordBCEUsage(r, "enhance", int64(len(text)/4))
+	s.recordTeamUsage(r, "enhance", project)
 	writeJSON(w, 200, map[string]any{"text": text, "enhanced": true})
 }
 
@@ -695,20 +783,28 @@ func (s *Server) adminBCEUsage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	names := map[string]string{}
+	byID := map[string]domain.User{}
 	if users, err := s.store.ListUsers(r.Context()); err == nil {
 		for _, u := range users {
-			names[u.ID] = u.Username
+			byID[u.ID] = u
+		}
+	}
+	teamNames := map[string]string{}
+	if teams, err := s.store.ListTeams(r.Context(), "", true); err == nil {
+		for _, t := range teams {
+			teamNames[t.ID] = t.Name
 		}
 	}
 	for i := range rows {
+		user, known := byID[rows[i].UserID]
 		switch {
 		case rows[i].UserID == "":
 			rows[i].Username = "shared-token"
-		case names[rows[i].UserID] != "":
-			rows[i].Username = names[rows[i].UserID]
+		case known:
+			rows[i].Username, rows[i].AvatarURL = user.Username, s.withAvatar(r.Context(), user).AvatarURL
 		default:
-			rows[i].Username = rows[i].UserID
+			// Calls made with a team's token count toward the team.
+			rows[i].Username = cmp.Or(teamNames[rows[i].UserID], rows[i].UserID)
 		}
 	}
 	daily, err := s.store.BCEUsageDaily(r.Context(), "", days)

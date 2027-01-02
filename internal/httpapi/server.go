@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -25,6 +26,7 @@ import (
 	"github.com/linqiu919/better-context-engine/internal/identity"
 	"github.com/linqiu919/better-context-engine/internal/indexer"
 	"github.com/linqiu919/better-context-engine/internal/store"
+	"github.com/linqiu919/better-context-engine/internal/version"
 	webassets "github.com/linqiu919/better-context-engine/web"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
@@ -54,6 +56,7 @@ type Server struct {
 	loginFails     map[string]failEntry
 	regCodes       map[string]regCodeEntry
 	passkeyData    map[string]webauthn.SessionData
+	recentUploads  map[string]recentUploads // by user
 	redis          *redis.Client
 	cacheCipher    cipher.AEAD
 	redisDownUntil time.Time
@@ -79,6 +82,9 @@ type Server struct {
 	// checkpoint + query + output cap + model fingerprint) into one pipeline
 	// run whose result all callers share.
 	searchGroup singleflight.Group
+	// searchOps are the operations of the runs in searchGroup, for the model
+	// call log: whoever joins one is noted as a recipient.
+	searchOps sync.Map
 
 	// deleteMu serializes project detach + storage-delta refund so concurrent
 	// deletes by one user cannot double-refund today's upload_bytes counter.
@@ -87,6 +93,10 @@ type Server struct {
 	// tokenTouched throttles last_used_at writes of restricted API tokens:
 	// token ID -> time of the last recorded use.
 	tokenTouched sync.Map
+
+	ruleSessions ruleSessions
+	// memoryEmbedding is set while memories get their vectors.
+	memoryEmbedding atomic.Bool
 
 	// configJobs holds the tuning runs and daily limits of the MCP
 	// configuration tools (configtune.go).
@@ -97,6 +107,19 @@ type Server struct {
 	notifyMu    sync.Mutex
 	notifyQuiet map[string]*notifyState
 	notifyEdit  sync.Mutex
+
+	// The latest releases read from the public release pages, and the client
+	// version each user last connected with (updates.go).
+	releaseMu     sync.Mutex
+	serverRelease release
+	clientRelease release
+	clientsSeen   sync.Map
+	// examplePassword remembers the last check of adminExamplePassword.
+	examplePassword atomic.Pointer[examplePasswordCheck]
+
+	// avatarOrder is each account's place in order of creation (avatars.go).
+	avatarMu    sync.Mutex
+	avatarOrder map[string]int
 
 	// gitWake signals the single-concurrency remote Git sync worker.
 	gitWake chan struct{}
@@ -126,6 +149,7 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 		loginFails:     map[string]failEntry{},
 		regCodes:       map[string]regCodeEntry{},
 		passkeyData:    map[string]webauthn.SessionData{},
+		recentUploads:  map[string]recentUploads{},
 		passkeys:       newPasskeys(cfg.PublicURL),
 		cacheCipher:    searchCacheCipher(cfg.EncryptionKey),
 		redis:          newRedisClient(cfg.RedisAddr, cfg.RedisPassword, cfg.RedisDB),
@@ -163,6 +187,14 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	mux.Handle("POST /projects/{id}/publish", s.bceRoute(domain.ScopeIngest, s.publishManagedProject))
 	mux.Handle("POST /agents/codebase-retrieval", s.bceRoute(domain.ScopeSearch, s.bceSearch))
 	mux.Handle("POST /prompt-enhancer", s.bceRoute(domain.ScopeSearch, s.promptEnhance))
+	mux.Handle("POST /rules/load", s.bceRoute(domain.ScopeSearch, s.loadRules))
+	mux.Handle("POST /rules/save", s.bceRoute(domain.ScopeIngest, s.saveAgentRule))
+	mux.Handle("POST /memories/save", s.bceRoute(domain.ScopeIngest, s.saveAgentMemory))
+	mux.Handle("POST /memories/flag", s.bceRoute(domain.ScopeIngest, s.flagAgentMemory))
+	mux.Handle("POST /memories/remove", s.bceRoute(domain.ScopeIngest, s.removeAgentMemory))
+	mux.Handle("POST /memories/import", s.bceRoute(domain.ScopeIngest, s.importMemories))
+	mux.Handle("POST /memories/organize", s.bceRoute(domain.ScopeIngest, s.organizeFromTerminal))
+	mux.Handle("GET /features", s.bceRoute(domain.ScopeSearch, s.features))
 	mux.Handle("/mcp", s.bceRoute(domain.ScopeConfigRead, s.newMCPHandler()))
 	// Remote Git webhooks authenticate via per-project HMAC/token and must stay
 	// outside /api/v1 Session and CSRF middleware.
@@ -172,6 +204,9 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/me", s.me)
 	api.HandleFunc("PATCH /api/v1/me/settings", s.updateMySettings)
 	api.HandleFunc("PUT /api/v1/me/email", s.changeMyEmail)
+	api.HandleFunc("PUT /api/v1/me/password", s.changeMyPassword)
+	api.HandleFunc("DELETE /api/v1/me/sessions", s.signOutOthers)
+	api.HandleFunc("POST /api/v1/me/news-seen", s.newsSeen)
 	api.HandleFunc("GET /api/v1/me/passkeys", s.myPasskeys)
 	api.HandleFunc("POST /api/v1/me/passkeys/options", s.passkeyOptions)
 	api.HandleFunc("POST /api/v1/me/passkeys", s.createPasskey)
@@ -193,8 +228,61 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/me/managed-projects/{id}/sync-runs", s.managedGitSyncRuns)
 	api.HandleFunc("GET /api/v1/me/managed-projects/{id}/files", s.managedProjectFiles)
 	api.HandleFunc("DELETE /api/v1/me/managed-projects/{id}", s.deleteManagedProject)
+	api.HandleFunc("PUT /api/v1/me/managed-projects/{id}/team", s.moveManagedProject)
+	api.HandleFunc("GET /api/v1/teams", s.listTeams)
+	api.HandleFunc("POST /api/v1/teams", s.createTeam)
+	api.HandleFunc("GET /api/v1/teams/{id}", s.getTeam)
+	api.HandleFunc("PATCH /api/v1/teams/{id}", s.updateTeam)
+	api.HandleFunc("DELETE /api/v1/teams/{id}", s.deleteTeam)
+	api.HandleFunc("GET /api/v1/teams/{id}/members", s.teamMembers)
+	api.HandleFunc("POST /api/v1/teams/{id}/members", s.adminOnly(s.addTeamMember))
+	api.HandleFunc("PATCH /api/v1/teams/{id}/members/{user}", s.updateTeamMember)
+	api.HandleFunc("DELETE /api/v1/teams/{id}/members/{user}", s.removeTeamMember)
+	api.HandleFunc("POST /api/v1/teams/{id}/transfer", s.transferTeam)
+	api.HandleFunc("GET /api/v1/teams/{id}/invites", s.teamInvites)
+	api.HandleFunc("POST /api/v1/teams/{id}/invites", s.createTeamInvite)
+	api.HandleFunc("DELETE /api/v1/teams/{id}/invites/{invite}", s.deleteTeamInvite)
+	api.HandleFunc("GET /api/v1/teams/{id}/repos", s.teamRepos)
+	api.HandleFunc("POST /api/v1/teams/{id}/repos", s.createTeamRepo)
+	api.HandleFunc("DELETE /api/v1/teams/{id}/repos/{repo}", s.deleteTeamRepo)
+	api.HandleFunc("POST /api/v1/teams/{id}/repos/{repo}/keys", s.addTeamRepoKey)
+	api.HandleFunc("GET /api/v1/teams/{id}/api-tokens", s.teamAPITokens)
+	api.HandleFunc("POST /api/v1/teams/{id}/api-tokens", s.createTeamAPIToken)
+	api.HandleFunc("DELETE /api/v1/teams/{id}/api-tokens/{token}", s.revokeTeamAPIToken)
+	api.HandleFunc("GET /api/v1/teams/{id}/usage", s.teamUsage)
+	api.HandleFunc("GET /api/v1/teams/{id}/project-usage", s.teamProjectUsage)
+	api.HandleFunc("GET /api/v1/teams/{id}/audit", s.teamAudit)
+	api.HandleFunc("GET /api/v1/teams/{id}/audit/export", s.exportTeamAudit)
+	api.HandleFunc("GET /api/v1/rules", s.listRules)
+	api.HandleFunc("POST /api/v1/rules", s.createRule)
+	api.HandleFunc("GET /api/v1/rules/files", s.ruleFiles)
+	api.HandleFunc("GET /api/v1/rules/sources", s.ruleSources)
+	api.HandleFunc("POST /api/v1/rules/try", s.tryRules)
+	api.HandleFunc("POST /api/v1/rules/import", s.importRules)
+	api.HandleFunc("POST /api/v1/rules/import/parse", s.parseRules)
+	api.HandleFunc("GET /api/v1/rules/{id}", s.getRule)
+	api.HandleFunc("PATCH /api/v1/rules/{id}", s.updateRule)
+	api.HandleFunc("DELETE /api/v1/rules/{id}", s.deleteRule)
+	api.HandleFunc("GET /api/v1/memories", s.listMemories)
+	api.HandleFunc("POST /api/v1/memories", s.createMemory)
+	api.HandleFunc("GET /api/v1/memories/reviews", s.listMemoryReviews)
+	api.HandleFunc("POST /api/v1/memories/reviews", s.startMemoryReview)
+	api.HandleFunc("PUT /api/v1/memories/weekly", s.setWeeklyReview)
+	api.HandleFunc("POST /api/v1/memories/suggestions/decide", s.decideSuggestions)
+	api.HandleFunc("POST /api/v1/memories/suggestions/undo", s.undoSuggestions)
+	api.HandleFunc("GET /api/v1/memories/{id}", s.getMemory)
+	api.HandleFunc("PATCH /api/v1/memories/{id}", s.updateMemory)
+	api.HandleFunc("DELETE /api/v1/memories/{id}", s.deleteMemory)
+	api.HandleFunc("POST /api/v1/memories/{id}/status", s.setMemoryStatus)
+	api.HandleFunc("POST /api/v1/memories/{id}/share", s.shareMemory)
+	api.HandleFunc("POST /api/v1/memories/{id}/flag", s.flagMemory)
+	api.HandleFunc("POST /api/v1/rules/{id}/status", s.setRuleStatus)
+	api.HandleFunc("POST /api/v1/invites/preview", s.previewInvite)
+	api.HandleFunc("POST /api/v1/invites/accept", s.acceptInvite)
 	api.HandleFunc("GET /api/v1/me/auto-purge/preview", s.autoPurgePreview)
 	api.HandleFunc("GET /api/v1/me/ace-usage", s.myBCEUsage)
+	api.HandleFunc("GET /api/v1/me/project-usage", s.myProjectUsage)
+	api.HandleFunc("GET /api/v1/me/model-calls", s.myModelCalls)
 	api.HandleFunc("GET /api/v1/me/quota", s.meQuota)
 	api.HandleFunc("GET /api/v1/me/announcement", s.myAnnouncement)
 	api.HandleFunc("POST /api/v1/me/announcement/dismiss", s.dismissAnnouncement)
@@ -221,9 +309,16 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("GET /api/v1/admin/ace-usage", s.adminOnly(s.adminBCEUsage))
 	api.HandleFunc("GET /api/v1/admin/ace-projects", s.adminOnly(s.adminBCEProjects))
 	api.HandleFunc("GET /api/v1/admin/managed-projects", s.adminOnly(s.adminManagedProjects))
+	api.HandleFunc("GET /api/v1/admin/users/{id}/ace-projects/{name}", s.adminOnly(s.adminBCEProject))
+	api.HandleFunc("GET /api/v1/admin/managed-projects/{id}", s.adminOnly(s.adminManagedProject))
+	api.HandleFunc("DELETE /api/v1/admin/users/{id}/ace-projects/{name}", s.adminOnly(s.adminDeleteBCEProject))
+	api.HandleFunc("DELETE /api/v1/admin/managed-projects/{id}", s.adminOnly(s.adminDeleteManagedProject))
+	api.HandleFunc("POST /api/v1/admin/managed-projects/{id}/sync", s.adminOnly(s.adminSyncManagedProject))
 	api.HandleFunc("POST /api/v1/admin/users", s.adminOnly(s.adminCreateUser))
 	api.HandleFunc("PATCH /api/v1/admin/users/{id}", s.adminOnly(s.adminUpdateUser))
 	api.HandleFunc("POST /api/v1/admin/users/{id}/reset-quota", s.adminOnly(s.adminResetQuota))
+	api.HandleFunc("GET /api/v1/admin/users/{id}/handover", s.adminOnly(s.getHandover))
+	api.HandleFunc("POST /api/v1/admin/users/{id}/handover", s.adminOnly(s.handOver))
 	api.HandleFunc("GET /api/v1/admin/settings/quota", s.adminOnly(s.getQuotaSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/quota", s.adminOnly(s.updateQuotaSettings))
 	api.HandleFunc("GET /api/v1/admin/repositories", s.adminOnly(s.adminRepositories))
@@ -238,6 +333,9 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/approve", s.adminOnly(s.approveConfigRevision))
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/reject", s.adminOnly(s.rejectConfigRevision))
 	api.HandleFunc("POST /api/v1/admin/settings/retrieval/revisions/{id}/restore", s.adminOnly(s.restoreConfigRevision))
+	api.HandleFunc("GET /api/v1/admin/setup", s.adminOnly(s.getSetup))
+	api.HandleFunc("PATCH /api/v1/admin/setup", s.adminOnly(s.updateSetup))
+	api.HandleFunc("PUT /api/v1/admin/setup/password", s.adminOnly(s.replaceExamplePassword))
 	api.HandleFunc("GET /api/v1/admin/settings/system", s.adminOnly(s.getSystemSettings))
 	api.HandleFunc("PATCH /api/v1/admin/settings/system", s.adminOnly(s.updateSystemSettings))
 	api.HandleFunc("GET /api/v1/admin/settings/oauth", s.adminOnly(s.getSSOSettings))
@@ -248,15 +346,32 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	api.HandleFunc("POST /api/v1/admin/settings/notifications/channels", s.adminOnly(s.createNotifyChannel))
 	api.HandleFunc("PATCH /api/v1/admin/settings/notifications/channels/{id}", s.adminOnly(s.updateNotifyChannel))
 	api.HandleFunc("DELETE /api/v1/admin/settings/notifications/channels/{id}", s.adminOnly(s.deleteNotifyChannel))
+	api.HandleFunc("POST /api/v1/admin/update/skip", s.adminOnly(s.skipUpdate))
 	api.HandleFunc("GET /api/v1/admin/announcements", s.adminOnly(s.adminListAnnouncements))
 	api.HandleFunc("POST /api/v1/admin/announcements", s.adminOnly(s.adminCreateAnnouncement))
 	api.HandleFunc("PATCH /api/v1/admin/announcements/{id}", s.adminOnly(s.adminUpdateAnnouncement))
 	api.HandleFunc("DELETE /api/v1/admin/announcements/{id}", s.adminOnly(s.adminDeleteAnnouncement))
 	api.HandleFunc("GET /api/v1/admin/audit-log", s.adminOnly(s.auditLog))
+	api.HandleFunc("GET /api/v1/admin/audit-log/export", s.adminOnly(s.exportAudit))
+	api.HandleFunc("GET /api/v1/admin/settings/audit", s.adminOnly(s.getAuditSettings))
+	api.HandleFunc("PATCH /api/v1/admin/settings/audit", s.adminOnly(s.updateAuditSettings))
+	api.HandleFunc("GET /api/v1/admin/model-calls", s.adminOnly(s.modelCalls))
+	api.HandleFunc("GET /api/v1/admin/model-calls/export", s.adminOnly(s.exportModelCalls))
+	api.HandleFunc("GET /api/v1/admin/model-calls/{id}", s.adminOnly(s.modelCall))
+	api.HandleFunc("GET /api/v1/admin/model-calls/{id}/content", s.adminOnly(s.modelCallContent))
+	api.HandleFunc("GET /api/v1/admin/settings/model-log", s.adminOnly(s.getModelLogSettings))
+	api.HandleFunc("PATCH /api/v1/admin/settings/model-log", s.adminOnly(s.updateModelLogSettings))
 	mux.Handle("/api/v1/", s.authenticate(api))
 	mux.Handle("/", webassets.Handler())
 	s.handler = securityHeaders(cfg.CookieSecure, requestLogger(logger, mux))
-	s.bgWG.Add(2)
+	s.bgWG.Add(3)
+	if version.Version != devVersion {
+		s.bgWG.Add(1)
+		go func() {
+			defer s.bgWG.Done()
+			s.updateLoop()
+		}()
+	}
 	go func() {
 		defer s.bgWG.Done()
 		s.autoPurgeLoop()
@@ -264,6 +379,10 @@ func New(cfg config.Config, st store.Store, authService *auth.Service, idx *inde
 	go func() {
 		defer s.bgWG.Done()
 		s.gitSyncLoop()
+	}()
+	go func() {
+		defer s.bgWG.Done()
+		s.weeklyReviewLoop()
 	}()
 	return s
 }
@@ -388,6 +507,24 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now()})
 }
 
+// loginName resolves what was typed into the sign-in form, a username or an
+// email address, to the username of the account. A username always wins, since
+// the first administrator may be named like an address. What matches nothing is
+// returned as typed and fails like any unknown name.
+func (s *Server) loginName(ctx context.Context, typed string) string {
+	email, ok := normalizeEmail(typed)
+	if !ok {
+		return typed
+	}
+	if _, err := s.store.UserByUsername(ctx, typed); err == nil {
+		return typed
+	}
+	if user, err := s.store.UserByEmail(ctx, email); err == nil {
+		return user.Username
+	}
+	return typed
+}
+
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username       string `json:"username"`
@@ -397,6 +534,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	// A form sent empty is no attempt at a password and does not count as one.
+	if strings.TrimSpace(req.Username) == "" || req.Password == "" {
+		writeError(w, http.StatusBadRequest, "enter the username and password")
+		return
+	}
 	// Argon2 only makes online brute force slow; the failure throttle makes
 	// it stop. Both the claimed username and the source IP are locked out.
 	ip := s.clientIP(r)
@@ -404,21 +546,40 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "human verification failed")
 		return
 	}
-	if s.loginThrottled(r.Context(), req.Username, ip) {
+	// Failures count per account, whichever of its two names was typed.
+	name := s.loginName(r.Context(), req.Username)
+	if !s.beginLogin(r.Context(), name, ip) {
 		writeError(w, http.StatusTooManyRequests, "too many failed login attempts, please retry later")
 		return
 	}
-	user, raw, session, err := s.auth.Login(r.Context(), req.Username, req.Password)
-	if err != nil {
-		s.noteLoginFailure(r.Context(), req.Username, ip)
-		s.audit(r.Context(), domain.User{}, "auth.login", "user", req.Username, "failure", map[string]any{"ip": ip})
-		writeError(w, http.StatusUnauthorized, "invalid username or password")
+	user, raw, session, err := s.auth.Login(r.Context(), name, req.Password)
+	if errors.Is(err, auth.ErrBusy) {
+		s.uncountLogin(r.Context(), name)
+		writeError(w, http.StatusServiceUnavailable, "too many people are signing in, please retry in a moment")
 		return
 	}
-	s.clearLoginFailures(r.Context(), req.Username)
-	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
+	if err != nil {
+		s.loginFailed(r.Context(), name, ip)
+		s.audit(r.Context(), domain.User{}, "auth.login", "user", name, "failure", map[string]any{"ip": ip})
+		writeError(w, http.StatusUnauthorized, "invalid username, email or password")
+		return
+	}
+	if !s.loginPassed(r.Context(), name, ip) {
+		_ = s.auth.Logout(r.Context(), raw)
+		writeError(w, http.StatusTooManyRequests, "too many failed login attempts, please retry later")
+		return
+	}
+	if s.refuseOtherLogin(w, r, user) {
+		_ = s.auth.Logout(r.Context(), raw)
+		return
+	}
+	s.setSessionCookie(w, raw, session)
 	s.audit(r.Context(), user, "auth.login", "user", user.ID, "success", nil)
 	writeJSON(w, http.StatusOK, s.accountView(r.Context(), user, session))
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, raw string, session domain.Session) {
+	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -438,7 +599,36 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 // with it, so the console knows what the account page offers before it opens.
 // email_domains lists the providers the account may change its email to.
 func (s *Server) accountView(ctx context.Context, user domain.User, session domain.Session) map[string]any {
-	return map[string]any{"user": user, "csrf_token": session.CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(ctx), "passkey_origin": s.passkeyOrigin()}
+	view := map[string]any{"user": s.withAvatar(ctx, user), "csrf_token": session.CSRFToken, "has_password": user.PasswordHash != "", "email_domains": s.emailDomains(ctx), "passkey_origin": s.passkeyOrigin()}
+	if client := s.clientView(user.ID); client != nil {
+		view["client"] = client
+	}
+	values, err := s.store.GetSettings(ctx)
+	if err != nil {
+		s.logger.Warn("account view settings lookup failed", "error", err)
+		return view
+	}
+	if values[usageModeKey] == usageTeam {
+		view["team_mode"], view["can_create_team"] = true, canCreateTeam(user, values)
+		if teams, err := s.store.ListTeams(ctx, user.ID, false); err != nil {
+			s.logger.Warn("account view teams lookup failed", "error", err)
+		} else {
+			view["teams"] = teams
+		}
+	}
+	if since, unread := newsSince(user, values); unread {
+		view["news_since"] = since
+	}
+	if user.Role == domain.RoleAdmin {
+		if n := s.missingModelCalls(values); n > 0 {
+			view["model_calls_missing"] = n
+		}
+		view["setup"] = setupIsOpen(values)
+		if update := s.availableUpdate(values); update != nil {
+			view["update"] = update
+		}
+	}
+	return view
 }
 
 // updateMySettings lets a user edit their own preferences: the per-retrieval
@@ -448,6 +638,9 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		MaxOutputTokens *int `json:"max_output_tokens"`
 		AutoPurgeDays   *int `json:"auto_purge_days"`
+		// Avatar is one of the built-in characters; empty restores the default.
+		Avatar    *string `json:"avatar"`
+		MemoryOff *bool   `json:"memory_off"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -472,11 +665,24 @@ func (s *Server) updateMySettings(w http.ResponseWriter, r *http.Request) {
 		}
 		user.AutoPurgeDays = *req.AutoPurgeDays
 	}
+	if req.MemoryOff != nil {
+		user.MemoryOff = *req.MemoryOff
+	}
+	if req.Avatar != nil {
+		user.AvatarURL = ""
+		if *req.Avatar != "" {
+			if !slices.Contains(avatarNames, *req.Avatar) {
+				writeError(w, 400, "unknown avatar")
+				return
+			}
+			user.AvatarURL = avatarPath + *req.Avatar + ".png"
+		}
+	}
 	if err := s.store.UpdateUser(r.Context(), user); err != nil {
 		writeError(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"user": user})
+	writeJSON(w, 200, map[string]any{"user": s.withAvatar(r.Context(), user)})
 }
 
 func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
@@ -532,7 +738,13 @@ func (s *Server) eventStream(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) audit(ctx context.Context, actor domain.User, action, targetType, targetID, result string, metadata map[string]any) {
-	_ = s.store.CreateAudit(ctx, domain.AuditEvent{ID: identity.NewID("audit"), ActorID: actor.ID, Actor: actor.Username, Action: action, TargetType: targetType, TargetID: targetID, Result: result, Metadata: metadata, CreatedAt: time.Now()})
+	s.auditIn(ctx, "", actor, action, targetType, targetID, result, metadata)
+}
+
+// auditIn records something that happened inside a team, or outside with an
+// empty teamID.
+func (s *Server) auditIn(ctx context.Context, teamID string, actor domain.User, action, targetType, targetID, result string, metadata map[string]any) {
+	_ = s.store.CreateAudit(ctx, domain.AuditEvent{ID: identity.NewID("audit"), TeamID: teamID, ActorID: actor.ID, Actor: actor.Username, Action: action, TargetType: targetType, TargetID: targetID, Result: result, Metadata: metadata, CreatedAt: time.Now()})
 }
 
 func decode(w http.ResponseWriter, r *http.Request, target any) bool {

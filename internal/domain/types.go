@@ -32,8 +32,15 @@ type User struct {
 	LinuxDoUsername string `json:"linuxdo_username,omitempty"`
 	// OAuthID links the account to the company's own OAuth2 service: the host of
 	// its user info address and the user's ID there, separated by "|".
-	OAuthID    string `json:"-"`
-	TrustLevel int    `json:"trust_level,omitempty"`
+	OAuthID string `json:"-"`
+	// SeenVersion is the release whose news the user has read; empty for none.
+	SeenVersion string `json:"-"`
+	// EmailUnverified marks an address the user entered without proving that it
+	// is theirs: no company login may be linked by it.
+	EmailUnverified bool `json:"-"`
+	// MemoryOff keeps project memories away from the user's agents.
+	MemoryOff  bool `json:"memory_off,omitempty"`
+	TrustLevel int  `json:"trust_level,omitempty"`
 	// MaxOutputTokens caps the token budget of a single retrieval response for
 	// this user; 0 means the server default applies. User-editable from the
 	// account settings page.
@@ -305,15 +312,35 @@ type MetricPoint struct {
 }
 
 type AuditEvent struct {
-	ID         string         `json:"id"`
-	ActorID    string         `json:"actor_id"`
-	Actor      string         `json:"actor"`
-	Action     string         `json:"action"`
-	TargetType string         `json:"target_type"`
-	TargetID   string         `json:"target_id"`
-	Result     string         `json:"result"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
-	CreatedAt  time.Time      `json:"created_at"`
+	ID         string `json:"id"`
+	ActorID    string `json:"actor_id"`
+	Actor      string `json:"actor"`
+	Action     string `json:"action"`
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+	Result     string `json:"result"`
+	// TeamID is set for what happened inside a team, whose administrators see
+	// those events.
+	TeamID    string         `json:"team_id,omitempty"`
+	Metadata  map[string]any `json:"metadata,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
+// AuditFilter selects events, newest first. The zero value selects all.
+type AuditFilter struct {
+	TeamID string
+	// Actions are the beginnings of the names of the actions.
+	Actions []string
+	Result  string
+	Failed  bool // every result but success
+	// Query is part of the actor's name or of the details, or the exact ID of
+	// what the action was about.
+	Query      string
+	Since      time.Time
+	Until      time.Time
+	BeforeTime time.Time // with BeforeID, the last event already read
+	BeforeID   string
+	Limit      int
 }
 
 // Overview aggregates the caller's BCE projects: counts and storage come from
@@ -334,6 +361,9 @@ type Overview struct {
 	// overview page needs a single request for them.
 	Site          *LatencyProfile `json:"site,omitempty"`
 	RecentUpdates []IndexJob      `json:"recent_updates,omitempty"`
+	// ProjectSearches counts the caller's searches of the last 7 days by
+	// project, most searched first.
+	ProjectSearches []ProjectCount `json:"project_searches,omitempty"`
 }
 
 // LatencyProfile summarizes the search latency of the last 24 hours.
@@ -344,6 +374,20 @@ type LatencyProfile struct {
 	// LatencyPoints are the most recent raw search latency samples (time
 	// order) backing the console's latency chart.
 	LatencyPoints []MetricPoint `json:"latency_points"`
+	// LatencyHours are the hourly percentiles of the same window, oldest
+	// first; hours without a search are left out.
+	LatencyHours []LatencyHour `json:"latency_hours"`
+}
+
+type LatencyHour struct {
+	Hour  time.Time `json:"hour"`
+	P50MS float64   `json:"p50_ms"`
+	P95MS float64   `json:"p95_ms"`
+}
+
+type ProjectCount struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
 }
 
 // EvalCase is one entry of the retrieval benchmark: a real question about the
@@ -362,12 +406,13 @@ type EvalCase struct {
 // endpoint-specific: retrieval = estimated context tokens served, upload =
 // blobs uploaded, enhance = estimated tokens generated.
 type BCEUsage struct {
-	UserID   string    `json:"user_id"`
-	Username string    `json:"username"`
-	Endpoint string    `json:"endpoint"`
-	Calls    int64     `json:"calls"`
-	Units    int64     `json:"units"`
-	LastDay  time.Time `json:"last_day"`
+	UserID    string    `json:"user_id"`
+	Username  string    `json:"username"`
+	AvatarURL string    `json:"avatar_url,omitempty"`
+	Endpoint  string    `json:"endpoint"`
+	Calls     int64     `json:"calls"`
+	Units     int64     `json:"units"`
+	LastDay   time.Time `json:"last_day"`
 }
 
 // BCEUsageDay is one day of MCP/BCE traffic for one endpoint; the console
@@ -421,6 +466,9 @@ type BCEProjectRef struct {
 	Worktree   bool
 	Protected  bool
 	SnapshotID string
+	// RepoKey fingerprints the repository's remote address, empty for clients
+	// that do not send one. Saving an empty key keeps the stored one.
+	RepoKey string
 }
 
 // SnapshotFileInfo is one logical file's index summary within a snapshot
@@ -545,6 +593,23 @@ type RetrievalSettings struct {
 	// tokens is the max_tokens headroom added while the model thinks.
 	EnhancerReasoningEffort string `json:"enhancer_reasoning_effort"`
 	EnhancerReasoningTokens int    `json:"enhancer_reasoning_tokens"`
+	// The model that organizes memories and splits documents into rules. It is
+	// the language model unless OrganizerSeparate gives it a service of its
+	// own, which then speaks OrganizerFormat (openai, claude or gemini) and
+	// never gets another service's key. An empty OrganizerModel is the
+	// enhancer model.
+	OrganizerEnabled  bool   `json:"organizer_enabled"`
+	OrganizerSeparate bool   `json:"organizer_separate"`
+	OrganizerFormat   string `json:"organizer_format"`
+	OrganizerURL      string `json:"organizer_url"`
+	OrganizerModel    string `json:"organizer_model"`
+	// OrganizerEffort is how much the model thinks: "" (its own choice), off,
+	// low, medium, high or xhigh. OrganizerOutputTokens bounds the answer
+	// without the thinking.
+	OrganizerEffort       string `json:"organizer_effort"`
+	OrganizerOutputTokens int    `json:"organizer_output_tokens"`
+	// OrganizerDailyLimit is how often one user may have memories organized.
+	OrganizerDailyLimit int `json:"organizer_daily_limit"`
 	// Per-provider dedicated keys; either may hold several keys
 	// (newline/comma-separated) that are round-robined per request to pool
 	// the accounts' separate rate limits. The legacy shared model_api_key
@@ -553,11 +618,13 @@ type RetrievalSettings struct {
 	EmbeddingAPIKey string `json:"embedding_api_key"`
 	EnhancerAPIKey  string `json:"enhancer_api_key"`
 	RerankerAPIKey  string `json:"reranker_api_key"`
+	OrganizerAPIKey string `json:"organizer_api_key"`
 	// The stored keys as the console lists them; the plaintext fields above
 	// are blank in every response.
 	EmbeddingAPIKeys []MaskedAPIKey `json:"embedding_api_keys,omitempty"`
 	RerankerAPIKeys  []MaskedAPIKey `json:"reranker_api_keys,omitempty"`
 	EnhancerAPIKeys  []MaskedAPIKey `json:"enhancer_api_keys,omitempty"`
+	OrganizerAPIKeys []MaskedAPIKey `json:"organizer_api_keys,omitempty"`
 	UpdatedAt        time.Time      `json:"updated_at"`
 }
 
@@ -597,8 +664,11 @@ type Passkey struct {
 // plaintext is stored; the plaintext is returned once, at creation. An empty
 // ProjectIDs list grants every managed project of the owner.
 type APIToken struct {
-	ID          string     `json:"id"`
-	OwnerID     string     `json:"-"`
+	ID      string `json:"id"`
+	OwnerID string `json:"-"`
+	// TeamID makes it a team's token: it reaches the team's projects instead of
+	// the owner's and keeps working when the person who created it leaves.
+	TeamID      string     `json:"-"`
 	Name        string     `json:"name"`
 	TokenPrefix string     `json:"token_prefix"`
 	TokenHash   string     `json:"-"`
@@ -682,12 +752,111 @@ type ManagedGitSyncRun struct {
 // reads the published snapshot identically regardless of source.
 type ManagedProject struct {
 	BCEProject
-	ID          string             `json:"id"`
+	ID string `json:"id"`
+	// TeamID is the team the project belongs to, empty for a personal project.
+	// OwnerID stays the person who created it.
+	TeamID      string             `json:"team_id,omitempty"`
 	Kind        string             `json:"kind"`
 	Commit      string             `json:"commit"`
 	PublishedAt *time.Time         `json:"published_at,omitempty"`
 	CreatedAt   time.Time          `json:"created_at"`
 	Git         *ManagedProjectGit `json:"git,omitempty"`
+}
+
+// Holder is the team or person whose storage the project counts toward.
+func (p ManagedProject) Holder() string {
+	if p.TeamID != "" {
+		return p.TeamID
+	}
+	return p.OwnerID
+}
+
+// Roles in a team. A team always has exactly one owner; administrators manage
+// members, projects and tokens but not the team itself.
+const (
+	TeamOwner  = "owner"
+	TeamAdmin  = "admin"
+	TeamMember = "member"
+)
+
+// DefaultOrgID is the one company a deployment serves today.
+const DefaultOrgID = "org_default"
+
+// Team shares cloud projects and repositories between its members.
+type Team struct {
+	ID    string `json:"id"`
+	OrgID string `json:"-"`
+	Name  string `json:"name"`
+	// StorageLimitMB is 0 when the deployment's default for teams applies.
+	StorageLimitMB int `json:"storage_limit_mb"`
+	// ShareReview makes the memories members share wait for a manager.
+	ShareReview bool      `json:"share_review"`
+	CreatedAt   time.Time `json:"created_at"`
+
+	// Role is the role of the user the team was listed for, empty for others.
+	Role      string `json:"role"`
+	OwnerID   string `json:"owner_id"`
+	OwnerName string `json:"owner_name"`
+	Members   int    `json:"members"`
+	Projects  int    `json:"projects"`
+}
+
+type TeamUser struct {
+	UserID       string    `json:"user_id"`
+	Username     string    `json:"username"`
+	Email        string    `json:"email"`
+	AvatarURL    string    `json:"avatar_url,omitempty"`
+	Disabled     bool      `json:"disabled"`
+	Role         string    `json:"role"`
+	JoinedAt     time.Time `json:"joined_at"`
+	LastActiveAt time.Time `json:"last_active_at"`
+}
+
+// TeamInvite lets one person join a team. Only the sha256 of the link's token
+// is stored.
+type TeamInvite struct {
+	ID        string `json:"id"`
+	TeamID    string `json:"-"`
+	TokenHash string `json:"-"`
+	// Email, when set, is the only address that may use the invitation.
+	Email     string     `json:"email"`
+	Role      string     `json:"role"`
+	CreatedBy string     `json:"-"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	UsedAt    *time.Time `json:"used_at,omitempty"`
+}
+
+// TeamRepo is a repository the team works on. Its keys tell which workspaces
+// belong to it; a mirror or a second address adds a key.
+type TeamRepo struct {
+	ID        string        `json:"id"`
+	TeamID    string        `json:"-"`
+	Name      string        `json:"name"`
+	CreatedAt time.Time     `json:"created_at"`
+	Keys      []TeamRepoKey `json:"keys"`
+}
+
+type TeamRepoKey struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+}
+
+// ProjectUsageDay counts the searches of a project on one day (Beijing date).
+type ProjectUsageDay struct {
+	Project string `json:"-"`
+	Day     string `json:"day"`
+	Count   int64  `json:"count"`
+}
+
+// TeamUsageRow counts one member's calls on the team's code on one day (Beijing
+// date). UserID is empty for the team's own tokens.
+type TeamUsageRow struct {
+	Day      string `json:"day"`
+	UserID   string `json:"user_id"`
+	Username string `json:"username"`
+	Endpoint string `json:"endpoint"`
+	Count    int64  `json:"count"`
 }
 
 // Config revision states. Only applied revisions ever changed the settings.
@@ -725,4 +894,108 @@ type ConfigRevision struct {
 	CreatedAt time.Time         `json:"created_at"`
 	AppliedAt *time.Time        `json:"applied_at,omitempty"`
 	DecidedBy string            `json:"decided_by,omitempty"`
+}
+
+// ModelCall is one request BCE sent to an embedding, rerank or language model.
+// Retries are calls of their own; calls of one search or enhancement share an
+// operation ID.
+type ModelCall struct {
+	ID          string `json:"id"`
+	OperationID string `json:"operation_id"`
+	Attempt     int    `json:"attempt"`
+	Kind        string `json:"kind"`    // embedding, rerank or llm
+	Purpose     string `json:"purpose"` // what the call was for, see indexer
+	Model       string `json:"model"`
+	Host        string `json:"host,omitempty"`
+	// UserID is empty for background work.
+	UserID  string `json:"user_id"`
+	Project string `json:"project"`
+	// SharedWith are the other users whose identical request this call answered.
+	SharedWith []string `json:"shared_with,omitempty"`
+	Items      int      `json:"items"`
+	Dimensions int      `json:"dimensions,omitempty"`
+	// Tokens are what the provider reported, 0 when it did not.
+	InputTokens  int `json:"input_tokens"`
+	OutputTokens int `json:"output_tokens"`
+	// ReasoningTokens are those of OutputTokens spent on thinking.
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+	// CachedTokens are those of InputTokens the provider had in its cache.
+	CachedTokens int `json:"cached_tokens,omitempty"`
+	// Cost is what the provider charged in US dollars, nil when it did not say.
+	Cost       *float64  `json:"cost_usd,omitempty"`
+	DurationMS int64     `json:"duration_ms"`
+	Status     string    `json:"status"`
+	HTTPStatus int       `json:"http_status,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+	HasContent bool      `json:"has_content"`
+	// Content is loaded and stored apart from the rest and encrypted at rest.
+	Content *ModelCallContent `json:"-"`
+}
+
+// ModelCallTotals adds up the calls a filter selects, as far as the providers
+// reported their usage. CostCalls is how many of them have a cost.
+type ModelCallTotals struct {
+	Calls           int      `json:"calls"`
+	InputTokens     int64    `json:"input_tokens"`
+	OutputTokens    int64    `json:"output_tokens"`
+	ReasoningTokens int64    `json:"reasoning_tokens"`
+	CachedTokens    int64    `json:"cached_tokens"`
+	CostCalls       int      `json:"cost_calls"`
+	Cost            *float64 `json:"cost_usd,omitempty"`
+}
+
+// ModelCallOK is the Status of an answered call; ModelCallFailed selects every
+// other status in a filter.
+const (
+	ModelCallOK          = "ok"
+	ModelCallFailed      = "failed"
+	ModelCallRateLimited = "rate_limited"
+	ModelCallTimeout     = "timeout"
+	ModelCallCanceled    = "canceled"
+)
+
+// ModelCallContent is what was sent and answered, with API keys and suspected
+// secrets removed. Vectors are never part of it.
+type ModelCallContent struct {
+	Request  string    `json:"request"`
+	Response string    `json:"response"`
+	Code     []CodeRef `json:"code,omitempty"`
+	// Redacted counts the suspected secrets that were hidden.
+	Redacted  int  `json:"redacted"`
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// CodeRef names a piece of code that was sent to a model.
+type CodeRef struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
+	Hash      string `json:"hash,omitempty"`
+}
+
+// ModelCallFilter selects calls, newest first; zero fields do not filter.
+type ModelCallFilter struct {
+	UserID      string
+	Project     string // the whole name
+	OperationID string
+	Kind        string
+	Status      string
+	Since       time.Time
+	Until       time.Time
+	// Query matches a part of the project name or a whole call or operation
+	// ID; calls of QueryUsers match as well.
+	Query      string
+	QueryUsers []string
+	// BeforeTime and BeforeID continue after the last call of a page.
+	BeforeTime time.Time
+	BeforeID   string
+	Limit      int
+}
+
+// ModelCallUsage is the space the call log takes.
+type ModelCallUsage struct {
+	CallBytes    int64      `json:"call_bytes"`
+	ContentBytes int64      `json:"content_bytes"`
+	Oldest       *time.Time `json:"oldest,omitempty"`
 }

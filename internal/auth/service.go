@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/linqiu919/better-context-engine/internal/domain"
 	"github.com/linqiu919/better-context-engine/internal/identity"
@@ -26,10 +28,32 @@ type Service struct {
 
 func New(st store.Store, ttl time.Duration) *Service { return &Service{store: st, ttl: ttl} }
 
+// Hashing a password takes 64 MB, so only a few run at once and the rest wait.
+// Anybody can ask for a login, so a login that would wait behind too many others
+// is turned away with ErrBusy instead.
+const (
+	hashingAtOnce  = 4
+	loginsInQueue  = 64
+	argonMemoryKiB = 64 * 1024
+)
+
+var (
+	ErrBusy = errors.New("too many logins at once")
+
+	hashing = make(chan struct{}, hashingAtOnce)
+	logins  atomic.Int32
+)
+
+func argonKey(password string, salt []byte, size uint32) []byte {
+	hashing <- struct{}{}
+	defer func() { <-hashing }()
+	return argon2.IDKey([]byte(password), salt, 3, argonMemoryKiB, 2, size)
+}
+
 // ValidatePassword enforces the minimum password policy before any
 // expensive hashing or external checks run.
 func ValidatePassword(password string) error {
-	if len(password) < 10 {
+	if utf8.RuneCountInString(password) < 10 {
 		return errors.New("password must contain at least 10 characters")
 	}
 	return nil
@@ -43,7 +67,7 @@ func HashPassword(password string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	hash := argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, 32)
+	hash := argonKey(password, salt, 32)
 	return fmt.Sprintf("argon2id$v=19$m=65536,t=3,p=2$%s$%s", base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(hash)), nil
 }
 
@@ -57,7 +81,7 @@ func VerifyPassword(encoded, password string) bool {
 	if err1 != nil || err2 != nil || len(salt) == 0 || len(want) == 0 {
 		return false
 	}
-	got := argon2.IDKey([]byte(password), salt, 3, 64*1024, 2, uint32(len(want)))
+	got := argonKey(password, salt, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
@@ -66,6 +90,10 @@ func VerifyPassword(encoded, password string) bool {
 var dummyHash, _ = HashPassword(identity.NewToken(16))
 
 func (s *Service) Login(ctx context.Context, username, password string) (domain.User, string, domain.Session, error) {
+	defer logins.Add(-1)
+	if logins.Add(1) > loginsInQueue {
+		return domain.User{}, "", domain.Session{}, ErrBusy
+	}
 	user, err := s.store.UserByUsername(ctx, username)
 	if err != nil {
 		VerifyPassword(dummyHash, password)
@@ -89,8 +117,17 @@ func (s *Service) StartSession(ctx context.Context, user domain.User) (string, d
 	if err := s.store.CreateSession(ctx, session); err != nil {
 		return "", domain.Session{}, err
 	}
-	user.LastActiveAt = time.Now()
-	_ = s.store.UpdateUser(ctx, user)
+	// The account may have been disabled, or its password replaced, since user
+	// was read; whoever did that ended the sessions there were then.
+	now, err := s.store.UserByID(ctx, user.ID)
+	if err != nil || now.Disabled || now.PasswordHash != user.PasswordHash {
+		_ = s.store.DeleteSession(context.WithoutCancel(ctx), session.TokenHash)
+		if err != nil {
+			return "", domain.Session{}, err
+		}
+		return "", domain.Session{}, ErrInvalidCredentials
+	}
+	_ = s.store.TouchUser(ctx, user.ID, time.Now())
 	return raw, session, nil
 }
 

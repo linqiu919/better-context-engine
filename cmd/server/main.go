@@ -49,7 +49,15 @@ func main() {
 		password = identity.NewToken(15)
 		logger.Warn("generated one-time bootstrap administrator password", "username", cfg.BootstrapAdminUsername, "password", password)
 	}
+	existing, err := st.ListUsers(ctx)
+	if err != nil {
+		logger.Error("list users", "error", err)
+		os.Exit(1)
+	}
 	admin := ensureUser(ctx, st, cfg.BootstrapAdminUsername, password, domain.RoleAdmin)
+	if err := httpapi.MarkInstall(ctx, st, len(existing) == 0); err != nil {
+		logger.Warn("record installation", "error", err)
+	}
 	broker := events.New()
 	idx := indexer.New(st, broker, indexer.ModelDefaults{EmbeddingProvider: cfg.EmbeddingProvider, EmbeddingURL: cfg.EmbeddingURL, EmbeddingModel: cfg.EmbeddingModel, EmbeddingDimensions: cfg.EmbeddingDimensions, RerankerModel: cfg.RerankerModel, RerankerTopK: cfg.RerankerTopK, EnhancerURL: cfg.EnhancerURL, EnhancerModel: cfg.EnhancerModel, ExpansionConcurrency: cfg.ExpansionConcurrency, TFCacheMB: tfCacheMB, SummaryModel: cfg.SummaryModel, ModelAPIKey: cfg.ModelAPIKey})
 	if cfg.DemoData {
@@ -134,6 +142,6 @@ func seedDemo(ctx context.Context, st store.Store, idx *indexer.Service, admin d
 	repos := []domain.Repository{{ID: identity.NewID("repo"), OwnerID: admin.ID, Name: "better-context-engine", RootPath: "/workspace/better-context-engine", Branch: "main", BaseSnapshot: "4f2a9c1", Status: domain.RepositoryHealthy, EmbeddingModel: "qwen3-embedding-0.6b", CreatedAt: now, UpdatedAt: now, LastSyncedAt: now}, {ID: identity.NewID("repo"), OwnerID: developer.ID, Name: "payments-service", RootPath: "/workspace/payments-service", Branch: "feature/telemetry", BaseSnapshot: "a91ce20", Status: domain.RepositoryHealthy, EmbeddingModel: "qwen3-embedding-0.6b", CreatedAt: now, UpdatedAt: now, LastSyncedAt: now}}
 	for _, repo := range repos {
 		_ = st.CreateRepository(ctx, repo)
-		_, _ = idx.SyncRepository(ctx, repo, indexer.SyncRequest{Branch: repo.Branch, BaseSnapshot: repo.BaseSnapshot, Priority: "realtime", Files: []indexer.FileInput{{Path: "internal/server/server.go", Content: "package server\n\nfunc Start() error { return nil }\n"}, {Path: "internal/auth/service.go", Content: "package auth\n\nfunc Authenticate(token string) bool { return token != \"\" }\n"}, {Path: "README.md", Content: "# " + repo.Name + "\n\nA service indexed by Better Context Engine.\n"}}})
+		_, _ = idx.SyncRepository(ctx, repo, indexer.SyncRequest{Branch: repo.Branch, BaseSnapshot: repo.BaseSnapshot, Priority: "realtime", Files: []indexer.FileInput{{Path: "internal/server/server.go", Content: "package server\n\nfunc Start() error { return nil }\n"}, {Path: "internal/auth/service.go", Content: "package auth\n\nfunc Authenticate(token string) bool { return token != \"\" }\n"}, {Path: "README.md", Content: "# " + repo.Name + "\n\nA service indexed by Better Context Everywhere.\n"}}})
 	}
 }

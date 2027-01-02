@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -46,9 +45,19 @@ type Memory struct {
 	passkeys   map[string]domain.Passkey               // credential ID -> passkey
 	apiTokens  map[string]domain.APIToken              // token ID -> token
 	managed        map[string]domain.ManagedProject        // project ID -> project (OwnerID set)
+	projectUsage   map[[3]string]int64                     // user or team ID, project name, day -> searches
 	managedGit     map[string]domain.ManagedProjectGit     // project ID -> remote Git sync config
 	managedGitRuns map[string][]domain.ManagedGitSyncRun   // project ID -> newest-first sync history
 	gitLease       map[string]time.Time                    // project ID -> active worker lease
+	modelCalls     []domain.ModelCall                      // oldest first, see memoryModelCalls
+	teams          map[string]*memoryTeam
+	rules          map[string]*memoryRule
+	ruleSources    map[string]domain.RuleSource
+	notes          map[string]*memoryNote
+	reviews        map[string]*domain.MemoryReview
+	weekly         map[domain.MemoryOwner]bool
+	suggestions    map[string]*domain.MemorySuggestion
+	repoKeys       map[string]string                       // userID + "\x00" + bceKey -> BCEProjectRef.RepoKey
 }
 
 func NewMemory() *Memory {
@@ -61,9 +70,9 @@ func NewMemory() *Memory {
 		evalCases: map[string]domain.EvalCase{}, userCkpts: map[string]string{}, bceUsage: map[string]*domain.BCEUsage{},
 		bceProjs: map[string]map[string]domain.BCEProject{}, quotaUsage: map[string]int64{},
 		announces: map[string]domain.Announcement{}, annDismiss: map[string]string{},
-		apiTokens: map[string]domain.APIToken{}, passkeys: map[string]domain.Passkey{}, managed: map[string]domain.ManagedProject{},
+		apiTokens: map[string]domain.APIToken{}, passkeys: map[string]domain.Passkey{}, managed: map[string]domain.ManagedProject{}, projectUsage: map[[3]string]int64{},
 		managedGit: map[string]domain.ManagedProjectGit{}, managedGitRuns: map[string][]domain.ManagedGitSyncRun{},
-		gitLease: map[string]time.Time{},
+		gitLease: map[string]time.Time{}, teams: map[string]*memoryTeam{}, rules: map[string]*memoryRule{}, ruleSources: map[string]domain.RuleSource{}, notes: map[string]*memoryNote{}, reviews: map[string]*domain.MemoryReview{}, weekly: map[domain.MemoryOwner]bool{}, suggestions: map[string]*domain.MemorySuggestion{}, repoKeys: map[string]string{},
 	}
 }
 
@@ -105,6 +114,17 @@ func (m *Memory) UpdateUser(_ context.Context, user domain.User) error {
 		}
 	}
 	m.users[user.ID] = user
+	return nil
+}
+func (m *Memory) TouchUser(_ context.Context, id string, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	user, ok := m.users[id]
+	if !ok {
+		return ErrNotFound
+	}
+	user.LastActiveAt = at
+	m.users[id] = user
 	return nil
 }
 func (m *Memory) UserByUsername(_ context.Context, username string) (domain.User, error) {
@@ -218,6 +238,17 @@ func (m *Memory) DeleteUserSessions(_ context.Context, userID string) error {
 		}
 	}
 	return nil
+}
+func (m *Memory) DeleteOtherSessions(_ context.Context, userID, keep string) (n int64, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, v := range m.sessions {
+		if v.UserID == userID && k != keep && v.ExpiresAt.After(time.Now()) {
+			delete(m.sessions, k)
+			n++
+		}
+	}
+	return n, nil
 }
 func (m *Memory) DeleteExpiredSessions(_ context.Context) error {
 	m.mu.Lock()
@@ -769,7 +800,7 @@ func (m *Memory) BCEProjectRefs(_ context.Context, userID string) ([]domain.BCEP
 	defer m.mu.RUnlock()
 	refs := []domain.BCEProjectRef{}
 	for _, pr := range m.bceProjs[userID] {
-		refs = append(refs, domain.BCEProjectRef{Name: pr.Name, Branch: pr.Branch, Worktree: pr.Worktree, Protected: pr.Protected, SnapshotID: pr.SnapshotID})
+		refs = append(refs, domain.BCEProjectRef{Name: pr.Name, Branch: pr.Branch, Worktree: pr.Worktree, Protected: pr.Protected, SnapshotID: pr.SnapshotID, RepoKey: m.repoKeys[userID+"\x00"+bceKey(pr.Name, pr.Branch)]})
 	}
 	sort.Slice(refs, func(i, j int) bool {
 		if refs[i].Name != refs[j].Name {
@@ -946,6 +977,9 @@ func (m *Memory) SaveBCEProject(_ context.Context, userID string, ref domain.BCE
 		m.bceProjs[userID] = map[string]domain.BCEProject{}
 	}
 	key := bceKey(ref.Name, ref.Branch)
+	if ref.RepoKey != "" {
+		m.repoKeys[userID+"\x00"+key] = ref.RepoKey
+	}
 	m.bceProjs[userID][key] = domain.BCEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, Protected: m.bceProjs[userID][key].Protected, SnapshotID: ref.SnapshotID, UpdatedAt: time.Now()}
 	return nil
 }
@@ -957,6 +991,9 @@ func (m *Memory) EnsureBCEProject(_ context.Context, userID string, ref domain.B
 	}
 	if _, ok := m.bceProjs[userID][bceKey(ref.Name, ref.Branch)]; ok {
 		return false, nil
+	}
+	if ref.RepoKey != "" {
+		m.repoKeys[userID+"\x00"+bceKey(ref.Name, ref.Branch)] = ref.RepoKey
 	}
 	m.bceProjs[userID][bceKey(ref.Name, ref.Branch)] = domain.BCEProject{Name: ref.Name, Branch: ref.Branch, Worktree: ref.Worktree, UpdatedAt: time.Now()}
 	return true, nil
@@ -988,6 +1025,7 @@ func (m *Memory) BCEProjectTotals(ctx context.Context, modelID string) (map[stri
 	projects, _ := m.ListAllBCEProjects(ctx, modelID)
 	managed, _ := m.ListAllManagedProjects(ctx, modelID)
 	for _, mp := range managed {
+		mp.OwnerID = mp.Holder()
 		projects = append(projects, mp.BCEProject)
 	}
 	out := map[string]domain.BCEProjectTotals{}
@@ -1274,19 +1312,6 @@ func (m *Memory) CreateAudit(_ context.Context, e domain.AuditEvent) error {
 	defer m.mu.Unlock()
 	m.audit = append(m.audit, e)
 	return nil
-}
-func (m *Memory) ListAudit(_ context.Context, limit, offset int) ([]domain.AuditEvent, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := append([]domain.AuditEvent(nil), m.audit...)
-	slices.SortFunc(out, func(a, b domain.AuditEvent) int {
-		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(b.ID, a.ID))
-	})
-	out = out[min(offset, len(out)):]
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
 }
 func (m *Memory) CreateAnnouncement(_ context.Context, a domain.Announcement) error {
 	m.mu.Lock()

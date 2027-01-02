@@ -34,9 +34,14 @@ type ModelCheck struct {
 	// Output is what the model actually answered to a realistic sample; only
 	// SampleModels fills it.
 	Output string `json:"output,omitempty"`
+	// Effort is the thinking effort the model accepted, see TestOrganizer.
+	Effort string `json:"effort,omitempty"`
 }
 
-const modelTestTTL = 20 * time.Second
+const (
+	modelTestTTL = 20 * time.Second
+	slowTestTTL  = time.Minute // for a model that thinks before it answers
+)
 
 // blockedProbePrefixes blocks cloud metadata and link-local/unspecified
 // addresses while still allowing loopback and RFC1918 hosts for self-hosted
@@ -165,6 +170,8 @@ var probeHTTP = &http.Client{
 	},
 }
 
+var slowProbeHTTP = &http.Client{Timeout: slowTestTTL, CheckRedirect: probeHTTP.CheckRedirect, Transport: probeHTTP.Transport}
+
 type probeSettingsKey struct{}
 
 // WithProbeSettings makes connectivity tests under ctx take values as the
@@ -206,28 +213,32 @@ func (s *Service) probeKeys(ctx context.Context, dedicated, targetURL, savedKeyS
 	return SplitAPIKeys(s.defaults.ModelAPIKey)
 }
 
-// rerankProbeKeys resolves a separate reranker's test credentials: the form's
-// key wins; otherwise the stored reranker key is reused only for the saved
-// reranker origin. Unlike probeKeys there is no fallback to the shared model
-// key — the runtime never sends it to a separate reranker either.
-func (s *Service) rerankProbeKeys(ctx context.Context, dedicated, targetURL string) []string {
+// separateProbeKeys resolves the test credentials of a separate "reranker" or
+// "organizer": the form's key wins; otherwise the stored key is reused only for
+// the saved origin. Unlike probeKeys there is no fallback to the shared model
+// key — the runtime never sends it to these services either.
+func (s *Service) separateProbeKeys(ctx context.Context, dedicated, targetURL, service string) []string {
 	if keys := SplitAPIKeys(dedicated); len(keys) > 0 {
 		return keys
 	}
 	values := s.probeSettings(ctx)
-	if saved := strings.TrimSpace(values["reranker_url"]); saved != "" && sameProbeOrigin(targetURL, saved) {
-		return SplitAPIKeys(values["reranker_api_key"])
+	if saved := strings.TrimSpace(values[service+"_url"]); saved != "" && sameProbeOrigin(targetURL, saved) {
+		return SplitAPIKeys(values[service+"_api_key"])
 	}
 	return nil
 }
 
 func runCheck(ctx context.Context, name, model string, probe func(context.Context) (string, error)) ModelCheck {
+	return runCheckWith(ctx, probeHTTP, name, model, probe)
+}
+
+func runCheckWith(ctx context.Context, client *http.Client, name, model string, probe func(context.Context) (string, error)) ModelCheck {
 	check := ModelCheck{Name: name, Model: model}
 	if strings.TrimSpace(model) == "" {
 		check.Detail = "model is not configured"
 		return check
 	}
-	cctx, cancel := context.WithTimeout(withHTTPClient(ctx, probeHTTP), modelTestTTL)
+	cctx, cancel := context.WithTimeout(withHTTPClient(testOperation(ctx), client), client.Timeout)
 	defer cancel()
 	started := time.Now()
 	detail, err := probe(cctx)
@@ -258,6 +269,7 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 		Dimensions:      rs.EmbeddingDimensions,
 		InputType:       rs.EmbeddingInputType,
 		DimensionsField: rs.EmbeddingDimensionsField,
+		log:             s.calls,
 	}
 	checks := []ModelCheck{runCheck(ctx, "embedding", rs.EmbeddingModel, func(ctx context.Context) (string, error) {
 		vector, err := embedQuery(ctx, ecfg, "where is the http request handler")
@@ -275,7 +287,7 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 		return fmt.Sprintf("%d dimensions", len(vector)), nil
 	})}
 	if rs.RerankerEnabled {
-		rcfg := RerankConfig{Enabled: true, URL: rs.EmbeddingURL, Model: rs.RerankerModel, APIKeys: keys}
+		rcfg := RerankConfig{Enabled: true, URL: rs.EmbeddingURL, Model: rs.RerankerModel, APIKeys: keys, log: s.calls}
 		if rs.RerankerSeparate {
 			url := strings.TrimSpace(rs.RerankerURL)
 			if url == "" {
@@ -284,7 +296,7 @@ func (s *Service) TestSemanticModels(ctx context.Context, rs domain.RetrievalSet
 			if err := validateProbeURL(url); err != nil {
 				return append(checks, ModelCheck{Name: "reranker", Model: rs.RerankerModel, Detail: err.Error()})
 			}
-			rcfg.URL, rcfg.APIKeys = url, s.rerankProbeKeys(ctx, rs.RerankerAPIKey, url)
+			rcfg.URL, rcfg.APIKeys = url, s.separateProbeKeys(ctx, rs.RerankerAPIKey, url, "reranker")
 		}
 		checks = append(checks, runCheck(ctx, "reranker", rs.RerankerModel, func(ctx context.Context) (string, error) {
 			scores, err := rerankDocuments(ctx, rcfg, "parse json request body", []string{
@@ -316,10 +328,7 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 	cfg := s.languageProbeConfig(ctx, rs)
 	chat := func(model string, reasoning Reasoning, overrides string) func(context.Context) (string, error) {
 		return func(ctx context.Context) (string, error) {
-			url := strings.TrimSuffix(cfg.URL, "/")
-			if !strings.HasSuffix(url, "/v1") {
-				url += "/v1"
-			}
+			url := ChatBaseURL(FormatOpenAI, cfg.URL)
 			var response struct {
 				Model   string `json:"model"`
 				Choices []struct {
@@ -334,7 +343,7 @@ func (s *Service) TestLanguageModels(ctx context.Context, rs domain.RetrievalSet
 				"stream":     false,
 				"max_tokens": 16,
 			}
-			if err := cfg.postChatWithPolicy(ctx, url, body, &response, reasoning, overrides, false); err != nil {
+			if err := cfg.postChatWithPolicy(ctx, purposeTest, url, body, &response, reasoning, overrides, false); err != nil {
 				return "", err
 			}
 			if len(response.Choices) == 0 || strings.TrimSpace(response.Choices[0].Message.Content) == "" {
@@ -367,6 +376,7 @@ func (s *Service) languageProbeConfig(ctx context.Context, rs domain.RetrievalSe
 		QueryOverrides: rs.QueryOverrides,
 		Providers:      ParseProviderList(strings.Join(rs.EnhancerProviders, ",")),
 		Reasoning:      Reasoning{Effort: strings.TrimSpace(rs.EnhancerReasoningEffort), Headroom: headroom},
+		log:            s.calls,
 	}
 }
 
@@ -469,7 +479,7 @@ func decomposeCheck(ctx context.Context, cfg EnhanceConfig, query string) func()
 }
 
 // SampleModels exercises the named model paths ("embedding", "reranker",
-// "enhancer", "expansion", "decompose", "summary") on realistic inputs and
+// "enhancer", "expansion", "decompose", "summary", "organizer") on realistic inputs and
 // returns what the models answered. ctx must carry WithTrialSettings, and rs
 // must describe the same settings; empty query and prompt use the samples.
 func (s *Service) SampleModels(ctx context.Context, rs domain.RetrievalSettings, names []string, query, prompt string) []ModelCheck {
@@ -519,6 +529,9 @@ func (s *Service) SampleModels(ctx context.Context, rs domain.RetrievalSettings,
 				out = append(out, c)
 			}
 		}
+	}
+	if slices.Contains(names, "organizer") && rs.OrganizerEnabled {
+		out = append(out, s.TestOrganizer(ctx, rs)...)
 	}
 	return out
 }

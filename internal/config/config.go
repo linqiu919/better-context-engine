@@ -42,6 +42,9 @@ type Config struct {
 	// keyword "cloudflare" expands to Cloudflare's edge ranges. Set to
 	// "none" to ignore forwarded headers completely.
 	TrustedProxies string
+	// RetiredEnv names variables of earlier versions that are still set but no
+	// longer read; the console tells administrators what replaced them.
+	RetiredEnv []string
 	// PublicURL is the externally reachable base URL (scheme+host), used to
 	// build the OAuth redirect URI and to bind passkeys.
 	PublicURL string
@@ -122,6 +125,15 @@ func loadDotEnv() {
 	}
 }
 
+func retiredEnv() (set []string) {
+	for _, name := range []string{"LINUXDO_CLIENT_ID", "ACE_TOKEN"} {
+		if os.Getenv(name) != "" {
+			set = append(set, name)
+		}
+	}
+	return set
+}
+
 func Load() Config {
 	loadDotEnv()
 	return Config{
@@ -172,6 +184,7 @@ func Load() Config {
 		SMTPFrom:             env("SMTP_FROM", os.Getenv("SMTP_USERNAME")),
 		TurnstileSiteKey:     os.Getenv("TURNSTILE_SITE_KEY"),
 		TurnstileSecretKey:   os.Getenv("TURNSTILE_SECRET_KEY"),
+		RetiredEnv:           retiredEnv(),
 		GitAllowedHosts:      os.Getenv("BCE_GIT_ALLOWED_HOSTS"),
 		GitAllowPrivateHosts: envBool("BCE_GIT_ALLOW_PRIVATE_HOSTS", false),
 		GitAllowHTTP:         envBool("BCE_GIT_ALLOW_HTTP", false),

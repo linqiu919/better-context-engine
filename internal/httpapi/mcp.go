@@ -21,12 +21,12 @@ import (
 // reset the retrieval configuration. It is stateless: every request carries
 // its token, and the token's scopes decide which tools exist.
 
-const mcpInstructions = `Manages the retrieval configuration of this Better Context Engine server: models, request parameters and search ranking.
+const mcpInstructions = `Manages the model and search configuration of this BCE server: models, request parameters, search ranking and the model that organizes project memories. Users, teams, sign-in, quotas, rules and the memories themselves are managed in the console.
 
 Start with config_get. Each field has a level:
 - direct: config_set applies it once the affected models pass a test.
 - evaluated: it changes search ranking. Run config_tune with the same changes first, then pass its tune_id to config_set.
-- confirm: service addresses and the embedding model. config_set only files a proposal; an administrator confirms it in the console, under system settings.
+- confirm: service addresses, the embedding model and the switch for organizing memories. config_set only files a proposal; an administrator confirms it in the console, under Settings > Audit log > Change history.
 API keys can neither be read nor changed here.
 
 Every change needs the version from config_get as base_version, and a reason. To undo a change use config_reset. Ask the user before changing the configuration unless they already told you to.`
@@ -57,7 +57,7 @@ type mcpSession struct {
 
 func (s *Server) mcpServer(r *http.Request, cache *mcp.SchemaCache) *mcp.Server {
 	m := &mcpSession{s: s, user: currentUser(r), grant: restrictedGrant(r)}
-	server := mcp.NewServer(&mcp.Implementation{Name: "better-context-engine", Title: "Better Context Engine", Version: "1"}, &mcp.ServerOptions{
+	server := mcp.NewServer(&mcp.Implementation{Name: "better-context-engine", Title: "Better Context Everywhere", Version: "1"}, &mcp.ServerOptions{
 		Instructions: mcpInstructions, SchemaCache: cache, Logger: s.logger,
 	})
 	no, yes := false, true
@@ -112,6 +112,7 @@ type mcpProjectView struct {
 	ProjectID  string `json:"project_id,omitempty"`
 	SnapshotID string `json:"snapshot_id,omitempty"`
 	Name       string `json:"name"`
+	Team       string `json:"team,omitempty"`
 	Branch     string `json:"branch,omitempty"`
 	Files      int    `json:"files"`
 }
@@ -160,17 +161,26 @@ func (m *mcpSession) get(ctx context.Context, _ mcpGetIn) (any, error) {
 	}, nil
 }
 
-// projects lists what the token may search: its cloud projects and, when it is
-// not limited to some of them, the owner's own MCP projects.
+// projects lists what the token may search: the cloud projects of its owner and
+// of the teams the owner is in and, when it is not limited to some of them, the
+// owner's own MCP projects.
 func (m *mcpSession) projects(ctx context.Context) ([]mcpProjectView, error) {
-	managed, err := m.s.indexer.ListManagedProjects(ctx, m.user.ID)
+	managed, err := m.s.readableManaged(ctx, m.user.ID)
 	if err != nil {
 		return nil, err
+	}
+	teams, err := m.s.store.ListTeams(ctx, m.user.ID, false)
+	if err != nil {
+		return nil, err
+	}
+	teamNames := map[string]string{}
+	for _, t := range teams {
+		teamNames[t.ID] = t.Name
 	}
 	out := []mcpProjectView{}
 	for _, p := range managed {
 		if p.SnapshotID != "" && m.grant.allows(p.ID) {
-			out = append(out, mcpProjectView{ProjectID: p.ID, Name: p.Name, Branch: p.Branch, Files: p.FileCount})
+			out = append(out, mcpProjectView{ProjectID: p.ID, Name: p.Name, Team: teamNames[p.TeamID], Branch: p.Branch, Files: p.FileCount})
 		}
 	}
 	if len(m.grant.projectIDs) > 0 {
@@ -202,7 +212,7 @@ func (m *mcpSession) snapshot(ctx context.Context, projectID, snapshotID string)
 		return domain.Snapshot{}, badConfig("project not found; config_get lists the projects this token can search")
 	}
 	if projectID != "" {
-		p, err := m.s.store.ManagedProjectByID(ctx, m.user.ID, projectID)
+		p, err := m.s.store.ManagedProjectByID(ctx, "", projectID)
 		if err != nil {
 			return domain.Snapshot{}, err
 		}
@@ -292,7 +302,7 @@ func (m *mcpSession) revision(ctx context.Context, id int64) (domain.ConfigRevis
 
 type mcpTestIn struct {
 	Changes map[string]any `json:"changes,omitempty" jsonschema:"field values to try without saving, by the names config_get gives"`
-	Checks  []string       `json:"checks,omitempty" jsonschema:"model paths to call: embedding, reranker, enhancer, expansion, decompose, summary; by default those the changes affect, or all"`
+	Checks  []string       `json:"checks,omitempty" jsonschema:"model paths to call: embedding, reranker, enhancer, expansion, decompose, summary, organizer; by default those the changes affect, or all"`
 	Query   string         `json:"query,omitempty" jsonschema:"search question for expansion and decompose; a built-in one by default"`
 	Prompt  string         `json:"prompt,omitempty" jsonschema:"prompt for the enhancer to rewrite; a built-in one by default"`
 }
@@ -314,7 +324,7 @@ func (m *mcpSession) test(ctx context.Context, in mcpTestIn) (any, error) {
 		if changesLevel(p.changes) == levelConfirm {
 			return nil, badConfig("service addresses and the embedding model cannot be tried here; file them with config_set and they are tested when an administrator confirms")
 		}
-		st, names = p.to, changesChecks(p.changes)
+		st, names = p.to, p.modelChecks()
 		if len(names) == 0 && len(in.Checks) == 0 {
 			return nil, badConfig("these fields have no model to test; compare them with config_tune")
 		}
@@ -331,6 +341,9 @@ func (m *mcpSession) test(ctx context.Context, in mcpTestIn) (any, error) {
 		return nil, err
 	}
 	checks := m.s.indexer.SampleModels(indexer.WithTrialSettings(ctx, st.raw), st.settings, names, strings.TrimSpace(in.Query), strings.TrimSpace(in.Prompt))
+	if len(checks) == 0 {
+		return nil, badConfig("nothing was tested: these models are turned off")
+	}
 	ok, status := true, "success"
 	for _, c := range checks {
 		ok = ok && c.OK
@@ -501,7 +514,7 @@ func (m *mcpSession) reset(ctx context.Context, in mcpResetIn) (any, error) {
 	case "", "stable":
 		id := stableConfigID(st.raw)
 		if id == 0 {
-			return nil, badConfig("no stable configuration is marked yet: an administrator marks it in the console under system settings; until then use target previous, revision or default")
+			return nil, badConfig("no stable configuration is marked yet: an administrator marks it in the console, under Settings > Audit log > Change history; until then use target previous, revision or default")
 		}
 		rev, err := m.revision(ctx, id)
 		if err != nil {
@@ -633,7 +646,7 @@ func (m *mcpSession) submit(ctx context.Context, p proposal, action, reason, tun
 				return nil, err
 			}
 		}
-		if len(changesChecks(p.changes)) > 0 {
+		if len(p.modelChecks()) > 0 {
 			if err := m.s.takeConfigBudget(1, 0); err != nil {
 				return nil, err
 			}
@@ -673,7 +686,7 @@ func (m *mcpSession) file(ctx context.Context, p proposal, rev domain.ConfigRevi
 	m.audit(ctx, "retrieval_settings.propose", "success", map[string]any{"revision": rev.ID, "fields": fields})
 	return map[string]any{
 		"status": "pending_confirmation", "revision": rev.ID, "version": p.from.version(), "changes": publicConfigChanges(p.changes),
-		"message": "Nothing changed yet. The whole change waits for an administrator to confirm it in the console, under system settings.",
+		"message": "Nothing changed yet. The whole change waits for an administrator to confirm it in the console, under Settings > Audit log > Change history.",
 	}, nil
 }
 

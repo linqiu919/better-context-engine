@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import { Input, Select } from '@geist-ui/core'
+import { Input } from '@geist-ui/core'
+import { Select } from './Select'
 import { useI18n } from '../i18n'
+import { FieldError } from './Field'
 
 // 邮箱域名白名单由后端下发；输入拆成「前缀 + 域名下拉」，
 // 粘贴完整邮箱时自动按 @ 拆分（域名在白名单内则同步选中）。
 // onChange 给出完整地址，未填完时为空串。
-export function EmailField({domains,label,autoFocus,onChange}:{domains:string[];label:string;autoFocus?:boolean;onChange:(email:string)=>void}){
+export function EmailField({domains,label,error,autoFocus,onChange}:{domains:string[];label:string;error?:string;autoFocus?:boolean;onChange:(email:string)=>void}){
   const {t}=useI18n()
   const [local,setLocal]=useState(''),[domain,setDomain]=useState(domains[0]||'')
   const email=local.trim()&&domain?`${local.trim()}@${domain}`:''
@@ -14,11 +16,9 @@ export function EmailField({domains,label,autoFocus,onChange}:{domains:string[];
   // not one of the offered options.
   useEffect(()=>{if(!domains.includes(domain))setDomain(domains[0]||'')},[domains.join(','),domain])
   useEffect(()=>onChange(email),[email])
-  return <div className="email-row">
-    <Input crossOrigin="" width="100%" autoFocus={autoFocus} autoComplete="off" value={local} onChange={e=>onLocal(e.target.value)}>{label}</Input>
+  return <div className={`field${error?' bad':''}`}><div className="email-row">
+    <Input crossOrigin="" width="100%" autoFocus={autoFocus} autoComplete="off" aria-invalid={!!error||undefined} value={local} onChange={e=>onLocal(e.target.value)}>{label}</Input>
     <span className="email-at" aria-hidden="true">@</span>
-    <Select className="email-domain" value={domain} onChange={v=>setDomain(v as string)} aria-label={t('Email provider')}>
-      {domains.map(d=><Select.Option key={d} value={d}>{d}</Select.Option>)}
-    </Select>
-  </div>
+    <Select field className="email-domain" label={t('Email provider')} value={domain} options={domains.map(d=>[d,d])} onChange={setDomain}/>
+  </div><FieldError text={error}/></div>
 }

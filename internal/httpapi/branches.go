@@ -66,7 +66,7 @@ func (s *Server) deleteBranchIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, user := r.Context(), currentUser(r)
 	branches := []string{}
-	err := s.removeBCEProject(ctx, user, name, branch, func() error {
+	err := s.removeBCEProject(ctx, user, user.ID, name, branch, func() error {
 		refs, err := s.store.BCEProjectRefs(ctx, user.ID)
 		if err != nil {
 			return err

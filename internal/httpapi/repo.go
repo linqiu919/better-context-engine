@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	if latencyUser != "" {
 		site := s.latencyProfile(r.Context(), "")
 		overview.Site = &site
+		overview.ProjectSearches = s.projectSearches(r.Context(), latencyUser)
 		jobs, err := s.store.ListJobs(r.Context(), latencyUser, false, 50)
 		if err != nil {
 			writeError(w, 500, err.Error())
@@ -227,23 +229,23 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 500, err.Error())
 			return
 		}
-		owned := false
+		owned, project := false, ""
 		for _, p := range projects {
 			if p.SnapshotID == req.SnapshotID {
-				owned = true
+				owned, project = true, p.Name
 				break
 			}
 		}
 		if !owned {
 			// Published managed projects are debuggable the same way.
-			managed, err := s.indexer.ListManagedProjects(r.Context(), currentUser(r).ID)
+			managed, err := s.readableManaged(r.Context(), currentUser(r).ID)
 			if err != nil {
 				writeError(w, 500, err.Error())
 				return
 			}
 			for _, p := range managed {
 				if p.SnapshotID == req.SnapshotID {
-					owned = true
+					owned, project = true, p.Name
 					break
 				}
 			}
@@ -261,7 +263,7 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		result, err := s.indexer.SearchBlobNamesWithFilter(r.Context(), req.Query, snap.BlobNames, userMaxOutput(r, req.MaxOutput), filter)
+		result, err := s.indexer.SearchBlobNamesWithFilter(indexer.WithCallProject(r.Context(), project), req.Query, snap.BlobNames, userMaxOutput(r, req.MaxOutput), filter)
 		if err != nil {
 			refund()
 			writeError(w, 500, err.Error())
@@ -272,14 +274,15 @@ func (s *Server) inspectSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	r2 := r.Clone(r.Context())
 	r2.SetPathValue("id", req.RepositoryID)
-	if _, ok := s.authorizedRepo(w, r2); !ok {
+	repo, ok := s.authorizedRepo(w, r2)
+	if !ok {
 		return
 	}
 	refund, ok := s.reserveQuota(w, r, "retrieval", 0)
 	if !ok {
 		return
 	}
-	result, err := s.indexer.SearchRepositoryWithFilter(r.Context(), req.RepositoryID, req.Query, userMaxOutput(r, req.MaxOutput), filter)
+	result, err := s.indexer.SearchRepositoryWithFilter(indexer.WithCallProject(r.Context(), repo.Name), req.RepositoryID, req.Query, userMaxOutput(r, req.MaxOutput), filter)
 	if err != nil {
 		refund()
 		writeError(w, 500, err.Error())
@@ -413,7 +416,7 @@ func (s *Server) userCanAccessSnapshot(ctx context.Context, user domain.User, sn
 	if owned {
 		return true, nil
 	}
-	managed, err := s.indexer.ListManagedProjects(ctx, user.ID)
+	managed, err := s.readableManaged(ctx, user.ID)
 	if err != nil {
 		return false, err
 	}
@@ -442,28 +445,18 @@ func (s *Server) resolveEvalSnapshot(w http.ResponseWriter, r *http.Request, sna
 		return domain.Snapshot{}, false
 	}
 	if projectID != "" {
-		project, err := s.store.ManagedProjectByID(ctx, user.ID, projectID)
-		if errors.Is(err, store.ErrNotFound) && user.Role == domain.RoleAdmin {
-			all, listErr := s.indexer.ListAllManagedProjects(ctx)
-			if listErr != nil {
-				writeError(w, 500, listErr.Error())
+		var project domain.ManagedProject
+		if user.Role == domain.RoleAdmin {
+			var err error
+			if project, err = s.store.ManagedProjectByID(ctx, "", projectID); err != nil {
+				writeStoreError(w, err, "project not found", "")
 				return domain.Snapshot{}, false
 			}
-			for _, p := range all {
-				if p.ID == projectID {
-					project = p
-					err = nil
-					break
-				}
+		} else {
+			var ok bool
+			if project, ok = s.managedProject(w, r, projectID, false); !ok {
+				return domain.Snapshot{}, false
 			}
-		}
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "project not found")
-			} else {
-				writeError(w, 500, err.Error())
-			}
-			return domain.Snapshot{}, false
 		}
 		if project.SnapshotID == "" {
 			writeErrorCode(w, http.StatusConflict, errProjectNotReady, "project has not been published yet")
@@ -778,7 +771,7 @@ func (s *Server) runEval(w http.ResponseWriter, r *http.Request) {
 	}
 	snapshotID := repo.SnapshotID
 	runSearch := func(ctx context.Context, query string, filter indexer.SearchFilter) (indexer.SearchResponse, error) {
-		return s.indexer.SearchRepositoryWithFilter(ctx, repo.ID, query, maxOutput, filter)
+		return s.indexer.SearchRepositoryWithFilter(indexer.WithCallProject(ctx, repo.Name), repo.ID, query, maxOutput, filter)
 	}
 	if req.SnapshotID != "" || req.ProjectID != "" {
 		snap, ok := s.resolveEvalSnapshot(w, r, req.SnapshotID, req.ProjectID)
@@ -907,12 +900,85 @@ func newLatencyProfile(metrics []domain.MetricPoint) domain.LatencyProfile {
 	for _, m := range metrics {
 		values = append(values, m.Value)
 	}
-	p := domain.LatencyProfile{SearchP50MS: percentile(values, .5), SearchP95MS: percentile(values, .95), SearchP99MS: percentile(values, .99)}
+	p := domain.LatencyProfile{SearchP50MS: percentile(values, .5), SearchP95MS: percentile(values, .95), SearchP99MS: percentile(values, .99), LatencyHours: latencyHours(metrics)}
 	if len(metrics) > 96 {
 		metrics = metrics[len(metrics)-96:]
 	}
 	p.LatencyPoints = metrics
 	return p
+}
+
+// latencyHours groups samples in time order into hourly percentiles.
+func latencyHours(metrics []domain.MetricPoint) []domain.LatencyHour {
+	hours, values := []domain.LatencyHour{}, []float64{}
+	for i, m := range metrics {
+		values = append(values, m.Value)
+		hour := m.Timestamp.Truncate(time.Hour)
+		if i+1 < len(metrics) && metrics[i+1].Timestamp.Truncate(time.Hour).Equal(hour) {
+			continue
+		}
+		hours = append(hours, domain.LatencyHour{Hour: hour, P50MS: percentile(values, .5), P95MS: percentile(values, .95)})
+		values = values[:0]
+	}
+	return hours
+}
+
+// recordProjectSearch counts a search for its caller and, in a team's project,
+// for the team. A team's own token is the team.
+func (s *Server) recordProjectSearch(r *http.Request, name string, project domain.ManagedProject) {
+	if name == "" || len(name) > 256 {
+		return
+	}
+	userID := currentUser(r).ID
+	_ = s.store.RecordProjectUsage(r.Context(), userID, name)
+	if project.TeamID != "" && project.TeamID != userID {
+		_ = s.store.RecordProjectUsage(r.Context(), project.TeamID, name)
+	}
+}
+
+// projectUsageDays is a year in whole weeks, as the project page draws it.
+const projectUsageDays = 53 * 7
+
+// myProjectUsage gives the caller's daily searches of one project, and
+// teamProjectUsage those of everybody in the team.
+func (s *Server) myProjectUsage(w http.ResponseWriter, r *http.Request) {
+	s.writeProjectUsage(w, r, currentUser(r).ID)
+}
+
+func (s *Server) teamProjectUsage(w http.ResponseWriter, r *http.Request) {
+	if t, ok := s.team(w, r, teamAnyone, true); ok {
+		s.writeProjectUsage(w, r, t.ID)
+	}
+}
+
+func (s *Server) writeProjectUsage(w http.ResponseWriter, r *http.Request, ownerID string) {
+	name := r.URL.Query().Get("project")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "project not found")
+		return
+	}
+	days, err := s.store.ProjectUsage(r.Context(), ownerID, name, projectUsageDays)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"days": days})
+}
+
+func (s *Server) projectSearches(ctx context.Context, userID string) []domain.ProjectCount {
+	days, _ := s.store.ProjectUsage(ctx, userID, "", 7)
+	counts := map[string]int{}
+	for _, d := range days {
+		counts[d.Project] += int(d.Count)
+	}
+	out := make([]domain.ProjectCount, 0, len(counts))
+	for name, count := range counts {
+		out = append(out, domain.ProjectCount{Name: name, Count: count})
+	}
+	slices.SortFunc(out, func(a, b domain.ProjectCount) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), cmp.Compare(a.Name, b.Name))
+	})
+	return out
 }
 
 // latencyUser, when set, limits the latency profile to that user's searches;

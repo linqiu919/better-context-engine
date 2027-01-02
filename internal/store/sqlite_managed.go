@@ -10,7 +10,7 @@ import (
 )
 
 func sqliteInsertManaged(ctx context.Context, c sqliteConn, m domain.ManagedProject) error {
-	n, err := sqliteExec(ctx, c, `INSERT INTO managed_projects(id,owner_id,name,branch,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(owner_id,name,branch) DO NOTHING`, m.ID, m.OwnerID, m.Name, m.Branch, m.CreatedAt)
+	n, err := sqliteExec(ctx, c, `INSERT INTO managed_projects(id,owner_id,name,branch,created_at,updated_at,team_id) VALUES(?1,?2,?3,?4,?5,?5,?6) ON CONFLICT DO NOTHING`, m.ID, m.OwnerID, m.Name, m.Branch, m.CreatedAt, m.TeamID)
 	if err == nil && n == 0 {
 		return ErrConflict
 	}
@@ -81,7 +81,7 @@ func (s *SQLite) UpdateManagedProjectGit(ctx context.Context, ownerID, projectID
 	if err != nil {
 		return domain.ManagedProject{}, err
 	}
-	return s.ManagedProjectByID(ctx, ownerID, projectID)
+	return s.ManagedProjectByID(ctx, "", projectID)
 }
 
 func (s *SQLite) ManagedProjectGitByID(ctx context.Context, projectID string) (domain.ManagedProject, domain.ManagedProjectGit, error) {
@@ -172,11 +172,11 @@ func (s *SQLite) ListManagedGitSyncRuns(ctx context.Context, projectID string, p
 	return out, total, err
 }
 
-func (s *SQLite) ManagedProjectByID(ctx context.Context, ownerID, id string) (domain.ManagedProject, error) {
-	return scanManaged(sqliteQueryRow(ctx, s.r, `SELECT `+managedColumns+` `+managedSelectFrom+` WHERE m.id=?1 AND m.owner_id=?2`, id, ownerID))
+func (s *SQLite) ManagedProjectByID(ctx context.Context, holderID, id string) (domain.ManagedProject, error) {
+	return scanManaged(sqliteQueryRow(ctx, s.r, `SELECT `+managedColumns+` `+managedSelectFrom+` WHERE m.id=?1 AND (?2='' OR m.team_id=?2 OR (m.team_id='' AND m.owner_id=?2))`, id, holderID))
 }
-func (s *SQLite) ListManagedProjects(ctx context.Context, ownerID, modelID string) ([]domain.ManagedProject, error) {
-	return s.listManaged(ctx, ` WHERE m.owner_id=?1`, []any{ownerID}, modelID)
+func (s *SQLite) ListManagedProjects(ctx context.Context, holderID, modelID string) ([]domain.ManagedProject, error) {
+	return s.listManaged(ctx, ` WHERE m.team_id=?1 OR (m.team_id='' AND m.owner_id=?1)`, []any{holderID}, modelID)
 }
 func (s *SQLite) ListAllManagedProjects(ctx context.Context, modelID string) ([]domain.ManagedProject, error) {
 	return s.listManaged(ctx, ``, nil, modelID)
@@ -208,7 +208,7 @@ func (s *SQLite) PublishManagedProject(ctx context.Context, ownerID, id, snapsho
 	if err != nil {
 		return domain.ManagedProject{}, domain.ManagedProject{}, err
 	}
-	updated, err = s.ManagedProjectByID(ctx, ownerID, id)
+	updated, err = s.ManagedProjectByID(ctx, "", id)
 	return prev, updated, err
 }
 

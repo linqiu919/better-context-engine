@@ -20,6 +20,7 @@ type expansionPool struct {
 type expansionCall struct {
 	done   chan struct{}
 	result queryExpansion
+	op     *Operation // for the call log
 }
 
 func (p *expansionPool) invalidate() {
@@ -54,6 +55,7 @@ func (s *Service) sharedExpansion(ctx context.Context, query string) queryExpans
 		return v
 	}
 	if call := p.active[key]; call != nil {
+		call.op.Share(operationFrom(ctx).userID())
 		p.mu.Unlock()
 		select {
 		case <-call.done:
@@ -70,7 +72,7 @@ func (s *Service) sharedExpansion(ctx context.Context, query string) queryExpans
 	if p.active == nil {
 		p.active = make(map[string]*expansionCall)
 	}
-	call := &expansionCall{done: make(chan struct{})}
+	call := &expansionCall{done: make(chan struct{}), op: operationFrom(ctx).part()}
 	p.active[key] = call
 	// Close cancels stopCtx under this same lock before waiting on bgWG.
 	s.bgWG.Add(1)
@@ -79,7 +81,7 @@ func (s *Service) sharedExpansion(ctx context.Context, query string) queryExpans
 
 	// The search never waits for this call. Bound its total lifetime to one
 	// search budget, even if the initiating search has already returned.
-	work, cancel := context.WithTimeout(s.stopCtx, searchBudget)
+	work, cancel := context.WithTimeout(WithOperation(s.stopCtx, call.op), searchBudget)
 	defer cancel()
 	result, ok := requestExpansion(work, cfg, query)
 	p.mu.Lock()

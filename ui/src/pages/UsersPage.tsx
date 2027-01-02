@@ -1,20 +1,29 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Input, Loading, Select } from '@geist-ui/core'
-import { Key, Mail, Pause, Play, Sliders, UserPlus } from '@geist-ui/icons'
+import { Input, Loading } from '@geist-ui/core'
+import { Select } from '../components/Select'
+import { Button } from '../components/Button'
+import { Key, LogOut, Mail, Slash, Play, Search, Sliders, UserPlus } from '../icons'
 import { api, jsonBody } from '../api'
-import type { QuotaSettings, Role, User } from '../types'
+import type { Handover, QuotaSettings, Role, User } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
+import { TextField } from '../components/Field'
+import { useCheck } from '../hooks/useCheck'
+import { LIMIT_MAX, emailAddress, newPassword, userName, whole } from '../lib/checks'
+import { Avatar } from '../components/Avatar'
 import { PageHeader } from '../components/PageHeader'
 import { RowActions } from '../components/RowMenu'
 import { Status } from '../components/Status'
 import { Empty } from '../components/Empty'
 import { Pagination } from '../components/Pagination'
 import { ConfirmModal } from '../components/ConfirmModal'
+import { DisableModal, handoverPath } from '../components/HandoverModal'
 import { usePaged } from '../hooks/usePaged'
 import { useFitRows } from '../hooks/useFitRows'
-import { bytes, formatDate } from '../lib/format'
+import { bytes, formatRecent } from '../lib/format'
 import { useResource } from '../hooks/useResource'
 import { LoadError } from '../components/LoadError'
+import { useEscape } from '../hooks/useEscape'
 
 const QUOTA_OVERRIDE_KEYS=[
   'quota_storage_mb',
@@ -27,6 +36,12 @@ const QUOTA_OVERRIDE_KEYS=[
 ] as const
 
 type QuotaOverrideKey = typeof QUOTA_OVERRIDE_KEYS[number]
+// The fields of the quota dialog: the limit, its label, the default and the highest value.
+const QUOTA_FIELDS:readonly (readonly [QuotaOverrideKey,string,keyof QuotaSettings,number])[]=[
+  ['quota_storage_mb','Storage limit (MB)','storage_limit_mb',LIMIT_MAX.storage],['quota_daily_upload','Daily upload','daily_upload',LIMIT_MAX.daily],
+  ['quota_daily_retrieval','Daily retrieval','daily_retrieval',LIMIT_MAX.daily],['quota_daily_enhance','Daily enhance','daily_enhance',LIMIT_MAX.daily],
+  ['rpm_retrieval','Retrieval RPM','rpm_retrieval',LIMIT_MAX.rpm],['rpm_upload','Upload RPM','rpm_upload',LIMIT_MAX.rpm],['rpm_enhance','Enhance RPM','rpm_enhance',LIMIT_MAX.rpm],
+]
 
 function effectiveLimits(user:User,defaults:QuotaSettings):QuotaSettings{
   return {
@@ -74,24 +89,25 @@ export function UsersPage(){
   const load=list.reload
   // One enable/disable at a time per row; a failure is shown, not swallowed.
   const [toggling,setToggling]=useState<string|null>(null)
-  const [toggleError,setToggleError]=useState('')
-  const toggle=async(user:User)=>{
+  const [leaving,setLeaving]=useState<{user:User;has:Handover}|null>(null)
+  const act=async(user:User,run:()=>Promise<void>)=>{
     if(toggling)return
-    setToggling(user.id);setToggleError('')
-    try{await api(`/api/v1/admin/users/${user.id}`,{method:'PATCH',...jsonBody({disabled:!user.disabled})});load()}
-    catch(e){setToggleError(`${user.username}: ${t((e as Error).message)}`)}
+    setToggling(user.id)
+    try{await run()}
+    catch(e){toast.error(`${user.username}: ${t((e as Error).message)}`)}
     finally{setToggling(null)}
   }
+  const enable=(user:User)=>act(user,async()=>{await api(`/api/v1/admin/users/${user.id}`,{method:'PATCH',...jsonBody({disabled:false})});load()})
+  const handOver=(user:User)=>act(user,async()=>setLeaving({user,has:await api<Handover>(handoverPath(user.id))}))
   const [editingEmail,setEditingEmail]=useState<User|null>(null)
   const [editingQuota,setEditingQuota]=useState<User|null>(null)
   const [pendingReset,setPendingReset]=useState<User|null>(null)
   const [resetting,setResetting]=useState(false)
-  const [resetError,setResetError]=useState('')
   const confirmReset=async()=>{
     if(!pendingReset||resetting)return
-    setResetting(true);setResetError('')
-    try{await api(`/api/v1/admin/users/${pendingReset.id}/reset-quota`,{method:'POST'});setPendingReset(null);load()}
-    catch(e){setResetError((e as Error).message)}
+    setResetting(true)
+    try{await api(`/api/v1/admin/users/${pendingReset.id}/reset-quota`,{method:'POST'});setPendingReset(null);load();toast.ok('Quota reset')}
+    catch(e){toast.error(e)}
     finally{setResetting(false)}
   }
   const [creating,setCreating]=useState(false)
@@ -99,18 +115,17 @@ export function UsersPage(){
   return <>
     <PageHeader title={t('User management')} description={t('Local accounts, repository ownership and retrieval usage.')}
       actions={<>
-        <Input crossOrigin="" scale={0.75} clearable placeholder={t('Filter by username')} aria-label={t('Filter by username')} value={query} onChange={e=>setQuery(e.target.value)}/>
+        <label className="table-search compact"><Search size={13}/><input type="search" placeholder={t('Filter by username')} aria-label={t('Filter by username')} value={query} onChange={e=>setQuery(e.target.value)}/></label>
         <Button auto scale={0.75} type="secondary" icon={<UserPlus/>} onClick={()=>setCreating(true)}>{t('New user')}</Button>
       </>}/>
     {list.error&&<LoadError error={list.error} onRetry={list.reload}/>}
-    {toggleError&&<p className="form-error">{toggleError}</p>}
     <div className="data-table-wrap" role="region" tabIndex={0}>
       <table className="data-table fixed-table card-table users-table">
         <thead><tr>
           <th>{t('User')}</th>
           <th className="wide-only">{t('Role')}</th>
           <th>{t('Status')}</th>
-          <th className="wide-only num">{t('Repositories')}</th>
+          <th className="wide-only num">{t('Projects')}</th>
           <th>{t('Storage')}</th>
           <th>{t('Today usage')}</th>
           <th className="mid-only">{t('Last active')}</th>
@@ -121,7 +136,7 @@ export function UsersPage(){
           const custom=user.role!=='admin'&&hasCustomQuota(user)
           return <tr key={user.id}>
             <td className="c-main"><div className="user-cell">
-              <span className="avatar">{user.avatar_url?<img src={user.avatar_url} alt=""/>:user.username.slice(0,2).toUpperCase()}</span>
+              <Avatar user={user}/>
               <div><div className="cell-line"><strong title={user.username}>{user.username}</strong>
               {user.linuxdo_id!=null&&<span className="linuxdo-badge" title={`LinuxDo: ${user.linuxdo_username||''} · Lv${user.trust_level||0}`}><img src="/linuxdo.svg" alt="LinuxDo"/>Lv{user.trust_level||0}</span>}
               {custom&&<span className="custom-quota-badge" title={customQuotaSummary(user,t)}>{t('Custom quota')}</span>}
@@ -138,25 +153,27 @@ export function UsersPage(){
                 <span title={t('Enhance today')}><i className="dot-enhance"/>{user.enhance_today||0}/{eff.daily_enhance}</span>
                 <span title={t('Uploads today')}><i className="dot-upload"/>{user.upload_today||0}/{eff.daily_upload}</span>
               </div>}</td>
-            <td className="mid-only">{formatDate(user.last_active_at,language)}</td>
+            <td className="mid-only">{formatRecent(user.last_active_at,language)}</td>
             <td className="c-act"><RowActions max={2} items={[
               {label:t('Email'),icon:<Mail/>,onAction:()=>setEditingEmail(user)},
               ...(user.role==='admin'?[]:[
                 ...(limits?[{label:t('Quota'),icon:<Sliders/>,onAction:()=>setEditingQuota(user)}]:[]),
-                {label:t('Reset'),icon:<Key/>,onAction:()=>{setPendingReset(user);setResetError('')}},
-                {label:t(user.disabled?'Enable':'Disable'),icon:user.disabled?<Play/>:<Pause/>,disabled:!!toggling,onAction:()=>void toggle(user)},
+                {label:t('Reset'),icon:<Key/>,onAction:()=>{setPendingReset(user)}},
+                {label:t(user.disabled?'Enable':'Disable'),icon:user.disabled?<Play/>:<Slash/>,disabled:!!toggling,onAction:()=>void(user.disabled?enable(user):handOver(user))},
+                ...(user.disabled?[{label:t('Handover'),icon:<LogOut/>,disabled:!!toggling,onAction:()=>void handOver(user)}]:[]),
               ]),
             ]}/></td>
           </tr>
         })}</tbody>
       </table>
-      {visible.length===0&&<Empty title={t('No matching users.')} text={t('Try a different keyword.')}/>}
+      {visible.length===0&&<Empty icon={Search} title={t('No matching users.')} text={t('Try a different keyword.')}/>}
     </div>
     <Pagination total={userPager.total} page={userPager.page} onChange={userPager.setPage} size={userPager.size}/>
-    {creating&&<CreateUserModal onClose={()=>setCreating(false)} onCreated={()=>{setCreating(false);setQuery('');load()}}/>}
-    {editingEmail&&<UserEmailModal user={editingEmail} onClose={()=>setEditingEmail(null)} onSaved={()=>{setEditingEmail(null);load()}}/>}
-    {editingQuota&&limits&&<UserQuotaModal user={editingQuota} defaults={limits} onClose={()=>setEditingQuota(null)} onSaved={()=>{setEditingQuota(null);load()}}/>}
-    {pendingReset&&<ConfirmModal title={t('Reset quota')} target={pendingReset.username} text={t("Reset today's counters for this user?")} confirmLabel={t('Reset')} busy={resetting} error={resetError} onCancel={()=>setPendingReset(null)} onConfirm={confirmReset}/>}
+    {creating&&<CreateUserModal onClose={()=>setCreating(false)} onCreated={()=>{setCreating(false);setQuery('');load();toast.ok('User created')}}/>}
+    {leaving&&<DisableModal user={leaving.user} users={users} start={leaving.has} onChanged={load} onClose={()=>setLeaving(null)}/>}
+    {editingEmail&&<UserEmailModal user={editingEmail} onClose={()=>setEditingEmail(null)} onSaved={()=>{setEditingEmail(null);load();toast.ok('Saved')}}/>}
+    {editingQuota&&limits&&<UserQuotaModal user={editingQuota} defaults={limits} onClose={()=>setEditingQuota(null)} onSaved={()=>{setEditingQuota(null);load();toast.ok('Saved')}}/>}
+    {pendingReset&&<ConfirmModal title={t('Reset quota')} target={pendingReset.username} text={t("Reset today's counters for this user?")} confirmLabel={t('Reset')} busy={resetting} onCancel={()=>setPendingReset(null)} onConfirm={confirmReset}/>}
   </>
 }
 
@@ -167,11 +184,12 @@ function UserEmailModal({user,onClose,onSaved}:{user:User;onClose:()=>void;onSav
   const [email,setEmail]=useState(user.email||'')
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  useEscape(onClose,busy)
   const cancel=()=>{if(!busy)onClose()}
+  const check=useCheck({email:emailAddress(t,email)})
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(busy)return
+    if(busy||!check.ok())return
     setBusy(true);setError('')
     try{await api<User>(`/api/v1/admin/users/${user.id}`,{method:'PATCH',...jsonBody({email:email.trim()})});onSaved()}
     catch(err){setError(t((err as Error).message));setBusy(false)}
@@ -181,7 +199,7 @@ function UserEmailModal({user,onClose,onSaved}:{user:User;onClose:()=>void;onSav
     <p className="modal-target">{user.username}</p>
     <p className="modal-text">{t('Takes effect right away. Make sure the address belongs to this user. Leave blank to remove it.')}</p>
     <div className="modal-form">
-      <Input crossOrigin="" width="100%" autoFocus autoComplete="off" value={email} onChange={e=>{setEmail(e.target.value);setError('')}}>{t('Email')}</Input>
+      <TextField autoFocus optional label={t('Email')} value={email} onChange={v=>{setEmail(v);setError('')}} error={check.of('email')}/>
     </div>
     {error&&<p className="form-error">{error}</p>}
     <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy} disabled={email.trim()===(user.email||'')}>{t('Save')}</Button></div>
@@ -204,7 +222,7 @@ function UserQuotaModal({user,defaults,onClose,onSaved}:{user:User;defaults:Quot
   })
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  useEscape(onClose,busy)
   const cancel=()=>{if(!busy)onClose()}
   const setField=(k:QuotaOverrideKey,v:string)=>{setForm(cur=>({...cur,[k]:v}));setError('')}
   const clearAll=()=>{
@@ -212,45 +230,28 @@ function UserQuotaModal({user,defaults,onClose,onSaved}:{user:User;defaults:Quot
     setError('')
   }
   const anyFilled=QUOTA_OVERRIDE_KEYS.some(k=>form[k].trim()!=='')
+  // Blank and 0 both stand for the default of the site.
+  const check=useCheck(Object.fromEntries(QUOTA_FIELDS.map(([key,label,,max])=>[key,whole(t,t(label),form[key],0,max,true)])))
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(busy)return
-    const payload:Record<QuotaOverrideKey,number>={
-      quota_storage_mb:0,quota_daily_retrieval:0,quota_daily_enhance:0,quota_daily_upload:0,rpm_retrieval:0,rpm_upload:0,rpm_enhance:0,
-    }
-    for(const k of QUOTA_OVERRIDE_KEYS){
-      const raw=form[k].trim()
-      if(raw===''){payload[k]=0;continue}
-      if(!/^\d+$/.test(raw)){setError(t('Quota values must be whole numbers (0 or blank for default).'));return}
-      const n=Number(raw)
-      if(!Number.isSafeInteger(n)||n<0){setError(t('Quota values must be whole numbers (0 or blank for default).'));return}
-      payload[k]=n
-    }
+    if(busy||!check.ok())return
+    const payload=Object.fromEntries(QUOTA_FIELDS.map(([key])=>[key,Number(form[key])]))
     setBusy(true);setError('')
     try{
       await api<User>(`/api/v1/admin/users/${user.id}`,{method:'PATCH',...jsonBody(payload)})
       onSaved()
     }catch(err){setError(t((err as Error).message));setBusy(false)}
   }
-  const ph=(n:number)=>`${t('Default')} ${n}`
-  return <div className="modal-backdrop" onClick={cancel}><form className="modal-card quota-modal-card" role="dialog" aria-modal="true" aria-label={t('User quota')} onClick={e=>e.stopPropagation()} onSubmit={submit}>
+  const fields=(from:number,to:number)=>QUOTA_FIELDS.slice(from,to).map(([key,label,limit])=><TextField key={key} number label={t(label)} min={0} placeholder={`${t('Default')} ${defaults[limit]}`} value={form[key]} onChange={v=>setField(key,v)} error={check.of(key)}/>)
+  return <div className="modal-backdrop" onClick={cancel}><form className="modal-card quota-modal-card" role="dialog" aria-modal="true" aria-label={t('User quota')} onClick={e=>e.stopPropagation()} noValidate onSubmit={submit}>
     <h3>{t('User quota')}</h3>
     <p className="modal-target">{user.username}</p>
     <p className="modal-text">{t('Leave blank or enter 0 to inherit the global default. Changes take effect immediately.')}</p>
     <div className="modal-form">
       <p className="quota-modal-section">{t('Quota limits')}</p>
-      <div className="modal-two-col">
-        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.storage_limit_mb)} value={form.quota_storage_mb} onChange={e=>setField('quota_storage_mb',e.target.value)}>{t('Storage limit (MB)')}</Input>
-        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.daily_upload)} value={form.quota_daily_upload} onChange={e=>setField('quota_daily_upload',e.target.value)}>{t('Daily upload')}</Input>
-        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.daily_retrieval)} value={form.quota_daily_retrieval} onChange={e=>setField('quota_daily_retrieval',e.target.value)}>{t('Daily retrieval')}</Input>
-        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.daily_enhance)} value={form.quota_daily_enhance} onChange={e=>setField('quota_daily_enhance',e.target.value)}>{t('Daily enhance')}</Input>
-      </div>
+      <div className="modal-two-col">{fields(0,4)}</div>
       <p className="quota-modal-section">{t('Rate limits (per minute)')}</p>
-      <div className="modal-two-col">
-        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.rpm_retrieval)} value={form.rpm_retrieval} onChange={e=>setField('rpm_retrieval',e.target.value)}>{t('Retrieval RPM')}</Input>
-        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.rpm_upload)} value={form.rpm_upload} onChange={e=>setField('rpm_upload',e.target.value)}>{t('Upload RPM')}</Input>
-        <Input crossOrigin="" width="100%" htmlType="number" min={0} placeholder={ph(defaults.rpm_enhance)} value={form.rpm_enhance} onChange={e=>setField('rpm_enhance',e.target.value)}>{t('Enhance RPM')}</Input>
-      </div>
+      <div className="modal-two-col three">{fields(4,7)}</div>
     </div>
     {error&&<p className="form-error">{error}</p>}
     <div className="modal-actions quota-modal-actions">
@@ -274,11 +275,12 @@ function CreateUserModal({onClose,onCreated}:{onClose:()=>void;onCreated:()=>voi
   const [role,setRole]=useState<Role>('user')
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  useEscape(onClose,busy)
   const cancel=()=>{if(!busy)onClose()}
+  const check=useCheck({username:userName(t,username),email:emailAddress(t,email),password:newPassword(t,t('Password'),password)})
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(busy)return
+    if(busy||!check.ok())return
     setBusy(true);setError('')
     try{await api<User>('/api/v1/admin/users',{method:'POST',...jsonBody({username:username.trim(),email:email.trim(),password,role})});onCreated()}
     catch(err){setError(t((err as Error).message));setBusy(false)}
@@ -287,21 +289,15 @@ function CreateUserModal({onClose,onCreated}:{onClose:()=>void;onCreated:()=>voi
     <h3>{t('New user')}</h3>
     <p className="modal-text">{t('The account can sign in right away with this username and password.')}</p>
     <div className="modal-form">
-      <Input crossOrigin="" width="100%" autoFocus autoComplete="off" value={username} onChange={e=>setUsername(e.target.value)}>{t('Username')}</Input>
-      <Input crossOrigin="" width="100%" autoComplete="off" placeholder={t('Optional')} value={email} onChange={e=>setEmail(e.target.value)}>{t('Email')}</Input>
-      <div>
-        <Input.Password crossOrigin="" width="100%" autoComplete="new-password" value={password} onChange={e=>setPassword(e.target.value)}>{t('Password')}</Input.Password>
-        <p className="modal-hint">{t('At least 10 characters.')}</p>
-      </div>
+      <TextField autoFocus label={t('Username')} value={username} onChange={setUsername} error={check.of('username')}/>
+      <TextField optional label={t('Email')} value={email} onChange={setEmail} error={check.of('email')}/>
+      <TextField secret label={t('Password')} placeholder={t('At least 10 characters.')} value={password} onChange={setPassword} error={check.of('password')}/>
       <div className="modal-field">
         <span>{t('Role')}</span>
-        <Select width="100%" value={role} onChange={v=>setRole(v as Role)} aria-label={t('Role')}>
-          <Select.Option value="user">{t('user')}</Select.Option>
-          <Select.Option value="admin">{t('admin')}</Select.Option>
-        </Select>
+        <Select<Role> field label={t('Role')} value={role} options={[['user',t('user')],['admin',t('admin')]]} onChange={setRole}/>
       </div>
     </div>
     {error&&<p className="form-error">{error}</p>}
-    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy} disabled={!username.trim()||!password}>{t('Create')}</Button></div>
+    <div className="modal-actions"><Button auto scale={.8} onClick={cancel} disabled={busy}>{t('Cancel')}</Button><Button auto scale={.8} type="secondary" htmlType="submit" loading={busy}>{t('Create')}</Button></div>
   </form></div>
 }

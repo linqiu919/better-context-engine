@@ -1,16 +1,21 @@
-import { useEffect, useState } from 'react'
-import { Button } from '@geist-ui/core'
-import { Clock, Eye, RotateCcw } from '@geist-ui/icons'
+import { useState } from 'react'
+import { Button } from '../components/Button'
+import { Eye, RotateCcw } from '../icons'
 import { api, jsonBody } from '../api'
 import type { ConfigRevision, ConfigRevisions, RetrievalSettings } from '../types'
+import { toast } from '../components/Toasts'
 import { useI18n } from '../i18n'
+import { FieldError } from '../components/Field'
+import { useCheck } from '../hooks/useCheck'
+import { need } from '../lib/checks'
 import { Panel } from '../components/Panel'
 import { RowActions } from '../components/RowMenu'
 import { LoadError } from '../components/LoadError'
 import { Pagination } from '../components/Pagination'
 import { usePaged } from '../hooks/usePaged'
 import type { Resource } from '../hooks/useResource'
-import { formatDate } from '../lib/format'
+import { formatRecent } from '../lib/format'
+import { useEscape } from '../hooks/useEscape'
 
 const BASE='/api/v1/admin/settings/retrieval'
 export const REVISIONS_PATH=`${BASE}/revisions`
@@ -27,26 +32,24 @@ export function ConfigRevisionsPanel({loaded,label,onApplied}:{loaded:Resource<C
   const [decision,setDecision]=useState<Decision|null>(null)
   const [viewing,setViewing]=useState<ConfigRevision|null>(null)
   const [marking,setMarking]=useState(false)
-  const [error,setError]=useState('')
   const data=loaded.data
   const {paged,...paging}=usePaged(data?.history||[])
   const markStable=async()=>{
-    setMarking(true);setError('')
-    try{await api(`${BASE}/stable`,{method:'POST',...jsonBody({})});loaded.reload()}
-    catch(e){setError(t((e as Error).message))}
+    setMarking(true)
+    try{await api(`${BASE}/stable`,{method:'POST',...jsonBody({})});loaded.reload();toast.ok('Marked as stable')}
+    catch(e){toast.error(e)}
     finally{setMarking(false)}
   }
   const source=(r:ConfigRevision)=>r.source==='agent'?`${t('Agent')} · ${r.token_name||r.actor}`:r.source==='baseline'?t('System'):r.actor||t('Console')
   // The stable configuration is in effect when its row has nothing to restore.
   const stableNow=!!data?.stable&&data.history.some(r=>r.id===data.stable&&!r.restorable)
-  return <Panel title={t('Configuration history')} icon={Clock} sub={t('Records every change to the retrieval configuration. A full reset by an agent returns to the stable version.')} flush actions={<Button auto scale={.7} loading={marking} disabled={!data||stableNow} onClick={()=>void markStable()}>{t(stableNow?'Current configuration is stable':'Mark current as stable')}</Button>}>
-    {error&&<p className="form-error panel-note">{error}</p>}
+  return <Panel title={t('Configuration history')} sub={t('Records every change to the retrieval configuration. A full reset by an agent returns to the stable version.')} flush actions={<Button auto scale={.7} loading={marking} disabled={!data||stableNow} onClick={()=>void markStable()}>{t(stableNow?'Current configuration is stable':'Mark current as stable')}</Button>}>
     {loaded.error&&<div className="panel-note"><LoadError error={loaded.error} onRetry={loaded.reload}/></div>}
     {data&&<>
       {data.pending.map(r=><div key={r.id} className="config-pending">
         <div className="config-pending-head">
           <span className="status-pill warn"><i className="status-dot warn"/><em>{t('Waiting for confirmation')}</em></span>
-          <small>#{r.id} · {source(r)} · {formatDate(r.created_at,language)}</small>
+          <small>#{r.id} · {source(r)} · {formatRecent(r.created_at,language)}</small>
         </div>
         {r.reason&&<p>{r.reason}</p>}
         <ChangeSummary revision={r} label={label} onOpen={()=>setDecision({kind:'approve',revision:r})}/>
@@ -61,7 +64,7 @@ export function ConfigRevisionsPanel({loaded,label,onApplied}:{loaded:Resource<C
           <thead><tr><th>{t('ID')}</th><th>{t('Time')}</th><th>{t('Changed by')}</th><th>{t('Changes')}</th><th/></tr></thead>
           <tbody>{paged.map(r=><tr key={r.id}>
             <td><code>#{r.id}</code></td>
-            <td>{formatDate(r.applied_at||r.created_at,language)}</td>
+            <td>{formatRecent(r.applied_at||r.created_at,language)}</td>
             <td title={source(r)}>{source(r)}</td>
             <td><div className="config-cell">
               <ChangeSummary revision={r} label={label} onOpen={()=>setViewing(r)}/>
@@ -122,17 +125,17 @@ function ChangeTable({revision,label}:{revision:ConfigRevision;label:Label}){
 
 function DetailModal({revision,label,source,stable,onClose,onRestore}:{revision:ConfigRevision;label:Label;source:string;stable:boolean;onClose:()=>void;onRestore:()=>void}){
   const {t,language}=useI18n()
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape')onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[onClose])
+  useEscape(onClose)
   return <div className="modal-backdrop" onClick={onClose}><div className="modal-card config-decision wide" role="dialog" aria-modal="true" aria-label={t('Change details')} onClick={e=>e.stopPropagation()}>
     <h3>{t('Change details')} <code>#{revision.id}</code>{stable&&<span className="scope-pill ingest">{t('Stable')}</span>}{revision.status==='rejected'&&<span className="scope-pill">{t('Rejected')}</span>}</h3>
-    <p className="modal-text">{formatDate(revision.applied_at||revision.created_at,language)} · {source}{revision.decided_by&&revision.source==='agent'&&` · ${t(revision.status==='rejected'?'Rejected by {name}':'Confirmed by {name}',{name:revision.decided_by})}`}</p>
+    <p className="modal-text">{formatRecent(revision.applied_at||revision.created_at,language)} · {source}{revision.decided_by&&revision.source==='agent'&&` · ${t(revision.status==='rejected'?'Rejected by {name}':'Confirmed by {name}',{name:revision.decided_by})}`}</p>
     {revision.reason&&<p className="config-reason">{revision.action==='restore'?t('Restored {id}',{id:revision.reason}):revision.reason}</p>}
     <ChangeTable revision={revision} label={label}/>
     <div className="modal-actions">{revision.restorable&&<Button auto scale={.8} onClick={onRestore}>{t('Restore this configuration')}</Button>}<Button auto scale={.8} type="secondary" onClick={onClose}>{t('Close')}</Button></div>
   </div></div>
 }
 
-const KEY_LABEL:Record<string,string>={embedding_api_key:'Embedding API key',reranker_api_key:'Reranker API key',enhancer_api_key:'Enhancer API key'}
+const KEY_LABEL:Record<string,string>={embedding_api_key:'Embedding API key',reranker_api_key:'Reranker API key',enhancer_api_key:'Enhancer API key',organizer_api_key:'Organizing API key'}
 
 // DecisionModal confirms one decision. When a service moves to another address
 // its key has to be typed again: the server never sends a stored key to an
@@ -146,11 +149,12 @@ function DecisionModal({decision,label,onClose,onDone}:{decision:Decision;label:
   const needed=kind==='reject'?[]:revision.keys_needed||[]
   const title=t(kind==='approve'?'Confirm configuration change':kind==='reject'?'Reject configuration change':'Restore configuration')
   const reembeds=kind==='approve'&&['embedding_model','embedding_dimensions'].some(name=>revision.changes?.[name])
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  const check=useCheck(Object.fromEntries(needed.map(name=>[name,need(t,t(KEY_LABEL[name]||name),keys[name]||'')])))
+  useEscape(onClose,busy)
   const cancel=()=>{if(!busy)onClose()}
   const submit=async(e:React.FormEvent)=>{
     e.preventDefault()
-    if(busy)return
+    if(busy||!check.ok())return
     setBusy(true);setError('')
     try{
       const v=await api<{settings?:RetrievalSettings}>(`${BASE}/revisions/${revision.id}/${kind}`,{method:'POST',...jsonBody(kind==='reject'?{}:{keys})})
@@ -168,7 +172,7 @@ function DecisionModal({decision,label,onClose,onDone}:{decision:Decision;label:
     {needed.length>0&&<div className="modal-form">
       {needed.map(name=><label key={name} className="modal-field">
         <span>{t(KEY_LABEL[name]||name)}</span>
-        <input type="password" autoComplete="new-password" required value={keys[name]||''} onChange={e=>setKeys(cur=>({...cur,[name]:e.target.value}))}/>
+        <input type="password" autoComplete="new-password" aria-invalid={!!check.of(name)||undefined} value={keys[name]||''} onChange={e=>setKeys(cur=>({...cur,[name]:e.target.value}))}/><FieldError text={check.of(name)}/>
       </label>)}
       <p className="modal-hint">{t('The service address changes, so its key must be entered again. For a service without keys, enter any text.')}</p>
     </div>}

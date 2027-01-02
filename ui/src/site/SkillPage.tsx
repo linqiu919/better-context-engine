@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { Button } from '@geist-ui/core'
-import { ArrowDown, Download } from '@geist-ui/icons'
+import { Button } from '../components/Button'
+import { ArrowDown, Download } from '../icons'
 import { useI18n } from '../i18n'
 import { prefersReducedMotion } from '../lib/motion'
 import { useCopy } from '../hooks/useCopy'
@@ -11,11 +11,12 @@ import { TextSwap } from '../components/TextSwap'
 import { useGlide } from '../hooks/useGlide'
 import { PublicNav, SiteFooter } from './PublicChrome'
 import { siteBaseUrl } from './mcpConfig'
+import { ToolGroups, type ToolGroupDoc } from './ToolGroups'
 import skillSource from '../../../skills/bce/SKILL.md?raw'
 
 // Public Skill page ('#skill'): the Agent Skills (SKILL.md) way of using BCE
 // without an MCP server — the agent reads the skill and shells out to
-// `bce-tool --search`. Sibling of McpPage: same glass nav, paper tokens and
+// bce-tool. Sibling of McpPage: same bar, colors and
 // section rhythm. The SKILL.md shown here is the repo's skills/bce/SKILL.md
 // imported verbatim, so the page can never drift from the file users install;
 // only its example service address becomes this site's own.
@@ -29,11 +30,24 @@ const skillPaths:[string,string,string][]=[
   ['Codex','.agents/skills/bce/SKILL.md','~/.agents/skills/bce/SKILL.md'],
   ['GitHub Copilot','.github/skills/bce/SKILL.md','—'],
 ]
+// The commands SKILL.md teaches, by who runs them.
+const commandGroups:ToolGroupDoc[]=[
+  {title:'Run by the agent',about:'The agent runs these for the task at hand and reads the output.',tools:[
+    ['--search','Search the code in natural language, with the rules and memories that match.'],
+    ['--load-rules','Read the rules and memories that go with the task before changing code.'],
+    ['--enhance-prompt','Rewrite a short request as a complete prompt with the relevant files and locations.'],
+    ['--delete-branch','Delete the index of a finished branch when the user asks for it.'],
+  ]},
+  {title:'Run by the user',about:'These ask for a choice at each step, so they are run in a terminal by hand.',tools:[
+    ['--organize-memory','Check for duplicate, contradictory and outdated memories, and decide on each suggestion.'],
+    ['--import-memory','Import the project notes of Claude Code on this computer. They are used after confirmation in the console.'],
+  ]},
+]
 // agentSetup is the message a user pastes into their coding agent: it carries
 // the SKILL.md inline (heredoc) so the agent needs no network access to this
 // page, states the env-var contract, and ends with a verification run. Kept in
 // English on purpose — it is addressed to the agent, not the reader.
-const agentSetup=(path:string)=>`Set up the Better Context Engine (BCE) Agent Skill for this project.
+const agentSetup=(path:string)=>`Set up the Better Context Everywhere (BCE) Agent Skill for this project.
 
 1. Create the skill file. Run exactly this command from the project root (the heredoc body is the skill, do not edit it):
 
@@ -49,7 +63,7 @@ cd <project-root> && npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TO
 
 Confirm the output contains <codebase_context>. The first run indexes the whole project and may take a while; later runs are incremental.
 
-4. From now on, follow the skill: use bce-tool --search for natural-language, cross-file or "where is X handled" questions about this codebase before reading or editing code.`
+4. From now on, follow the skill: use bce-tool --search for natural-language, cross-file or "where is X handled" questions about this codebase before reading or editing code, and run bce-tool --load-rules for the task before you change code.`
 
 // downloadSkill saves the bundled SKILL.md as a file: a Blob URL on a
 // transient <a download> — no server route needed, the content is already in
@@ -74,9 +88,9 @@ export function SkillPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}
   const goMcp=()=>{location.hash='mcp'}
   const scrollToInstall=()=>{document.getElementById('skill-install')?.scrollIntoView({behavior:prefersReducedMotion()?'auto':'smooth'})}
   const traits:[string,string][]=[
-    ['No resident process','Nothing runs in the background — the agent shells out to bce-tool only when it decides to search.'],
+    ['No resident process','Nothing runs in the background. The agent runs bce-tool only when a task needs it.'],
     ['Portable','One SKILL.md works across Cursor, Claude Code, Codex, GitHub Copilot and every other agent that reads the open Agent Skills format.'],
-    ['Usage guidance built in','The skill tells the agent when to search, how to phrase queries and how to read the result — richer than a tool description.'],
+    ['Usage guidance built in','The skill tells the agent when to search, when to load the rules, how to phrase queries and how to read the result.'],
     ['Shares the MCP cache','Skill and MCP use the same .bce-tool/index.bin, so mixing both in one project costs nothing extra.'],
   ]
   return <div className="mcp-page" onScroll={e=>setScrolled(e.currentTarget.scrollTop>24)}>
@@ -99,15 +113,21 @@ export function SkillPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}
       </section>
       <section className="mcp-section">
         <span className="section-eyebrow">{t('How it works')}</span>
-        <h2>{t('From SKILL.md to search result')}</h2>
+        <h2>{t('From SKILL.md to the result')}</h2>
         <p className="section-lead">{t('A skill is a folder with a SKILL.md. The agent loads it when a task matches, follows the instructions, and calls bce-tool in one-shot mode — the result comes back on stdout.')}</p>
         <div className="flow-diagram" aria-hidden="true">
           <div className="flow-node"><strong>{t('AI coding tool')}</strong><small>Cursor · Claude Code · Codex · Copilot</small></div>
           <div className="flow-link"><span>SKILL.md</span><i/></div>
-          <div className="flow-node flow-node-core"><strong>bce-tool --search</strong><small>{t('one-shot · indexes then retrieves')}</small></div>
+          <div className="flow-node flow-node-core"><strong>bce-tool</strong><small>{t('runs once · updates the index')}</small></div>
           <div className="flow-link"><span>HTTPS</span><i/></div>
-          <div className="flow-node"><strong>{t('BCE service')}</strong><small>{t('retrieval & enhancement')}</small></div>
+          <div className="flow-node"><strong>{t('BCE service')}</strong><small>{t('search, rules & memory')}</small></div>
         </div>
+      </section>
+      <section className="mcp-section">
+        <span className="section-eyebrow">{t('Commands')}</span>
+        <h2>{t('Search code, load rules, use memories')}</h2>
+        <ToolGroups groups={commandGroups}/>
+        <p className="install-note">{t('Saving and changing rules and memories is done through the MCP server or in the console.')} <button type="button" className="inline-link" onClick={goMcp}>{t('View the MCP tools')}</button></p>
       </section>
       <section className="mcp-section">
         <span className="section-eyebrow">{t('Skill vs MCP')}</span>
@@ -134,14 +154,14 @@ export function SkillPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}
           <pre><code><span className="term-prompt">$ {searchSnippet}</span>{'\n'}<span className="term-ok">✓</span> <span className="term-out">project indexed (incremental)</span>{'\n'}<span className="term-out">&lt;codebase_context&gt; … &lt;/codebase_context&gt;</span></code></pre>
         </div>
         <div className="mcp-panel skill-panel">
-          <div className="win-chrome"><i/><i/><i/><span>skills/bce/SKILL.md</span><Button auto scale={0.55} type="secondary" className="brand-btn" onClick={()=>copy(skillMd)}><TextSwap text={copied?t('Copied'):t('Copy SKILL.md')}/></Button><Button auto scale={0.55} type="secondary" className="brand-btn" icon={<Download/>} onClick={downloadSkill}>{t('Download SKILL.md')}</Button></div>
+          <div className="win-chrome"><i/><i/><i/><span>skills/bce/SKILL.md</span><Button auto scale={0.55} onClick={()=>copy(skillMd)}><TextSwap text={copied?t('Copied'):t('Copy SKILL.md')}/></Button><Button auto scale={0.55} icon={<Download/>} onClick={downloadSkill}>{t('Download SKILL.md')}</Button></div>
           <pre><code>{skillMd}</code></pre>
         </div>
         <div className="param-table path-table">
           <div className="param-row path-row param-head"><span>{t('Agent')}</span><span>{t('Project skill')}</span><span>{t('Personal skill')}</span></div>
           {skillPaths.map(([agent,project,personal])=><div className="param-row path-row" key={agent}><span>{agent}</span><span><code>{project}</code></span><span>{personal==='—'?personal:<code>{personal}</code>}</span></div>)}
         </div>
-        <p className="install-note">{t('Requires bce-tool 0.0.5 or newer for --search (0.0.11+ for --project-id, --max-tokens, --path-prefix and --exclude-path). Windows PowerShell users set $env:BCE_BASE_URL and $env:BCE_TOKEN instead.')}</p>
+        <p className="install-note">{t('Searching requires bce-tool 0.0.5 or later, its optional flags 0.0.11, --delete-branch 0.0.13, and the rule and memory commands a version later than 0.0.13. In Windows PowerShell, set $env:BCE_BASE_URL and $env:BCE_TOKEN instead.')}</p>
       </section>
       <section className="mcp-section" id="skill-agent">
         <span className="section-eyebrow">{t('For your agent')}</span>
@@ -152,7 +172,7 @@ export function SkillPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}
           {skillPaths.map(([name],i)=><button key={name} type="button" role="tab" aria-selected={agent===i} className={agent===i?'active':''} onClick={()=>setAgent(i)}>{name}</button>)}
         </div>
         <div className="mcp-panel skill-panel">
-          <div className="win-chrome"><i/><i/><i/><span>{t('message to your agent')} · {skillPaths[agent][1]}</span><Button auto scale={0.55} type="secondary" className="brand-btn" onClick={()=>copySetup(agentSetup(skillPaths[agent][1]))}><TextSwap text={setupCopied?t('Copied'):t('Copy message')}/></Button></div>
+          <div className="win-chrome"><i/><i/><i/><span>{t('message to your agent')} · {skillPaths[agent][1]}</span><Button auto scale={0.55} onClick={()=>copySetup(agentSetup(skillPaths[agent][1]))}><TextSwap text={setupCopied?t('Copied'):t('Copy message')}/></Button></div>
           <pre><code>{agentSetup(skillPaths[agent][1])}</code></pre>
         </div>
         <p className="install-note">{t('The message asks the agent to request your token rather than guess it — keep BCE_TOKEN out of the chat if the agent logs conversations.')}</p>

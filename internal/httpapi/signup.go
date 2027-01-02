@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -116,8 +117,12 @@ func (s *Server) registrationEnabled(ctx context.Context) bool {
 }
 
 // registrationOpen requires both the switch and a working mail configuration;
-// the console hides the signup entry when this is false.
+// the console hides the signup entry when this is false. A new account of its
+// own could not sign in where the login service is the only way.
 func (s *Server) registrationOpen(ctx context.Context) bool {
+	if _, only := s.ssoOnly(ctx); only {
+		return false
+	}
 	return s.registrationEnabled(ctx) && s.smtpConfigured()
 }
 
@@ -137,6 +142,7 @@ func (s *Server) authConfig(w http.ResponseWriter, r *http.Request) {
 	} else if s.ssoReady(sso) {
 		view["oauth_name"] = sso.Name
 		view["oauth_linuxdo"] = linuxdoService(sso)
+		view["oauth_only"] = sso.Only
 	}
 	view["passkey_origin"] = s.passkeyOrigin()
 	view["email_domains"] = s.emailDomains(r.Context())
@@ -236,6 +242,7 @@ func (s *Server) regCooldownArm(ctx context.Context, email string) bool {
 	now := time.Now()
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
+	maps.DeleteFunc(s.regCodes, func(_ string, e regCodeEntry) bool { return now.After(e.cooldownUntil) && now.After(e.expires) })
 	entry := s.regCodes[email]
 	if now.Before(entry.cooldownUntil) {
 		return false
@@ -387,7 +394,7 @@ func (s *Server) sendMail(to, subject, textBody, htmlBody string) error {
 		return err
 	}
 	var msg strings.Builder
-	msg.WriteString("From: Better Context Engine <" + s.config.SMTPFrom + ">\r\n")
+	msg.WriteString("From: Better Context Everywhere <" + s.config.SMTPFrom + ">\r\n")
 	msg.WriteString("To: <" + to + ">\r\n")
 	msg.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", subject) + "\r\n")
 	msg.WriteString("MIME-Version: 1.0\r\n")
@@ -431,11 +438,11 @@ func registerCodeMailHTML(code string) string {
   <tr><td style="padding:28px 36px 0;">
     <table role="presentation" cellpadding="0" cellspacing="0"><tr>
       <td style="width:4px;height:18px;background:#2f6fed;border-radius:2px;font-size:0;line-height:0;">&nbsp;</td>
-      <td style="padding-left:10px;font-family:'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;font-weight:600;letter-spacing:.2px;color:#171512;">Better Context Engine</td>
+      <td style="padding-left:10px;font-family:'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;font-weight:600;letter-spacing:.2px;color:#171512;">Better Context Everywhere</td>
     </tr></table>
   </td></tr>
   <tr><td style="padding:26px 36px 0;font-family:Georgia,'Songti SC','Noto Serif SC',serif;font-size:22px;font-weight:600;color:#171512;">注册验证码</td></tr>
-  <tr><td style="padding:12px 36px 0;font-family:'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;line-height:22px;color:#5e5a53;">您好，您正在注册 Better Context Engine 账号。请在注册页面输入以下验证码完成邮箱验证：</td></tr>
+  <tr><td style="padding:12px 36px 0;font-family:'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;font-size:14px;line-height:22px;color:#5e5a53;">您好，您正在注册 BCE 账号。请在注册页面输入以下验证码完成邮箱验证：</td></tr>
   <tr><td style="padding:20px 36px 0;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
       <td align="center" style="background:#f4f3f0;border:1px solid #e8e6e1;border-radius:6px;padding:18px 0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:30px;font-weight:600;letter-spacing:10px;color:#171512;">` + code + `</td>
@@ -444,7 +451,7 @@ func registerCodeMailHTML(code string) string {
   <tr><td style="padding:14px 36px 0;font-family:'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;font-size:12px;line-height:19px;color:#6f6a62;">验证码 10 分钟内有效，请勿泄露给任何人。</td></tr>
   <tr><td style="padding:24px 36px 28px;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
-      <td style="border-top:1px solid #e8e6e1;padding-top:16px;font-family:'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;font-size:12px;line-height:19px;color:#6f6a62;">如非本人操作，请忽略本邮件。<br>Better Context Engine · 上下文检索引擎</td>
+      <td style="border-top:1px solid #e8e6e1;padding-top:16px;font-family:'Helvetica Neue',Arial,'PingFang SC','Microsoft YaHei',sans-serif;font-size:12px;line-height:19px;color:#6f6a62;">如非本人操作，请忽略本邮件。<br>Better Context Everywhere</td>
     </tr></table>
   </td></tr>
   </table>
@@ -492,7 +499,7 @@ func (s *Server) sendRegisterCode(w http.ResponseWriter, r *http.Request) {
 	}
 	code := newEmailCode()
 	subject := "BCE 注册验证码"
-	text := fmt.Sprintf("您好，\r\n\r\n您正在注册 Better Context Engine 账号，验证码为：\r\n\r\n    %s\r\n\r\n验证码 10 分钟内有效。如非本人操作，请忽略本邮件。\r\n", code)
+	text := fmt.Sprintf("您好，\r\n\r\n您正在注册 BCE 账号，验证码为：\r\n\r\n    %s\r\n\r\n验证码 10 分钟内有效。如非本人操作，请忽略本邮件。\r\n", code)
 	if err := s.sendMail(email, subject, text, registerCodeMailHTML(code)); err != nil {
 		s.regCooldownClear(r.Context(), email)
 		s.logger.Warn("send verification mail", "error", err)
@@ -586,7 +593,7 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
+	s.setSessionCookie(w, raw, session)
 	s.audit(r.Context(), user, "auth.register", "user", user.ID, "success", map[string]any{"ip": ip})
 	writeJSON(w, http.StatusOK, s.accountView(r.Context(), user, session))
 }

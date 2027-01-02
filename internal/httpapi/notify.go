@@ -474,7 +474,7 @@ func (s *Server) reportLowBalance(ctx context.Context, id, host string, a indexe
 		}
 	}
 
-	kind := map[string]string{"embedding": "嵌入模型", "reranker": "重排模型", "language": "语言模型"}[a.Kind]
+	kind := map[string]string{"embedding": "嵌入模型", "reranker": "重排模型", "language": "语言模型", "organizer": "整理模型"}[a.Kind]
 	again := fmt.Sprintf("%d 小时", hours)
 	if hours >= 24 {
 		again = fmt.Sprintf("%d 天", hours/24)

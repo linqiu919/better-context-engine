@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -54,8 +55,8 @@ func restrictedGrant(r *http.Request) *tokenGrant {
 // bceRoute authenticates a token-protected BCE endpoint. Every route declares
 // the scope it needs, so a new endpoint cannot be registered without one.
 // Personal "bce_" tokens hold search and ingest; restricted "bcek_" tokens must be
-// unrevoked, unexpired, owned by an enabled user and carry the scope, and a
-// {id} path value must be one of their projects. Unknown tokens get 401.
+// unrevoked, unexpired, owned by an enabled user or a team and carry the scope,
+// and a {id} path value must be one of their projects. Unknown tokens get 401.
 // The config scopes additionally need an owner who is an administrator now.
 func (s *Server) bceRoute(scope string, handler http.HandlerFunc) http.Handler {
 	if !slices.Contains(tokenScopes, scope) {
@@ -76,7 +77,12 @@ func (s *Server) bceRoute(scope string, handler http.HandlerFunc) http.Handler {
 				writeErrorCode(w, http.StatusUnauthorized, errInvalidToken, "invalid BCE token")
 				return
 			}
-			if user, err = s.store.UserByID(ctx, tok.OwnerID); err != nil || user.Disabled {
+			if tok.TeamID != "" {
+				user, err = s.teamTokenUser(ctx, tok)
+			} else {
+				user, err = s.store.UserByID(ctx, tok.OwnerID)
+			}
+			if err != nil || user.Disabled {
 				writeErrorCode(w, http.StatusUnauthorized, errInvalidToken, "invalid BCE token")
 				return
 			}
@@ -107,8 +113,20 @@ func (s *Server) bceRoute(scope string, handler http.HandlerFunc) http.Handler {
 			writeErrorCode(w, http.StatusForbidden, errTokenScope, "administrator access required")
 			return
 		}
+		s.noteClient(w, r, user.ID)
 		handler(w, r.WithContext(context.WithValue(indexer.WithMetricUser(ctx, user.ID), userKey, user)))
 	})
+}
+
+// teamTokenUser is who a request with a team's token acts as: the team itself,
+// so storage and daily limits count toward it. It does not depend on the person
+// who created the token.
+func (s *Server) teamTokenUser(ctx context.Context, tok domain.APIToken) (domain.User, error) {
+	t, err := s.store.TeamByID(ctx, tok.TeamID, "")
+	if err != nil {
+		return domain.User{}, err
+	}
+	return domain.User{ID: t.ID, Username: t.Name + " · " + tok.Name, Role: domain.RoleUser, QuotaStorageMB: s.teamStorageMB(ctx, t)}, nil
 }
 
 // touchAPIToken records a token's last use at most once per
@@ -146,7 +164,44 @@ func (s *Server) myAPITokens(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"tokens": tokens})
 }
 
+func (s *Server) teamAPITokens(w http.ResponseWriter, r *http.Request) {
+	t, ok := s.team(w, r, teamManagers, false)
+	if !ok {
+		return
+	}
+	tokens, err := s.store.ListAPITokens(r.Context(), t.ID)
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	names, err := s.usernames(r.Context())
+	if err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	type view struct {
+		domain.APIToken
+		Creator string `json:"creator"`
+	}
+	out := make([]view, len(tokens))
+	for i, tok := range tokens {
+		out[i] = view{tok, names[tok.OwnerID]}
+	}
+	writeJSON(w, 200, map[string]any{"tokens": out})
+}
+
+func (s *Server) createTeamAPIToken(w http.ResponseWriter, r *http.Request) {
+	if t, ok := s.team(w, r, teamManagers, false); ok {
+		s.mintAPIToken(w, r, t.ID)
+	}
+}
+
 func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
+	s.mintAPIToken(w, r, "")
+}
+
+// mintAPIToken creates a token for the caller, or for a team they manage.
+func (s *Server) mintAPIToken(w http.ResponseWriter, r *http.Request, teamID string) {
 	var req struct {
 		Name        string   `json:"name"`
 		Scopes      []string `json:"scopes"`
@@ -158,6 +213,7 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 	}
 	user := currentUser(r)
 	ctx := r.Context()
+	holder := cmp.Or(teamID, user.ID)
 	name := strings.TrimSpace(req.Name)
 	if name == "" || utf8.RuneCountInString(name) > 64 {
 		writeError(w, http.StatusBadRequest, "token name must be 1-64 characters")
@@ -167,6 +223,10 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 	for _, sc := range req.Scopes {
 		if !slices.Contains(tokenScopes, sc) {
 			writeError(w, http.StatusBadRequest, "unknown token scope")
+			return
+		}
+		if isConfigScope(sc) && teamID != "" {
+			writeError(w, http.StatusBadRequest, "a team's tokens cannot manage the configuration")
 			return
 		}
 		if isConfigScope(sc) && user.Role != domain.RoleAdmin {
@@ -198,13 +258,13 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains(projects, id) {
 			continue
 		}
-		if _, err := s.store.ManagedProjectByID(ctx, user.ID, id); err != nil {
+		if _, err := s.store.ManagedProjectByID(ctx, holder, id); err != nil {
 			writeError(w, http.StatusBadRequest, "unknown managed project")
 			return
 		}
 		projects = append(projects, id)
 	}
-	existing, err := s.store.ListAPITokens(ctx, user.ID)
+	existing, err := s.store.ListAPITokens(ctx, holder)
 	if err != nil {
 		writeError(w, 500, err.Error())
 		return
@@ -222,7 +282,7 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 	}
 	plain := apiTokenPrefix + identity.NewToken(24)
 	tok := domain.APIToken{
-		ID: identity.NewID("tok"), OwnerID: user.ID, Name: name,
+		ID: identity.NewID("tok"), OwnerID: user.ID, TeamID: teamID, Name: name,
 		TokenPrefix: plain[:len(apiTokenPrefix)+6], TokenHash: hashToken(plain),
 		Scopes: scopes, ProjectIDs: projects, CreatedAt: time.Now(),
 	}
@@ -234,14 +294,23 @@ func (s *Server) createAPIToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 500, err.Error())
 		return
 	}
-	s.audit(ctx, user, "api_token.create", "api_token", tok.ID, "success", map[string]any{"name": name, "scopes": scopes, "projects": len(projects)})
+	s.auditIn(ctx, teamID, user, "api_token.create", "api_token", tok.ID, "success", map[string]any{"name": name, "scopes": scopes, "projects": len(projects)})
 	writeJSON(w, http.StatusCreated, map[string]any{"token": plain, "api_token": tok})
 }
 
+func (s *Server) revokeTeamAPIToken(w http.ResponseWriter, r *http.Request) {
+	if t, ok := s.team(w, r, teamManagers, false); ok {
+		s.dropAPIToken(w, r, t.ID, r.PathValue("token"))
+	}
+}
+
 func (s *Server) revokeAPIToken(w http.ResponseWriter, r *http.Request) {
+	s.dropAPIToken(w, r, "", r.PathValue("id"))
+}
+
+func (s *Server) dropAPIToken(w http.ResponseWriter, r *http.Request, teamID, id string) {
 	user := currentUser(r)
-	id := r.PathValue("id")
-	if err := s.store.RevokeAPIToken(r.Context(), user.ID, id); err != nil {
+	if err := s.store.RevokeAPIToken(r.Context(), cmp.Or(teamID, user.ID), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "API token not found")
 			return
@@ -250,6 +319,6 @@ func (s *Server) revokeAPIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tokenTouched.Delete(id)
-	s.audit(r.Context(), user, "api_token.revoke", "api_token", id, "success", nil)
+	s.auditIn(r.Context(), teamID, user, "api_token.revoke", "api_token", id, "success", nil)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

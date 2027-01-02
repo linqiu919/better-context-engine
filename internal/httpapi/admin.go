@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -46,7 +45,7 @@ func (s *Server) adminUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]row, 0, len(users))
 	for _, u := range users {
-		x := row{User: u, Repositories: totals[u.ID].Projects, StorageBytes: totals[u.ID].StorageBytes}
+		x := row{User: s.withAvatar(r.Context(), u), Repositories: totals[u.ID].Projects, StorageBytes: totals[u.ID].StorageBytes}
 		if used := usage[u.ID]; used != nil {
 			x.RetrievalToday, x.EnhanceToday, x.UploadToday = used["retrieval"], used["enhance"], used["upload"]
 		}
@@ -135,11 +134,6 @@ func (s *Server) adminResetQuota(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
-	target, err := s.store.UserByID(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeError(w, 404, "user not found")
-		return
-	}
 	var req struct {
 		Disabled            *bool       `json:"disabled"`
 		Role                domain.Role `json:"role"`
@@ -154,6 +148,21 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		RPMEnhance          *int        `json:"rpm_enhance"`
 	}
 	if !decode(w, r, &req) {
+		return
+	}
+	// Before the account is read: it takes long enough for something else to
+	// change the account.
+	hash := ""
+	if req.Password != "" {
+		var err error
+		if hash, err = auth.HashPassword(req.Password); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
+	target, err := s.store.UserByID(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, 404, "user not found")
 		return
 	}
 	quotaChanged := false
@@ -211,12 +220,7 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		target.Role = req.Role
 	}
-	if req.Password != "" {
-		hash, err := auth.HashPassword(req.Password)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
+	if hash != "" {
 		target.PasswordHash = hash
 	}
 	oldEmail := target.Email
@@ -231,7 +235,7 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "email already registered")
 			return
 		}
-		target.Email = email
+		target.Email, target.EmailUnverified = email, false
 	}
 	if !s.saveUser(w, r, target) {
 		return
@@ -266,7 +270,7 @@ func (s *Server) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.audit(r.Context(), currentUser(r), "user.update", "user", target.ID, "success", meta)
-	writeJSON(w, 200, target)
+	writeJSON(w, 200, s.withAvatar(r.Context(), target))
 }
 
 func (s *Server) adminRepositories(w http.ResponseWriter, r *http.Request) {
@@ -403,8 +407,14 @@ func (s *Server) testRetrievalSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		checks = append(s.indexer.TestLanguageModels(ctx, req.Settings), s.indexer.TestQueryHelpers(ctx, req.Settings)...)
+	case "organizer":
+		if err := validateOrganizer(req.Settings); err != nil {
+			writeConfigError(w, err)
+			return
+		}
+		checks = s.indexer.TestOrganizer(ctx, req.Settings)
 	default:
-		writeError(w, 400, "target must be semantic or language")
+		writeError(w, 400, "target must be semantic, language or organizer")
 		return
 	}
 	ok := true
@@ -451,6 +461,7 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	values["embedding_api_key"] = current.EmbeddingAPIKey
 	values["reranker_api_key"] = current.RerankerAPIKey
 	values["enhancer_api_key"] = current.EnhancerAPIKey
+	values["organizer_api_key"] = current.OrganizerAPIKey
 	p, err := s.propose(st, values)
 	if err != nil {
 		writeConfigError(w, err)
@@ -474,23 +485,4 @@ func (s *Server) updateRetrievalSettings(w http.ResponseWriter, r *http.Request)
 	}
 	s.audit(ctx, user, "retrieval_settings.update", "system", "retrieval", "success", meta)
 	writeJSON(w, 200, s.redactRetrievalSettings(p.to.versioned()))
-}
-
-const auditPageSize = 250
-
-// auditLog returns one batch of audit events, newest first, starting at offset.
-func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
-	offset, err := strconv.Atoi(cmp.Or(r.URL.Query().Get("offset"), "0"))
-	if err != nil || offset < 0 {
-		writeError(w, 400, "offset must be a non-negative number")
-		return
-	}
-	// One extra row tells whether older events remain.
-	events, err := s.store.ListAudit(r.Context(), auditPageSize+1, offset)
-	if err != nil {
-		writeError(w, 500, err.Error())
-		return
-	}
-	more := len(events) > auditPageSize
-	writeJSON(w, 200, map[string]any{"events": events[:min(len(events), auditPageSize)], "more": more})
 }

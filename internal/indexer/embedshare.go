@@ -25,6 +25,7 @@ type embedFlight struct {
 	ready  chan struct{}
 	vec    []float32
 	search bool
+	op     *Operation // of the request, for the call log
 }
 
 func embedShareKey(cfg EmbeddingConfig, text string) string {
@@ -35,7 +36,7 @@ func embedShareKey(cfg EmbeddingConfig, text string) string {
 // claim splits texts into those the caller must send and those somebody else
 // has or is getting: known vectors go to out, the others to waits, both by
 // position. Every text to send must be settled.
-func (e *embedShare) claim(keys []string, search bool, out [][]float32, waits []*embedFlight) (send []int, claimed []*embedFlight) {
+func (e *embedShare) claim(op *Operation, keys []string, search bool, out [][]float32, waits []*embedFlight) (send []int, claimed []*embedFlight) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for i, key := range keys {
@@ -44,13 +45,14 @@ func (e *embedShare) claim(keys []string, search bool, out [][]float32, waits []
 			continue
 		}
 		if other := e.flights[key]; other != nil && (other.search || !search) {
+			other.op.Share(op.userID())
 			waits[i] = other
 			continue
 		}
 		if e.flights == nil {
 			e.flights = map[string]*embedFlight{}
 		}
-		flight := &embedFlight{ready: make(chan struct{}), search: search}
+		flight := &embedFlight{ready: make(chan struct{}), search: search, op: op}
 		e.flights[key] = flight
 		send, claimed = append(send, i), append(claimed, flight)
 	}
@@ -80,9 +82,9 @@ func (e *embedShare) settle(keys []string, claimed []*embedFlight, vectors [][]f
 // request calls send, once, with the texts nobody else is embedding (maybe
 // none) and collects the rest. missing lists the texts whose other request
 // failed.
-func (e *embedShare) request(ctx context.Context, cfg EmbeddingConfig, inputs []string, search bool, send func([]string) ([][]float32, error)) (out [][]float32, missing []int, err error) {
+func (e *embedShare) request(ctx context.Context, cfg EmbeddingConfig, inputs []string, search bool, send func(context.Context, []string) ([][]float32, error)) (out [][]float32, missing []int, err error) {
 	if e == nil {
-		out, err = send(inputs)
+		out, err = send(ctx, inputs)
 		return out, nil, err
 	}
 	keys := make([]string, len(inputs))
@@ -91,12 +93,13 @@ func (e *embedShare) request(ctx context.Context, cfg EmbeddingConfig, inputs []
 	}
 	out = make([][]float32, len(inputs))
 	waits := make([]*embedFlight, len(inputs))
-	mine, claimed := e.claim(keys, search, out, waits)
+	op := operationFrom(ctx).part()
+	mine, claimed := e.claim(op, keys, search, out, waits)
 	texts, mineKeys := make([]string, len(mine)), make([]string, len(mine))
 	for j, i := range mine {
 		texts[j], mineKeys[j] = inputs[i], keys[i]
 	}
-	vectors, err := send(texts)
+	vectors, err := send(WithOperation(ctx, op), texts)
 	e.settle(mineKeys, claimed, vectors, search)
 	if err != nil {
 		return nil, nil, err

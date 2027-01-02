@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
-import { Button } from '@geist-ui/core'
+import { useState } from 'react'
+import { Button } from './Button'
 import { useI18n } from '../i18n'
 import type { ProjectRow } from '../types'
 import type { IdleBranch } from '../lib/idleBranches'
+import { useEscape } from '../hooks/useEscape'
 
 // IdleBranchesModal deletes several idle branches in one go. Every branch
 // starts out checked; `remove` deletes one of them. A failure stops the run
@@ -13,7 +14,7 @@ export function IdleBranchesModal({branches,rowKey,remove,onClose}:{branches:Idl
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const cancel=()=>{if(!busy)onClose()}
-  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if(e.key==='Escape'&&!busy)onClose()};document.addEventListener('keydown',onKey);return()=>document.removeEventListener('keydown',onKey)},[busy,onClose])
+  useEscape(onClose,busy)
   const picked=branches.filter(b=>!skipped.has(rowKey(b.project)))
   const toggle=(key:string)=>setSkipped(cur=>{const next=new Set(cur);if(!next.delete(key))next.add(key);return next})
   const confirm=async()=>{

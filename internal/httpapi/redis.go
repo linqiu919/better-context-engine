@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"strconv"
 	"strings"
 	"time"
 
@@ -187,56 +186,69 @@ func loginFailKeys(username, ip string) [2]string {
 	return [2]string{redisKeyPrefix + "loginfail:u:" + strings.ToLower(username), redisKeyPrefix + "loginfail:ip:" + ip}
 }
 
-// loginThrottled reports whether the username or the source IP accumulated
-// loginFailLimit recent failures. Argon2 alone only slows online brute force;
-// this locks it out for loginFailLockout per dimension.
-func (s *Server) loginThrottled(ctx context.Context, username, ip string) bool {
+// beginLoginScript counts an attempt against the username, KEYS[1], unless it
+// or the IP, KEYS[2], is at the limit already.
+var beginLoginScript = redis.NewScript(`
+for _, key in ipairs(KEYS) do
+	if tonumber(redis.call('GET', key) or '0') >= tonumber(ARGV[1]) then return 0 end
+end
+redis.call('INCR', KEYS[1])
+if redis.call('PTTL', KEYS[1]) < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+return 1`)
+
+// beginLogin reports whether a password may be tried: not once the username or
+// the source IP has used up its loginFailLimit. Argon2 alone only slows online
+// brute force; this locks it out for loginFailLockout per dimension.
+//
+// An attempt counts against the username before the password is checked:
+// counted after, any number sent at the same moment would get through. Against
+// the IP only failures count, as a whole office may sign in from one address;
+// loginPassed looks at it again instead. Each attempt ends with loginFailed,
+// loginPassed or uncountLogin.
+func (s *Server) beginLogin(ctx context.Context, username, ip string) bool {
 	keys := loginFailKeys(username, ip)
 	if s.redisUsable() {
 		rctx, cancel := redisCtx(ctx)
 		defer cancel()
-		values, err := s.redis.MGet(rctx, keys[0], keys[1]).Result()
+		allowed, err := beginLoginScript.Run(rctx, s.redis, keys[:], loginFailLimit, loginFailLockout.Milliseconds()).Int()
 		if err == nil {
-			for _, v := range values {
-				if raw, ok := v.(string); ok {
-					if n, err := strconv.Atoi(raw); err == nil && n >= loginFailLimit {
-						return true
-					}
-				}
-			}
-			return false
+			return allowed == 1
 		}
 		s.noteRedisError(ctx, "login-throttle", err)
 	}
-	now := time.Now()
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
-	for _, key := range keys {
-		entry, ok := s.loginFails[key]
-		if !ok {
-			continue
-		}
-		if now.After(entry.expires) {
-			delete(s.loginFails, key)
-			continue
-		}
-		if entry.count >= loginFailLimit {
-			return true
-		}
+	if s.loginFailsLocked(keys[0]).count >= loginFailLimit || s.loginFailsLocked(keys[1]).count >= loginFailLimit {
+		return false
 	}
-	return false
+	entry := s.loginFailsLocked(keys[0])
+	if entry.count++; entry.count == 1 {
+		entry.expires = time.Now().Add(loginFailLockout)
+	}
+	s.loginFails[keys[0]] = entry
+	return true
 }
 
-// noteLoginFailure bumps both counters; each failure re-arms the lockout
-// window, so an ongoing attack stays locked until it pauses.
-func (s *Server) noteLoginFailure(ctx context.Context, username, ip string) {
+// loginFailsLocked is the counter of a key, empty once it has expired.
+func (s *Server) loginFailsLocked(key string) failEntry {
+	entry := s.loginFails[key]
+	if time.Now().After(entry.expires) {
+		delete(s.loginFails, key)
+		return failEntry{}
+	}
+	return entry
+}
+
+// loginFailed counts the failure against the IP as well and re-arms both
+// lockout windows, so an ongoing attack stays locked until it pauses.
+func (s *Server) loginFailed(ctx context.Context, username, ip string) {
 	keys := loginFailKeys(username, ip)
 	if s.redisUsable() {
 		rctx, cancel := redisCtx(ctx)
 		defer cancel()
 		pipe := s.redis.Pipeline()
+		pipe.Incr(rctx, keys[1])
 		for _, key := range keys {
-			pipe.Incr(rctx, key)
 			pipe.Expire(rctx, key, loginFailLockout)
 		}
 		_, err := pipe.Exec(rctx)
@@ -245,35 +257,66 @@ func (s *Server) noteLoginFailure(ctx context.Context, username, ip string) {
 		}
 		s.noteRedisError(ctx, "login-throttle", err)
 	}
-	now := time.Now()
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
-	for _, key := range keys {
-		entry := s.loginFails[key]
-		if now.After(entry.expires) {
-			entry.count = 0
-		}
-		entry.count++
-		entry.expires = now.Add(loginFailLockout)
-		s.loginFails[key] = entry
-	}
+	name, source := s.loginFailsLocked(keys[0]), s.loginFailsLocked(keys[1])
+	source.count++
+	name.expires = time.Now().Add(loginFailLockout)
+	source.expires = name.expires
+	s.loginFails[keys[0]], s.loginFails[keys[1]] = name, source
 }
 
-// clearLoginFailures forgives the username counter after a successful login.
+// loginPassed forgives the username its failures after the right password. It
+// reports false when the IP was locked out in the meantime: the password then
+// does not count, or guesses sent all at once would get around the lockout.
 // The IP counter is left to expire on its own so a compromised account cannot
 // be used to reset an IP-wide lockout.
-func (s *Server) clearLoginFailures(ctx context.Context, username string) {
-	key := loginFailKeys(username, "")[0]
+func (s *Server) loginPassed(ctx context.Context, username, ip string) bool {
+	keys := loginFailKeys(username, ip)
 	if s.redisUsable() {
 		rctx, cancel := redisCtx(ctx)
 		defer cancel()
-		if err := s.redis.Del(rctx, key).Err(); err != nil {
+		n, err := s.redis.Get(rctx, keys[1]).Int()
+		if err == nil && n >= loginFailLimit {
+			return false
+		}
+		if err == nil || errors.Is(err, redis.Nil) {
+			err = s.redis.Del(rctx, keys[0]).Err()
+		}
+		if err != nil {
 			s.noteRedisError(ctx, "login-throttle", err)
 		}
 	}
 	s.quotaMu.Lock()
-	delete(s.loginFails, key)
-	s.quotaMu.Unlock()
+	defer s.quotaMu.Unlock()
+	if s.loginFailsLocked(keys[1]).count >= loginFailLimit {
+		return false
+	}
+	delete(s.loginFails, keys[0])
+	return true
+}
+
+// uncountLoginScript takes one attempt back from a counter that still exists.
+var uncountLoginScript = redis.NewScript(`if redis.call('EXISTS', KEYS[1]) == 1 and redis.call('DECR', KEYS[1]) <= 0 then redis.call('DEL', KEYS[1]) end return 1`)
+
+// uncountLogin takes back an attempt whose password was never checked.
+func (s *Server) uncountLogin(ctx context.Context, username string) {
+	key := loginFailKeys(username, "")[0]
+	if s.redisUsable() {
+		rctx, cancel := redisCtx(ctx)
+		defer cancel()
+		err := uncountLoginScript.Run(rctx, s.redis, []string{key}).Err()
+		if err == nil {
+			return
+		}
+		s.noteRedisError(ctx, "login-throttle", err)
+	}
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	if entry := s.loginFailsLocked(key); entry.count > 0 {
+		entry.count--
+		s.loginFails[key] = entry
+	}
 }
 
 // storageBytesRedis serves the per-user storage total from Redis, computing

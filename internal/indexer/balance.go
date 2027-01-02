@@ -21,7 +21,7 @@ import (
 // or, with Served set, one that was answered.
 type BalanceAlert struct {
 	Served bool
-	Kind   string // "embedding", "reranker" or "language"
+	Kind   string // "embedding", "reranker", "language" or "organizer"
 	URL    string // the service address
 	Model  string
 	Key    string // the API key that was used, in plain text

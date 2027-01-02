@@ -1,6 +1,6 @@
 ---
 name: bce
-description: Codebase retrieval with Better Context Engine (BCE). Searches the current project with hybrid lexical + structural + semantic retrieval and returns the relevant files, line ranges and snippets. Use when you need to locate where something lives, trace a call chain, or understand unfamiliar code before editing — prefer it over grep for natural-language, cross-file or cross-language questions. Also rewrites a rough prompt into a precise one grounded in the codebase, and deletes the index of a finished branch on request.
+description: Codebase retrieval with Better Context Everywhere (BCE). Searches the current project with hybrid lexical + structural + semantic retrieval and returns the relevant files, line ranges and snippets. Use when you need to locate where something lives, trace a call chain, or understand unfamiliar code before editing — prefer it over grep for natural-language, cross-file or cross-language questions. Also rewrites a rough prompt into a precise one grounded in the codebase, loads the development rules for a task, and on request deletes the index of a finished branch.
 compatibility: Requires Node.js (npx) and network access to a BCE service. Environment variables BCE_BASE_URL and BCE_TOKEN must be set. Local searches require a Git repository (not needed when passing --project-id).
 metadata:
   author: better-context-engine
@@ -108,6 +108,45 @@ already know the path of.
 - Include the framework or layer if it disambiguates ("Spring controller for
   order refunds").
 - Keep it under ~30 words.
+
+## Load the development rules
+
+The user's company, team and project may have written rules for development.
+Before you change code, load those for the task and follow them:
+
+```bash
+cd <project-root> && npx -y bce-tool --base-url "$BCE_BASE_URL" --token "$BCE_TOKEN" \
+  --load-rules "<what you are about to do>" --file "<file you will change>"
+```
+
+- `--file` can be repeated and left out. Without a task it prints only the
+  rules that always apply.
+- Rules also come with a search, but only those for the files it found. Load
+  them for the files you will change all the same.
+- Project memories that go with the task are printed as well.
+- Where a rule or memory is listed by its ID only, add `--rule-id <id>` to read
+  it.
+- No output means there is nothing for this task.
+- With `--project-id <id>` it works without a local clone.
+- Needs bce-tool newer than 0.0.13. If the option is unknown, go on without.
+
+## Project memories
+
+Memories are what people and agents wrote down about a project: decisions,
+conventions, pitfalls and processes. Those that go with a question come at the
+end of the search result, in `<project_memory>`. They are for reference: where
+one disagrees with the current code, trust the code.
+
+Saving, updating and removing rules and memories needs the bce-tool MCP server
+(`save_rule`, `save_memory`). Without it, tell the user to do it in the BCE
+console. These two commands ask questions, so the user has to run them in a
+terminal themselves. Tell them the command when they ask for it:
+
+- `--organize-memory` — a model looks for duplicates, contradictions and what
+  is out of date, and the user decides about each suggestion. Add `--team` for
+  the memories of the project's team.
+- `--import-memory` — takes over what Claude Code has noted about the project
+  on this computer. The user picks the notes and confirms them in the console.
 
 ## Enhance a prompt
 

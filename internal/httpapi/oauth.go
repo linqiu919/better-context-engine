@@ -109,7 +109,7 @@ func (s *Server) oauthSignIn(w http.ResponseWriter, r *http.Request, user domain
 		oauthFail(w, r, "session_failed")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: "bce_session", Value: raw, Path: "/", HttpOnly: true, Secure: s.config.CookieSecure, SameSite: http.SameSiteLaxMode, Expires: session.ExpiresAt})
+	s.setSessionCookie(w, raw, session)
 	s.audit(r.Context(), user, "auth.login", "user", user.ID, "success", map[string]any{"provider": provider})
 	http.Redirect(w, r, "/", http.StatusFound)
 }
@@ -139,7 +139,9 @@ func (s *Server) linuxdoAccount(ctx context.Context, c ssoSettings, info map[str
 		// Refresh the mirrored forum profile on every login.
 		user.LinuxDoUsername = profile.Username
 		user.TrustLevel = profile.TrustLevel
-		user.AvatarURL = profile.avatarURL()
+		if !builtinAvatar(user.AvatarURL) {
+			user.AvatarURL = profile.avatarURL()
+		}
 		return user, "", nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
@@ -164,6 +166,7 @@ func (s *Server) linuxdoAccount(ctx context.Context, c ssoSettings, info map[str
 		return user, "account_create_failed", err
 	}
 	s.audit(ctx, user, "auth.register", "user", user.ID, "success", map[string]any{"provider": "linuxdo", "linuxdo_id": profile.ID})
+	s.joinFirstTeam(ctx, c, user)
 	return user, "", nil
 }
 

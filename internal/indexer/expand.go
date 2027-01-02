@@ -132,10 +132,7 @@ func finishedCleanly(reason string) bool { return reason == "" || reason == "sto
 
 // callExpansion is the bare model call, shared with the settings test.
 func callExpansion(ctx context.Context, cfg EnhanceConfig, query string, persistMandatory bool) (expansion queryExpansion, finish, provider string, err error) {
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	var response struct {
 		Choices []struct {
 			Message struct {
@@ -156,7 +153,7 @@ func callExpansion(ctx context.Context, cfg EnhanceConfig, query string, persist
 		// finish_reason below rather than trusted.
 		"max_tokens": 256,
 	}
-	if err := cfg.postQuery(ctx, url, body, &response, persistMandatory); err != nil {
+	if err := cfg.postQuery(ctx, purposeExpand, url, body, &response, persistMandatory); err != nil {
 		return queryExpansion{}, "", "", err
 	}
 	if len(response.Choices) == 0 {

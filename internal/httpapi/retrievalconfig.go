@@ -41,7 +41,7 @@ type configField struct {
 	about  string
 }
 
-var allModelChecks = []string{"embedding", "reranker", "enhancer", "expansion", "decompose", "summary"}
+var allModelChecks = []string{"embedding", "reranker", "enhancer", "expansion", "decompose", "summary", "organizer"}
 
 var configFields = []configField{
 	{"enhancer_model", "language", levelDirect, []string{"enhancer", "expansion", "decompose"}, true, "Chat model for prompt enhancement, query expansion and question splitting."},
@@ -53,6 +53,10 @@ var configFields = []configField{
 	{"summary_model", "language", levelDirect, []string{"summary"}, false, "Chat model for file summaries at indexing time; \"none\" turns them off. Only affects newly indexed files."},
 	{"summary_overrides", "language", levelDirect, []string{"summary"}, false, "Same as enhancer_overrides, for file summaries."},
 	{"summary_budget", "language", levelDirect, nil, false, "Model-written file summaries per indexing round, 0-500."},
+	{"organizer_model", "language", levelDirect, []string{"organizer"}, false, "Chat model that organizes project memories and splits documents into development rules. \"\" uses enhancer_model."},
+	{"organizer_effort", "language", levelDirect, []string{"organizer"}, false, "How much that model thinks: \"\" for its own choice, off, low, medium, high or xhigh. An effort it does not take is replaced by the nearest one."},
+	{"organizer_output_tokens", "language", levelDirect, nil, false, "Longest answer of that model without its thinking, 1000-16000 tokens."},
+	{"organizer_daily_limit", "language", levelDirect, nil, false, "How often a user may have memories organized per day, 1-100."},
 
 	{"reranker_enabled", "ranking", levelEvaluated, []string{"reranker"}, true, "Whether candidates are reranked by a model."},
 	{"reranker_model", "ranking", levelEvaluated, []string{"reranker"}, true, "Rerank model name."},
@@ -73,9 +77,13 @@ var configFields = []configField{
 	{"reranker_url", "endpoints", levelConfirm, []string{"reranker"}, true, "Rerank service URL when reranker_separate is on."},
 	{"enhancer_provider", "endpoints", levelConfirm, []string{"enhancer"}, true, "Label of the chat service."},
 	{"enhancer_url", "endpoints", levelConfirm, []string{"enhancer", "expansion", "decompose", "summary"}, true, "Chat service URL."},
+	{"organizer_enabled", "endpoints", levelConfirm, []string{"organizer"}, false, "Whether a model may organize project memories."},
+	{"organizer_separate", "endpoints", levelConfirm, []string{"organizer"}, false, "Whether the organizing model uses its own service instead of the chat service."},
+	{"organizer_format", "endpoints", levelConfirm, []string{"organizer"}, false, "Interface of that service: openai, claude or gemini."},
+	{"organizer_url", "endpoints", levelConfirm, []string{"organizer"}, false, "Organizing service URL when organizer_separate is on."},
 }
 
-var configKeyFields = []string{"embedding_api_key", "reranker_api_key", "enhancer_api_key"}
+var configKeyFields = []string{"embedding_api_key", "reranker_api_key", "enhancer_api_key", "organizer_api_key"}
 
 func configFieldByName(name string) (configField, bool) {
 	i := slices.IndexFunc(configFields, func(f configField) bool { return f.name == name })
@@ -196,13 +204,24 @@ func changesLevel(changes map[string]domain.ConfigChange) string {
 	return level
 }
 
-// changesChecks lists the model paths to test for a change, in a fixed order.
-func changesChecks(changes map[string]domain.ConfigChange) []string {
+// modelChecks lists the model paths to test for the change, in a fixed order.
+// Organizing goes along with the language model unless it has a service, or for
+// its model a name, of its own.
+func (p proposal) modelChecks() []string {
+	after := p.to.settings
+	shared := after.OrganizerEnabled && !after.OrganizerSeparate
+	sameModel := shared && (after.OrganizerModel == "" || after.OrganizerModel == after.EnhancerModel)
 	wanted := map[string]bool{}
-	for name := range changes {
+	for name := range p.changes {
 		f, _ := configFieldByName(name)
 		for _, c := range f.checks {
 			wanted[c] = true
+		}
+		switch name {
+		case "enhancer_url", "enhancer_providers":
+			wanted["organizer"] = wanted["organizer"] || shared
+		case "enhancer_model", "enhancer_overrides":
+			wanted["organizer"] = wanted["organizer"] || sameModel
 		}
 	}
 	out := []string{}
@@ -264,6 +283,15 @@ func (s *Server) retrievalSettingsFrom(values map[string]string) domain.Retrieva
 		EnhancerProviders:        indexer.ParseProviderList(values["enhancer_providers"]),
 		EnhancerReasoningEffort:  strings.TrimSpace(values["enhancer_reasoning_effort"]),
 		EnhancerReasoningTokens:  indexer.ReasoningTokensValue(values["enhancer_reasoning_tokens"]),
+		OrganizerEnabled:         getBool("organizer_enabled", true),
+		OrganizerSeparate:        getBool("organizer_separate", false),
+		OrganizerFormat:          get("organizer_format", indexer.FormatOpenAI),
+		OrganizerURL:             values["organizer_url"],
+		OrganizerModel:           values["organizer_model"],
+		OrganizerEffort:          values["organizer_effort"],
+		OrganizerOutputTokens:    getInt("organizer_output_tokens", indexer.DefaultOrganizeText),
+		OrganizerDailyLimit:      getInt("organizer_daily_limit", indexer.DefaultOrganizeDaily),
+		OrganizerAPIKey:          values["organizer_api_key"],
 		EmbeddingAPIKey:          values["embedding_api_key"],
 		EnhancerAPIKey:           values["enhancer_api_key"],
 		UpdatedAt:                time.Now(),
@@ -301,6 +329,14 @@ func retrievalValues(rs domain.RetrievalSettings) map[string]string {
 		"enhancer_providers":         strings.Join(rs.EnhancerProviders, ","),
 		"enhancer_reasoning_effort":  rs.EnhancerReasoningEffort,
 		"enhancer_reasoning_tokens":  strconv.Itoa(rs.EnhancerReasoningTokens),
+		"organizer_enabled":          strconv.FormatBool(rs.OrganizerEnabled),
+		"organizer_separate":         strconv.FormatBool(rs.OrganizerSeparate),
+		"organizer_format":           rs.OrganizerFormat,
+		"organizer_url":              rs.OrganizerURL,
+		"organizer_model":            rs.OrganizerModel,
+		"organizer_effort":           rs.OrganizerEffort,
+		"organizer_output_tokens":    strconv.Itoa(rs.OrganizerOutputTokens),
+		"organizer_daily_limit":      strconv.Itoa(rs.OrganizerDailyLimit),
 	}
 }
 
@@ -331,6 +367,11 @@ type retrievalPatch struct {
 	// "" (auto) and 0 are valid values, so both need present/absent too.
 	EnhancerReasoningEffort *string `json:"enhancer_reasoning_effort"`
 	EnhancerReasoningTokens *int    `json:"enhancer_reasoning_tokens"`
+	// Empty is valid for these: no own service, the enhancer model, automatic.
+	OrganizerURL    *string `json:"organizer_url"`
+	OrganizerModel  *string `json:"organizer_model"`
+	OrganizerEffort *string `json:"organizer_effort"`
+	OrganizerAPIKey *string `json:"organizer_api_key"`
 	// KeyEdits adds or removes single keys, by key field name.
 	KeyEdits map[string]apiKeyEdit `json:"key_edits"`
 }
@@ -339,10 +380,21 @@ type retrievalPatch struct {
 // patch that omits them keeps the current values.
 func newRetrievalPatch(current domain.RetrievalSettings) retrievalPatch {
 	var p retrievalPatch
+	p.EmbeddingURL = current.EmbeddingURL
+	p.EmbeddingModel = current.EmbeddingModel
+	p.EnhancerURL = current.EnhancerURL
+	p.EnhancerModel = current.EnhancerModel
+	p.SummaryModel = current.SummaryModel
+	p.RerankerModel = current.RerankerModel
+	p.RerankerTopK = current.RerankerTopK
 	p.QueryExpansion = current.QueryExpansion
 	p.QueryDecompose = current.QueryDecompose
 	p.RerankerEnabled = current.RerankerEnabled
 	p.RerankerSeparate = current.RerankerSeparate
+	p.OrganizerEnabled = current.OrganizerEnabled
+	p.OrganizerSeparate = current.OrganizerSeparate
+	p.OrganizerOutputTokens = current.OrganizerOutputTokens
+	p.OrganizerDailyLimit = current.OrganizerDailyLimit
 	p.RRFWeights = current.RRFWeights
 	return p
 }
@@ -364,10 +416,11 @@ func (p retrievalPatch) apply(current domain.RetrievalSettings) (domain.Retrieva
 			*dst = *v
 		}
 	}
+	before := current
 	current.RRFWeights = p.RRFWeights
 	set(&current.EmbeddingProvider, p.EmbeddingProvider)
-	set(&current.EmbeddingURL, p.EmbeddingURL)
-	set(&current.EmbeddingModel, p.EmbeddingModel)
+	setTrimmed(&current.EmbeddingURL, &p.EmbeddingURL)
+	setTrimmed(&current.EmbeddingModel, &p.EmbeddingModel)
 	setInt(&current.EmbeddingDimensions, p.EmbeddingDimensions)
 	if p.EmbeddingInputType != nil {
 		current.EmbeddingInputType = *p.EmbeddingInputType
@@ -380,14 +433,16 @@ func (p retrievalPatch) apply(current domain.RetrievalSettings) (domain.Retrieva
 	current.RerankerEnabled = p.RerankerEnabled
 	current.RerankerSeparate = p.RerankerSeparate
 	setTrimmed(&current.RerankerURL, p.RerankerURL)
-	set(&current.RerankerModel, p.RerankerModel)
-	if p.RerankerTopK > 0 {
-		current.RerankerTopK = p.RerankerTopK
+	// The model of a reranker that is off is not needed, so an empty one only
+	// leaves the stored name as it is.
+	if name := strings.TrimSpace(p.RerankerModel); name != "" || p.RerankerEnabled {
+		current.RerankerModel = name
 	}
+	current.RerankerTopK = p.RerankerTopK
 	set(&current.EnhancerProvider, p.EnhancerProvider)
-	set(&current.EnhancerURL, p.EnhancerURL)
-	set(&current.EnhancerModel, p.EnhancerModel)
-	set(&current.SummaryModel, p.SummaryModel)
+	setTrimmed(&current.EnhancerURL, &p.EnhancerURL)
+	setTrimmed(&current.EnhancerModel, &p.EnhancerModel)
+	setTrimmed(&current.SummaryModel, &p.SummaryModel)
 	setTrimmed(&current.EnhancerOverrides, p.EnhancerOverrides)
 	setTrimmed(&current.SummaryOverrides, p.SummaryOverrides)
 	setTrimmed(&current.QueryOverrides, p.QueryOverrides)
@@ -406,7 +461,48 @@ func (p retrievalPatch) apply(current domain.RetrievalSettings) (domain.Retrieva
 	}
 	setTrimmed(&current.EnhancerReasoningEffort, p.EnhancerReasoningEffort)
 	setInt(&current.EnhancerReasoningTokens, p.EnhancerReasoningTokens)
+	current.OrganizerEnabled = p.OrganizerEnabled
+	current.OrganizerSeparate = p.OrganizerSeparate
+	set(&current.OrganizerFormat, p.OrganizerFormat)
+	setTrimmed(&current.OrganizerURL, p.OrganizerURL)
+	setTrimmed(&current.OrganizerModel, p.OrganizerModel)
+	setTrimmed(&current.OrganizerEffort, p.OrganizerEffort)
+	current.OrganizerOutputTokens = p.OrganizerOutputTokens
+	current.OrganizerDailyLimit = p.OrganizerDailyLimit
+	if p.OrganizerAPIKey != nil {
+		current.OrganizerAPIKey = *p.OrganizerAPIKey
+	}
+	if err := validateServices(before, current); err != nil {
+		return current, err
+	}
 	return current, validateRetrievalSettings(current)
+}
+
+// validateServices refuses to empty the address or model of a service, which
+// would silently fall back to the default of the deployment, and a new address
+// that cannot be called. Addresses already stored do not block other changes.
+func validateServices(before, after domain.RetrievalSettings) error {
+	for _, v := range []struct{ old, value, problem string }{
+		{before.EmbeddingURL, after.EmbeddingURL, "enter the service address of the embedding model"},
+		{before.EmbeddingModel, after.EmbeddingModel, "enter the embedding model"},
+		{before.RerankerModel, after.RerankerModel, "enter the reranker model"},
+		{before.EnhancerURL, after.EnhancerURL, "enter the service address of the language model"},
+		{before.EnhancerModel, after.EnhancerModel, "enter the enhancement model"},
+		{before.SummaryModel, after.SummaryModel, "enter the summary model"},
+	} {
+		if v.old != "" && v.value == "" {
+			return badConfig("%s", v.problem)
+		}
+	}
+	for _, v := range [][2]string{
+		{before.EmbeddingURL, after.EmbeddingURL}, {before.RerankerURL, after.RerankerURL},
+		{before.EnhancerURL, after.EnhancerURL}, {before.OrganizerURL, after.OrganizerURL},
+	} {
+		if v[1] != "" && v[1] != v[0] && indexer.CheckServiceURL(v[1]) != nil {
+			return badConfig("service addresses must be complete http:// or https:// addresses")
+		}
+	}
+	return nil
 }
 
 func validateRetrievalSettings(rs domain.RetrievalSettings) error {
@@ -439,6 +535,28 @@ func validateRetrievalSettings(rs domain.RetrievalSettings) error {
 	}
 	if rs.EnhancerReasoningTokens < 0 || rs.EnhancerReasoningTokens > 8192 {
 		return badConfig("reasoning tokens must be between 0 and 8192")
+	}
+	if err := validateOrganizer(rs); err != nil {
+		return err
+	}
+	if rs.OrganizerOutputTokens < 1000 || rs.OrganizerOutputTokens > 16000 {
+		return badConfig("the longest answer of the organizing model must be between 1000 and 16000 tokens")
+	}
+	if rs.OrganizerDailyLimit < 1 || rs.OrganizerDailyLimit > 100 {
+		return badConfig("organizing must be allowed 1 to 100 times a day")
+	}
+	if rs.OrganizerEnabled && rs.OrganizerSeparate && (rs.OrganizerURL == "" || rs.OrganizerModel == "") {
+		return badConfig("an organizing model of its own needs a service URL and a model")
+	}
+	return nil
+}
+
+func validateOrganizer(rs domain.RetrievalSettings) error {
+	if !slices.Contains(indexer.ChatFormats, rs.OrganizerFormat) {
+		return badConfig("the interface of the organizing model must be openai, claude or gemini")
+	}
+	if !slices.Contains(indexer.ChatEfforts, rs.OrganizerEffort) {
+		return badConfig("the thinking effort of the organizing model must be off, low, medium, high, xhigh or empty (auto)")
 	}
 	return nil
 }
@@ -554,7 +672,7 @@ func (p proposal) keysChanged() []string {
 // testProposal exercises the models a change affects under the settings it
 // would produce. It returns a configError when any of them fails.
 func (s *Server) testProposal(ctx context.Context, p proposal) ([]indexer.ModelCheck, error) {
-	names := changesChecks(p.changes)
+	names := p.modelChecks()
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -674,6 +792,9 @@ func keysNeeded(from, to domain.RetrievalSettings) []string {
 	}
 	if moved(from.EnhancerURL, to.EnhancerURL) {
 		out = append(out, "enhancer_api_key")
+	}
+	if (to.OrganizerSeparate || from.OrganizerAPIKey != "") && to.OrganizerURL != "" && moved(from.OrganizerURL, to.OrganizerURL) {
+		out = append(out, "organizer_api_key")
 	}
 	return out
 }

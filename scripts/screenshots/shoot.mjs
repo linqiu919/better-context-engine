@@ -39,18 +39,18 @@ const SHOTS = [
   { name: 'skill', file: 'bce-skill.png', hash: 'skill', auth: false },
   { name: 'login', file: 'bce-login.png', hash: 'login', auth: false },
   { name: 'overview', file: 'bce-overview.png', hash: 'overview', auth: 'user' },
-  { name: 'projects', file: 'bce-projects.png', hash: 'repositories', auth: 'user' },
-  { name: 'search', file: 'bce-search.png', hash: 'search', auth: 'user', action: runSearch },
-  { name: 'mcp-usage', file: 'bce-mcp-usage.png', hash: 'mcp-usage', auth: 'user' },
-  { name: 'account', file: 'bce-account.png', hash: 'account', auth: 'user' },
-  { name: 'admin-users', file: 'bce-admin-users.png', hash: 'users', auth: 'admin' },
-  { name: 'admin-analytics', file: 'bce-admin-analytics.png', hash: 'analytics', auth: 'admin' },
-  { name: 'admin-projects', file: 'bce-admin-projects.png', hash: 'all-repositories', auth: 'admin' },
-  { name: 'admin-mcp', file: 'bce-admin-mcp.png', hash: 'mcp-admin', auth: 'admin' },
-  { name: 'admin-settings', file: 'bce-admin-settings.png', hash: 'infrastructure', auth: 'admin', action: openModelServices },
-  { name: 'admin-quota', file: 'bce-admin-quota.png', hash: 'quota', auth: 'admin' },
-  { name: 'admin-announcements', file: 'bce-admin-announcements.png', hash: 'announcements', auth: 'admin' },
-  { name: 'admin-audit', file: 'bce-admin-audit.png', hash: 'audit', auth: 'admin' },
+  { name: 'projects', file: 'bce-projects.png', hash: 'projects', auth: 'user' },
+  { name: 'search', file: 'bce-search.png', hash: `projects/${encodeURIComponent([...PUBLIC][0] || '')}/search`, auth: 'user', action: runSearch },
+  { name: 'mcp-usage', file: 'bce-mcp-usage.png', hash: 'settings/usage', auth: 'user' },
+  { name: 'account', file: 'bce-account.png', hash: 'settings/profile', auth: 'user' },
+  { name: 'admin-users', file: 'bce-admin-users.png', hash: 'settings/users', auth: 'admin' },
+  { name: 'admin-analytics', file: 'bce-admin-analytics.png', hash: 'settings/health', auth: 'admin' },
+  { name: 'admin-projects', file: 'bce-admin-projects.png', hash: 'settings/projects', auth: 'admin' },
+  { name: 'admin-mcp', file: 'bce-admin-mcp.png', hash: 'settings/health/usage', auth: 'admin' },
+  { name: 'admin-settings', file: 'bce-admin-settings.png', hash: 'settings/models', auth: 'admin' },
+  { name: 'admin-quota', file: 'bce-admin-quota.png', hash: 'settings/retrieval/quota', auth: 'admin' },
+  { name: 'admin-announcements', file: 'bce-admin-announcements.png', hash: 'settings/notify/announcements', auth: 'admin' },
+  { name: 'admin-audit', file: 'bce-admin-audit.png', hash: 'settings/audit', auth: 'admin' },
 ]
 
 // ---------- pseudonyms ----------
@@ -118,7 +118,7 @@ function field(k, x, obj) {
   if (k === 'linuxdo_username' && typeof obj.username === 'string' && obj.username) return users.get(obj.username)
   if (USER_KEYS.has(k)) return users.get(x)
   if (k === 'email') return `${typeof obj.username === 'string' && obj.username ? users.get(obj.username) : 'user'}@example.com`
-  if (k === 'avatar_url') return ''
+  if (k === 'avatar_url') return x.startsWith('/avatars/') ? x : '' // the built-in characters say nothing about the person
   if (k === 'name' && ('snapshot_id' in obj || 'file_count' in obj)) return projects.get(x)
   if (k === 'branch') return branches.get(x)
   if (k === 'token') return FAKE_TOKEN
@@ -242,12 +242,6 @@ async function runSearch(page) {
   await page.waitForTimeout(1500)
 }
 
-// System settings opens on its General tab; the models are on the second.
-async function openModelServices(page) {
-  await page.locator('.page-infrastructure [role=tab]').nth(1).click()
-  await page.waitForTimeout(500)
-}
-
 async function main() {
   if (process.argv[2] === 'login') return login(process.argv[3] || 'admin')
   const wanted = process.argv.slice(2)
@@ -261,7 +255,7 @@ async function main() {
 
   const browser = await chromium.launch({ channel: 'chrome' })
   const opts = { viewport: VIEWPORT, deviceScaleFactor: 2, locale: LANG === 'zh' ? 'zh-CN' : 'en-US', timezoneId: 'Asia/Shanghai', colorScheme: 'light', reducedMotion: 'reduce' }
-  const prefs = `localStorage.setItem('bce-theme','light');localStorage.setItem('bce-language',${JSON.stringify(LANG)})`
+  const prefs = `localStorage.setItem('bce-theme','light');localStorage.setItem('bce-layout-note','1');localStorage.setItem('bce-language',${JSON.stringify(LANG)})`
   const anon = await browser.newContext(opts)
   await anon.addInitScript(prefs)
   const ctxs = { false: anon }
@@ -274,9 +268,8 @@ async function main() {
     await maskRoutes(ctx)
     ctxs[role] = ctx
   }
-  // One long-lived console page per account: the live-events stream takes
-  // ~20 s to open through the proxy chain, so it is awaited once and pages
-  // are then switched by hash, like a user clicking the sidebar.
+  // One long-lived console page per account; pages are switched by hash, like
+  // a user clicking the sidebar.
   const consoles = {}
   const consoleFor = async (role, hash) => {
     if (consoles[role]) {
@@ -286,7 +279,7 @@ async function main() {
     const page = consoles[role] = await ctxs[role].newPage()
     await page.goto(`${BASE}/#${hash}`)
     await page.addStyleTag({ content: BLUR_CSS })
-    await page.waitForSelector('.live-state:not(.offline)', { timeout: 60_000 }).catch(() => console.warn(`[${role}] live events not connected; pill shows "connecting"`))
+    await page.waitForSelector('.app-shell', { timeout: 60_000 })
     return page
   }
   try {

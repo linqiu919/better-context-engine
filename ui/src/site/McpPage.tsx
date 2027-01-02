@@ -1,18 +1,35 @@
 import { useState } from 'react'
-import { Button } from '@geist-ui/core'
-import { ArrowDown } from '@geist-ui/icons'
+import { Button } from '../components/Button'
+import { ArrowDown } from '../icons'
 import { useI18n } from '../i18n'
 import { prefersReducedMotion } from '../lib/motion'
 import { LangThemeSwitch } from '../components/LangThemeSwitch'
 import { ToolGroup } from '../components/ToolGroup'
 import { EcosystemLink } from '../components/Site'
 import { McpConfigPanel } from './McpConfigPanel'
+import { ToolGroups, type ToolGroupDoc } from './ToolGroups'
 import { PublicNav, SiteFooter } from './PublicChrome'
 import { siteBaseUrl } from './mcpConfig'
 
-// Public bce-tool page ('#mcp'): the companion MCP server's story — its two
-// tools, the engineering traits, and install/config. Shares the landing's
-// glass nav, paper tokens and serif display headings.
+// The tools of bce-tool by purpose, as its tools/list gives them.
+const toolGroups:ToolGroupDoc[]=[
+  {title:'Code search',about:'Ask in natural language and get the relevant code with its location, along with the rules and memories that match.',sample:'Where is user authentication handled?',tools:[
+    ['search_context','Search the code of the current project.'],
+    ['delete_branch_index','Delete the index of a finished branch to free storage. Local code and Git branches stay as they are, and long-lived branches are protected.'],
+  ]},
+  {title:'Rules and memory',about:'Agents read the rules and memories that apply before they change code, and keep them up to date as the user says.',sample:'Save this as a project rule: every API error uses the same format.',tools:[
+    ['load_rules','Read the development rules and project memories that go with the task and the files to change.'],
+    ['save_rule','Create, change or turn off a rule. Rules of a team or the company are saved as drafts and published in the console by someone with permission.'],
+    ['save_memory','Save, update or archive a memory. Processes, and anything with a command or a web address, are used only after confirmation.'],
+  ]},
+  {title:'Prompt enhancement',about:'Turns a short request into a complete prompt, based on the code and the recent conversation.',sample:'Write “fix the login failure” up as a complete prompt.',tools:[
+    ['enhance_prompt','Rewrite the request and add the relevant files and locations.'],
+  ]},
+]
+
+// Public bce-tool page ('#mcp'): the companion MCP server's story — its tools
+// by purpose, the engineering traits, and install/config. Shares the
+// landing's bar, colors and headings.
 export function McpPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}){
   const {t}=useI18n()
   const [scrolled,setScrolled]=useState(false)
@@ -55,41 +72,16 @@ export function McpPage({dark,toggleTheme}:{dark:boolean;toggleTheme:()=>void}){
           <div className="flow-link"><span>MCP · stdio</span><i/></div>
           <div className="flow-node flow-node-core"><strong>bce-tool</strong><small>{t('purpose-built for BCE')}</small></div>
           <div className="flow-link"><span>HTTPS</span><i/></div>
-          <div className="flow-node"><strong>{t('BCE service')}</strong><small>{t('retrieval & enhancement')}</small></div>
+          <div className="flow-node"><strong>{t('BCE service')}</strong><small>{t('search, rules & memory')}</small></div>
         </div>
       </section>
       <section className="mcp-section">
         <span className="section-eyebrow">{t('MCP tools')}</span>
-        <h2>{t('Retrieval, enhancement and cleanup')}</h2>
-        <article className="tool-doc">
-          <header><code>search_context</code><p>{t('Search the codebase with natural language — ask where something lives or how it works.')}</p></header>
-          <div className="param-table">
-            <div className="param-row param-head"><span>{t('Parameter')}</span><span>{t('Type')}</span><span>{t('Required')}</span></div>
-            <div className="param-row"><span><code>project_root_path</code></span><span>string</span><span>{t('Yes')}</span></div>
-            <div className="param-row"><span><code>query</code></span><span>string</span><span>{t('Yes')}</span></div>
-          </div>
-          <div className="tool-sample">{t('"Where is user authentication handled?"')}</div>
-        </article>
-        <article className="tool-doc">
-          <header><code>enhance_prompt</code><p>{t('Rewrite a rough prompt with retrieved codebase context and recent conversation history, so the model starts with the right files in view.')}</p></header>
-          <div className="param-table">
-            <div className="param-row param-head"><span>{t('Parameter')}</span><span>{t('Type')}</span><span>{t('Required')}</span></div>
-            <div className="param-row"><span><code>prompt</code></span><span>string</span><span>{t('Yes')}</span></div>
-            <div className="param-row"><span><code>conversation_history</code></span><span>string</span><span>{t('Yes')}</span></div>
-            <div className="param-row"><span><code>project_root_path</code></span><span>string</span><span>{t('No')}</span></div>
-          </div>
-          <div className="tool-sample">{t('"fix the login failure" → a full prompt with the right files and line numbers')}</div>
-        </article>
-        <article className="tool-doc">
-          <header><code>delete_branch_index</code><p>{t('Delete the index of a finished branch to free storage. Local code and Git branches are untouched; main, dev, test, release and similar branches are protected.')}</p></header>
-          <div className="param-table">
-            <div className="param-row param-head"><span>{t('Parameter')}</span><span>{t('Type')}</span><span>{t('Required')}</span></div>
-            <div className="param-row"><span><code>project_root_path</code></span><span>string</span><span>{t('Yes')}</span></div>
-            <div className="param-row"><span><code>name</code></span><span>string</span><span>{t('Yes')}</span></div>
-            <div className="param-row"><span><code>branch</code></span><span>string</span><span>{t('Yes')}</span></div>
-          </div>
-          <div className="tool-sample">{t('"feat/login is merged, clean up its BCE index"')}</div>
-        </article>
+        <h2>{t('Code search, rules and memory')}</h2>
+        <p className="section-lead">{t('Agents choose the tool that fits the task, so users do not need to name one.')}</p>
+        <ToolGroups groups={toolGroups}/>
+        <p className="install-note">{t('Rule and memory tools require a bce-tool version later than 0.0.13. They are not listed when the feature is turned off in the console.')}</p>
+        <p className="install-note">{t('Administrators can also connect an agent to /mcp on this server to manage the models and search settings, with an access token created for that purpose.')}</p>
       </section>
       <section className="mcp-section">
         <span className="section-eyebrow">{t('Engineering')}</span>

@@ -91,6 +91,7 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 		path  string
 		text  string
 		score float64
+		ref   domain.CodeRef
 	}
 	items := []item{}
 	for i, c := range chunks {
@@ -98,7 +99,7 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 			continue
 		}
 		text := truncateUTF8(texts[i], summarizeSnippetMax)
-		items = append(items, item{id: c.ID, path: logicalPath(pathOf[c.BlobName]), text: text, score: summaryScore(pathOf[c.BlobName], c)})
+		items = append(items, item{id: c.ID, path: logicalPath(pathOf[c.BlobName]), text: text, score: summaryScore(pathOf[c.BlobName], c), ref: chunkRef(pathOf[c.BlobName], c)})
 	}
 	if len(items) == 0 {
 		return nil
@@ -134,10 +135,13 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 			defer wg.Done()
 			defer func() { <-sem }()
 			var prompt strings.Builder
+			sent := make([]sentCode, len(batch))
 			for i, it := range batch {
-				fmt.Fprintf(&prompt, "### %d — %s\n%s\n\n", i+1, it.path, it.text)
+				text := fmt.Sprintf("### %d — %s\n%s\n\n", i+1, it.path, it.text)
+				prompt.WriteString(text)
+				sent[i] = sentCode{strings.TrimSuffix(text, "\n\n"), []domain.CodeRef{it.ref}}
 			}
-			cctx, cancel := context.WithTimeout(bctx, summarizeCallTTL)
+			cctx, cancel := context.WithTimeout(withSentCode(bctx, sent), summarizeCallTTL)
 			defer cancel()
 			parsed, _, err := callSummaries(cctx, cfg, prompt.String(), len(batch), true)
 			if err != nil {
@@ -159,10 +163,7 @@ func (s *Service) summarizeChunks(ctx context.Context, cfg EnhanceConfig, chunks
 // callSummaries is the bare model call for n numbered snippets, shared with
 // the settings test.
 func callSummaries(ctx context.Context, cfg EnhanceConfig, prompt string, n int, persistMandatory bool) (parsed []string, finish string, err error) {
-	url := strings.TrimSuffix(cfg.URL, "/")
-	if !strings.HasSuffix(url, "/v1") {
-		url += "/v1"
-	}
+	url := ChatBaseURL(FormatOpenAI, cfg.URL)
 	var response struct {
 		Choices []struct {
 			Message struct {
@@ -179,7 +180,7 @@ func callSummaries(ctx context.Context, cfg EnhanceConfig, prompt string, n int,
 	}
 	// Hybrid models spend the whole max_tokens budget on <think> reasoning
 	// and return empty content unless suppressed.
-	if err := cfg.postChatWithPolicy(ctx, url, body, &response, reasoningOff, cfg.SummaryOverrides, persistMandatory); err != nil {
+	if err := cfg.postChatWithPolicy(ctx, purposeSummary, url, body, &response, reasoningOff, cfg.SummaryOverrides, persistMandatory); err != nil {
 		return nil, "", err
 	}
 	if len(response.Choices) == 0 {

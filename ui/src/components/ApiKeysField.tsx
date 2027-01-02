@@ -1,9 +1,9 @@
-import { Trash2 } from '@geist-ui/icons'
+import { Trash2 } from '../icons'
 import type { MaskedApiKey } from '../types'
 import { useI18n } from '../i18n'
 import { SettingRow } from './SettingRow'
 
-export type ApiKeyName='embedding_api_key'|'reranker_api_key'|'enhancer_api_key'
+export type ApiKeyName='embedding_api_key'|'reranker_api_key'|'enhancer_api_key'|'organizer_api_key'
 // draft is text still in the add input; saving or testing counts it as added.
 export type KeyEdit={remove:string[];add:string[];draft:string}
 export type KeyEdits=Partial<Record<ApiKeyName,KeyEdit>>

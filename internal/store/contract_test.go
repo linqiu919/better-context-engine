@@ -449,11 +449,11 @@ func TestConsoleRecords(t *testing.T) {
 
 		must(t, s.CreateAudit(ctx, domain.AuditEvent{ID: "a1", Actor: "x", Metadata: map[string]any{"k": "v"}, CreatedAt: now()}))
 		must(t, s.CreateAudit(ctx, domain.AuditEvent{ID: "a2", Actor: "x", CreatedAt: now().Add(time.Second)}))
-		equal(t, "older audits", val(s.ListAudit(ctx, 10, 1))(t)[0].ID, "a1")
-		audits := val(s.ListAudit(ctx, 10, 0))(t)
+		audits := val(s.ListAudit(ctx, domain.AuditFilter{Limit: 10}))(t)
 		if len(audits) != 2 || audits[0].ID != "a2" || audits[1].Metadata["k"] != "v" {
 			t.Fatalf("audits: %+v", audits)
 		}
+		equal(t, "older audits", val(s.ListAudit(ctx, domain.AuditFilter{Limit: 10, BeforeTime: audits[0].CreatedAt, BeforeID: "a2"}))(t)[0].ID, "a1")
 
 		_, err = s.LatestAnnouncement(ctx)
 		wantErr(t, "no announcement", err, ErrNotFound)

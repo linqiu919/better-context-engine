@@ -93,17 +93,11 @@ func nextSyncTime(intervalMin int, from time.Time) *time.Time {
 }
 
 func writeGitPolicyError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, gitsync.ErrHostPolicyForbidden):
+	if errors.Is(err, gitsync.ErrHostPolicyForbidden) {
 		writeErrorCode(w, http.StatusForbidden, errGitForbidden, err.Error())
-	case errors.Is(err, gitsync.ErrHostNotAllowed),
-		errors.Is(err, gitsync.ErrPrivateHostBlocked),
-		errors.Is(err, gitsync.ErrMetadataBlocked),
-		errors.Is(err, gitsync.ErrHTTPNotAllowed):
-		writeErrorCode(w, http.StatusBadRequest, errGitInvalidURL, err.Error())
-	default:
-		writeErrorCode(w, http.StatusBadRequest, errGitInvalidURL, err.Error())
+		return
 	}
+	writeErrorCode(w, http.StatusBadRequest, errGitInvalidURL, err.Error())
 }
 
 func normalizeGitAuth(authType, token string) (string, string, error) {
@@ -125,7 +119,7 @@ func normalizeGitAuth(authType, token string) (string, string, error) {
 	}
 }
 
-func (s *Server) createManagedGitProject(w http.ResponseWriter, r *http.Request, name, branch string, input gitProjectInput) {
+func (s *Server) createManagedGitProject(w http.ResponseWriter, r *http.Request, teamID, name, branch string, input gitProjectInput) {
 	user := currentUser(r)
 	if err := gitsync.ValidateBranch(branch); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -157,7 +151,7 @@ func (s *Server) createManagedGitProject(w http.ResponseWriter, r *http.Request,
 	reqAt := now
 	project := domain.ManagedProject{
 		BCEProject: domain.BCEProject{Name: name, Branch: branch, OwnerID: user.ID, OwnerUsername: user.Username, UpdatedAt: now},
-		ID:         identity.NewID("mp"), Kind: "managed", CreatedAt: now,
+		ID:         identity.NewID("mp"), TeamID: teamID, Kind: "managed", CreatedAt: now,
 	}
 	gitCfg := domain.ManagedProjectGit{
 		ProjectID:       project.ID,
@@ -175,7 +169,7 @@ func (s *Server) createManagedGitProject(w http.ResponseWriter, r *http.Request,
 	}
 	if err := s.store.CreateManagedProjectWithGit(r.Context(), project, gitCfg); err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeError(w, http.StatusConflict, "a managed project with this name and branch already exists")
+			writeError(w, http.StatusConflict, s.takenText(r.Context(), project, "a managed project with this name and branch already exists"))
 			return
 		}
 		writeError(w, 500, err.Error())
@@ -184,7 +178,7 @@ func (s *Server) createManagedGitProject(w http.ResponseWriter, r *http.Request,
 	sanitized := gitCfg
 	sanitized.Credential, sanitized.WebhookSecret = "", ""
 	project.Git = &sanitized
-	s.audit(r.Context(), user, "managed_project.create", "managed_project", project.ID, "success", map[string]any{
+	s.auditIn(r.Context(), teamID, user, "managed_project.create", "managed_project", project.ID, "success", map[string]any{
 		"name": domain.BCEProjectLabel(name, branch), "source": "git", "remote_url": remoteURL,
 	})
 	s.wakeGitSync()
@@ -202,13 +196,8 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 	}
 	user := currentUser(r)
 	id := r.PathValue("id")
-	existing, err := s.store.ManagedProjectByID(r.Context(), user.ID, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		writeError(w, 500, err.Error())
+	existing, ok := s.managedProject(w, r, id, true)
+	if !ok {
 		return
 	}
 	if existing.Git == nil {
@@ -224,7 +213,7 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	remoteURL := existing.Git.RemoteURL
-	if strings.TrimSpace(req.RemoteURL) != "" {
+	if raw := strings.TrimSpace(req.RemoteURL); raw != "" && raw != remoteURL {
 		var verr error
 		remoteURL, verr = s.gitPolicy().ValidateURL(req.RemoteURL, user.Role == domain.RoleAdmin)
 		if verr != nil {
@@ -252,8 +241,8 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 	case !existing.Git.HasCredential:
 		writeError(w, http.StatusBadRequest, "access token is required when authentication is enabled")
 		return
-	case !sameGitOrigin(remoteURL, existing.Git.RemoteURL):
-		writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository host")
+	case !sameGitRepo(remoteURL, existing.Git.RemoteURL):
+		writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository address")
 		return
 	}
 	updateWebhook := false
@@ -267,7 +256,7 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 		newWebhookSecret = identity.NewToken(24)
 	}
 	nextAt := nextSyncTime(req.SyncIntervalMin, time.Now())
-	updated, err := s.store.UpdateManagedProjectGit(r.Context(), user.ID, id, branch, domain.ManagedProjectGit{
+	updated, err := s.store.UpdateManagedProjectGit(r.Context(), existing.OwnerID, id, branch, domain.ManagedProjectGit{
 		ProjectID:       id,
 		RemoteURL:       remoteURL,
 		AuthType:        authType,
@@ -278,7 +267,9 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 	}, updateCred, updateWebhook)
 	if err != nil {
 		if errors.Is(err, store.ErrConflict) {
-			writeError(w, http.StatusConflict, "a managed project with this name and branch already exists")
+			wanted := existing
+			wanted.Branch = branch
+			writeError(w, http.StatusConflict, s.takenText(r.Context(), wanted, "a managed project with this name and branch already exists"))
 			return
 		}
 		if errors.Is(err, store.ErrNotFound) {
@@ -288,8 +279,8 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 		writeError(w, 500, err.Error())
 		return
 	}
-	s.audit(r.Context(), user, "managed_project.git_update", "managed_project", id, "success", map[string]any{
-		"branch": branch, "remote_url": remoteURL, "sync_interval_min": req.SyncIntervalMin,
+	s.auditIn(r.Context(), existing.TeamID, user, "managed_project.git_update", "managed_project", id, "success", map[string]any{
+		"name": domain.BCEProjectLabel(existing.Name, branch), "branch": branch, "remote_url": remoteURL, "sync_interval_min": req.SyncIntervalMin,
 	})
 	if branch != existing.Branch || remoteURL != existing.Git.RemoteURL {
 		if err := s.store.RequestManagedGitSync(r.Context(), id, domain.GitTriggerSettings); err == nil {
@@ -304,15 +295,18 @@ func (s *Server) updateManagedProjectGit(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) syncManagedProject(w http.ResponseWriter, r *http.Request) {
+	s.syncManaged(w, r, s.managedProject)
+}
+
+func (s *Server) adminSyncManagedProject(w http.ResponseWriter, r *http.Request) {
+	s.syncManaged(w, r, s.anyManagedProject)
+}
+
+func (s *Server) syncManaged(w http.ResponseWriter, r *http.Request, find findManaged) {
 	user := currentUser(r)
 	id := r.PathValue("id")
-	project, err := s.store.ManagedProjectByID(r.Context(), user.ID, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		writeError(w, 500, err.Error())
+	project, ok := find(w, r, id, true)
+	if !ok {
 		return
 	}
 	if project.Git == nil {
@@ -329,18 +323,24 @@ func (s *Server) syncManagedProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.wakeGitSync()
-	s.audit(r.Context(), user, "managed_project.sync", "managed_project", id, "success", nil)
+	s.auditIn(r.Context(), project.TeamID, user, "managed_project.sync", "managed_project", id, "success", map[string]any{"name": domain.BCEProjectLabel(project.Name, project.Branch)})
 	s.events.Publish("project.sync", map[string]any{"user_id": user.ID, "project_id": id, "status": domain.GitSyncQueued})
 	writeJSON(w, http.StatusAccepted, map[string]any{"ok": true, "status": domain.GitSyncQueued})
 }
 
-func sameGitOrigin(a, b string) bool {
+// sameGitRepo reports whether two addresses name one repository, so that the
+// access token stored for it may be used. Another repository on the same host
+// needs the token again.
+func sameGitRepo(a, b string) bool {
 	ua, errA := url.Parse(a)
 	ub, errB := url.Parse(b)
 	if errA != nil || errB != nil {
 		return false
 	}
-	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
+	path := func(u *url.URL) string {
+		return strings.TrimSuffix(strings.TrimRight(u.EscapedPath(), "/"), ".git")
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) && path(ua) == path(ub) && ua.RawQuery == ub.RawQuery
 }
 
 // probeManagedGit tests connectivity and credentials against a remote Git
@@ -383,8 +383,11 @@ func (s *Server) probeManagedGit(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "access token is required when authentication is enabled")
 			return
 		}
-		proj, gitCfg, err := s.store.ManagedProjectGitByID(r.Context(), projectID)
-		if err != nil || proj.OwnerID != user.ID {
+		if _, ok := s.managedProject(w, r, projectID, true); !ok {
+			return
+		}
+		_, gitCfg, err := s.store.ManagedProjectGitByID(r.Context(), projectID)
+		if err != nil {
 			writeError(w, http.StatusNotFound, "project not found")
 			return
 		}
@@ -392,10 +395,10 @@ func (s *Server) probeManagedGit(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "access token is required when authentication is enabled")
 			return
 		}
-		// Never replay a stored PAT against a different origin when the user
-		// edits the URL to another host.
-		if !sameGitOrigin(remoteURL, gitCfg.RemoteURL) {
-			writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository host")
+		// Never replay a stored PAT against another repository: whoever may
+		// edit the project need not know the token.
+		if !sameGitRepo(remoteURL, gitCfg.RemoteURL) {
+			writeError(w, http.StatusBadRequest, "re-enter the access token when changing the repository address")
 			return
 		}
 		token = gitCfg.Credential
@@ -421,17 +424,16 @@ func (s *Server) probeManagedGit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) managedGitSyncRuns(w http.ResponseWriter, r *http.Request) {
 	user := currentUser(r)
 	id := r.PathValue("id")
-	project, err := s.store.ManagedProjectByID(r.Context(), user.ID, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) && user.Role == domain.RoleAdmin {
-			project, _, err = s.store.ManagedProjectGitByID(r.Context(), id)
+	var project domain.ManagedProject
+	if user.Role == domain.RoleAdmin {
+		var err error
+		if project, err = s.store.ManagedProjectByID(r.Context(), "", id); err != nil {
+			writeStoreError(w, err, "project not found", "")
+			return
 		}
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				writeError(w, http.StatusNotFound, "project not found")
-				return
-			}
-			writeError(w, 500, err.Error())
+	} else {
+		var ok bool
+		if project, ok = s.managedProject(w, r, id, false); !ok {
 			return
 		}
 	}
@@ -594,13 +596,16 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 		finish(domain.GitSyncError, domain.GitRunError, "", 0, 0, msg)
 	}
 
+	// A team's project keeps syncing when the person who created it is gone.
 	user, err := s.store.UserByID(ctx, project.OwnerID)
-	if err != nil || user.Disabled {
+	if project.TeamID == "" && (err != nil || user.Disabled) {
 		fail(errors.New("project owner is disabled or missing"))
 		return
 	}
 	policy := s.gitPolicy()
-	if _, err := policy.ValidateURL(gitCfg.RemoteURL, user.Role == domain.RoleAdmin); err != nil {
+	// So the role of that person does not count either: the address was allowed
+	// when it was set.
+	if _, err := policy.ValidateURL(gitCfg.RemoteURL, project.TeamID != "" || user.Role == domain.RoleAdmin); err != nil {
 		fail(err)
 		return
 	}
@@ -640,31 +645,32 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 
 	// Bail out early if the user deleted the project while cloning so we do
 	// not ingest blobs for a gone project.
-	if _, err := s.store.ManagedProjectByID(ctx, user.ID, project.ID); err != nil {
+	if project, err = s.store.ManagedProjectByID(ctx, "", project.ID); err != nil {
 		return
 	}
 
-	// Enforce the owner's storage ceiling against the net new encrypted bytes
-	// this sync would add (mirroring batchUpload accounting).
+	// Enforce the storage ceiling of the project's owner or team against the net
+	// new encrypted bytes this sync would add (mirroring batchUpload accounting).
 	var incoming int64
-	if user.Role != domain.RoleAdmin {
-		q := s.userQuotaSettings(ctx, user)
-		if q.StorageLimitMB > 0 {
-			held, err := s.store.UserHeldBlobNames(ctx, user.ID, names)
-			if err != nil {
-				fail(err)
-				return
+	limitMB, err := s.holderLimitMB(ctx, project)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if limitMB > 0 {
+		held, err := s.store.UserHeldBlobNames(ctx, project.Holder(), names)
+		if err != nil {
+			fail(err)
+			return
+		}
+		for _, f := range checkout.Files {
+			if !held[f.BlobName] {
+				incoming += store.EstimatedStoredSize(f.RawBytes)
 			}
-			for _, f := range checkout.Files {
-				if !held[f.BlobName] {
-					incoming += store.EstimatedStoredSize(f.RawBytes)
-				}
-			}
-			limit := int64(q.StorageLimitMB) * 1024 * 1024
-			if s.userStorageBytes(ctx, user.ID)+incoming > limit {
-				fail(fmt.Errorf("storage limit exceeded (%d MB); remove projects or ask an administrator to raise the limit", q.StorageLimitMB))
-				return
-			}
+		}
+		if s.userStorageBytes(ctx, project.Holder())+incoming > int64(limitMB)<<20 {
+			fail(fmt.Errorf("storage limit exceeded (%d MB); remove projects or ask an administrator to raise the limit", limitMB))
+			return
 		}
 	}
 
@@ -709,7 +715,7 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 		fail(err)
 		return
 	}
-	prev, _, err := s.store.PublishManagedProject(ctx, user.ID, project.ID, snapID, checkout.Commit)
+	prev, _, err := s.store.PublishManagedProject(ctx, project.OwnerID, project.ID, snapID, checkout.Commit)
 	if err != nil {
 		fail(err)
 		return
@@ -720,7 +726,7 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 		}
 		// Detached: server shutdown must not leave the project pointing at a
 		// snapshot whose blobs were purged concurrently.
-		if rerr := s.store.RestoreManagedProject(context.WithoutCancel(ctx), user.ID, project.ID, snapID, prev.SnapshotID, prev.Commit, prev.PublishedAt); rerr != nil {
+		if rerr := s.store.RestoreManagedProject(context.WithoutCancel(ctx), project.OwnerID, project.ID, snapID, prev.SnapshotID, prev.Commit, prev.PublishedAt); rerr != nil {
 			s.logger.Warn("git sync publish rollback failed", "user", user.Username, "project", project.ID, "error", rerr)
 		}
 	}
@@ -747,13 +753,13 @@ func (s *Server) runOneGitSync(ctx context.Context, project domain.ManagedProjec
 	}
 
 	if incoming > 0 {
-		_ = s.store.AddQuotaUsage(ctx, user.ID, "upload_bytes", incoming)
+		_ = s.store.AddQuotaUsage(ctx, project.Holder(), "upload_bytes", incoming)
 	}
-	s.indexer.EnsureEmbeddingsAsync(names)
-	s.dropStorageCache(ctx, user.ID)
+	s.indexer.EnsureEmbeddingsAsync(project.Name, names)
+	s.dropStorageCache(ctx, project.Holder())
 	s.events.Publish("project.published", map[string]any{"user_id": user.ID, "project_id": project.ID, "snapshot_id": snapID})
-	s.audit(ctx, user, "managed_project.git_sync", "managed_project", project.ID, "success", map[string]any{
-		"commit": checkout.Commit, "files": len(names), "uploaded": uploaded, "duration_ms": time.Since(started).Milliseconds(),
+	s.auditIn(ctx, project.TeamID, user, "managed_project.git_sync", "managed_project", project.ID, "success", map[string]any{
+		"name": domain.BCEProjectLabel(project.Name, project.Branch), "commit": checkout.Commit, "files": len(names), "uploaded": uploaded, "duration_ms": time.Since(started).Milliseconds(),
 	})
 	s.logger.Info("git sync published", "project", project.ID, "owner", user.Username, "files", len(names), "uploaded", uploaded, "ms", time.Since(started).Milliseconds())
 	finish(domain.GitSyncIdle, domain.GitRunSuccess, checkout.Commit, len(names), uploaded, "")
