@@ -17,7 +17,7 @@ function layout(memories:ProjectMemory[],width:number){
   const files=new Map<string,File>(),home=new Map<string,string>()
   for(const memory of memories)for(const place of memory.check?.anchors||memory.anchors||[]){
     const at:CodeCheck={state:'same',...place},key=`${memory.project_id||memory.project_key}:${at.path}`
-    const file=files.get(key)||{key,path:at.path,project:memory.project,places:[],rows:new Map()}
+    const file:File=files.get(key)||{key,path:at.path,project:memory.project,places:[],rows:new Map()}
     files.set(key,file);file.places.push({memory,at})
     if(!home.has(memory.id))home.set(memory.id,key)
     for(let no=at.start;no<=Math.min(at.end,at.start+ROWS-1);no++)if(!file.rows.has(no))file.rows.set(no,{no,text:'',mark:''})

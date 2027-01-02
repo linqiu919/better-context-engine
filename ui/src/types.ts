@@ -103,7 +103,7 @@ export type ProjectInspect = { snapshot_id:string; model_id:string; file_count:n
 // Handover is what someone who leaves has that others may still need.
 export type HandoverItem = { id:string; name:string; team_id?:string }
 export type Handover = { teams:{ id:string; name:string; role:TeamRole; members:{ user_id:string; username:string; role:TeamRole }[] }[]; projects:HandoverItem[]; other_teams:HandoverItem[]; tokens:HandoverItem[]; failed?:{ name:string; error:string }[] }
-export type AuditEvent = { id:string; actor:string; action:string; target_type:string; target_id:string; result:string; team_id?:string; metadata?:Record<string,unknown>; created_at:string }
+export type AuditEvent = { id:string; actor_id:string; actor:string; action:string; target_type:string; target_id:string; result:string; team_id?:string; metadata?:Record<string,unknown>; created_at:string }
 export type ModelCall = { id:string; operation_id:string; attempt:number; kind:'embedding'|'rerank'|'llm'; purpose:string; model:string; host?:string; username?:string; project:string; shared_with?:string[]; items:number; dimensions?:number; input_tokens:number; output_tokens:number; reasoning_tokens?:number; cached_tokens?:number; cost_usd?:number; duration_ms:number; status:'ok'|'failed'|'rate_limited'|'timeout'|'canceled'; http_status?:number; error?:string; created_at:string; has_content:boolean }
 export type ModelCallTotals = { calls:number; input_tokens:number; output_tokens:number; reasoning_tokens:number; cached_tokens:number; cost_calls:number; cost_usd?:number }
 export type ModelCallDetail = { call:ModelCall; operation_calls:number; can_view_content:boolean }

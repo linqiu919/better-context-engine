@@ -119,7 +119,7 @@ function ChannelModal({channel,onClose,onSaved}:{channel:NotifyChannel|null;onCl
   const [busy,setBusy]=useState<''|'save'|'test'>('')
   const [error,setError]=useState('')
   const [passed,setPassed]=useState(false)
-  useEscape(onClose,busy)
+  useEscape(onClose,!!busy)
   const kind=TYPES[type]
   const kept=(f:Field)=>!!f.secret&&!!channel?.secrets_set.includes(f.key)
   const check=useCheck(Object.fromEntries(kind.fields.map(f=>{

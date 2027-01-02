@@ -1,5 +1,5 @@
 import { Activity, BarChart, Bell, Box, Briefcase, Building, Chip, CodeBox, DocKey, DocSearch, DocTime, Key, LogIn, Settings, Sliders, User, UserCard, Users, type Icon } from './icons'
-import type { Team, User } from './types'
+import type { Team, User as Account } from './types'
 
 export type Release={version:string;notes:string;url:string}
 // client is the MCP client that last connected with the account.
@@ -9,7 +9,7 @@ export type Release={version:string;notes:string;url:string}
 // log could not store.
 // team_mode is set where teams exist; teams are the ones the user is in.
 export type AuthState={
-  user:User; csrf_token:string; has_password:boolean; email_domains:string[]; passkey_origin:string
+  user:Account; csrf_token:string; has_password:boolean; email_domains:string[]; passkey_origin:string
   client?:{version:string;latest:string;outdated:boolean;seen_at:string}; news_since?:string; setup?:boolean; update?:Release
   model_calls_missing?:number
   team_mode?:boolean; can_create_team?:boolean; teams?:Team[]
