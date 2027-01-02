@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="hero-title hero-desc">
-  <title id="hero-title">Better Context Engine</title>
-  <desc id="hero-desc">Self-hostable code context engine in Go with three-way recall (BM25, AST/path structure, pgvector), cross-encoder reranking, and a 5-second latency budget.</desc>
+  <title id="hero-title">Better Context Everywhere — one set of rules, memories and code context for every coding tool</title>
+  <desc id="hero-desc">Keeps the rules, memories and code context of a team in one place for Claude Code, Codex, Cursor, VS Code, Zed and other coding tools. Self-hostable.</desc>
   <defs>
     <pattern id="bce-grid" width="32" height="32" patternUnits="userSpaceOnUse">
       <path d="M32 0H0V32" fill="none" stroke="#171717" stroke-opacity="0.035" stroke-width="1"/>
@@ -10,7 +10,7 @@
   <rect x="0.5" y="0.5" width="1199" height="419" rx="22" fill="#F5F5F5" stroke="#E0E0E0" stroke-width="1"/>
   <rect x="1" y="1" width="1198" height="418" rx="21" fill="url(#bce-grid)"/>
 
-  <!-- Top three-way recall accent hairline -->
+  <!-- Accent hairline -->
   <g transform="translate(56 0)">
     <rect x="0" y="0" width="44" height="4" rx="2" fill="#B45309"/>
     <rect x="50" y="0" width="44" height="4" rx="2" fill="#0C8A62"/>
@@ -28,22 +28,22 @@
     <path fill="#171717" transform="scale(0.03125)" d="M228.677 311.211C242.276 285.089 274.727 262.574 303.634 258.034C315.899 256.107 328.053 256.326 340.416 256.285L381.343 256.208L523.92 256.334L641.791 256.17L676.001 256.152C683.998 256.153 694.493 255.996 702.386 256.95C719.107 259.097 735.04 265.334 748.775 275.108C764.122 286.154 776.271 301.432 783.65 318.674C785.877 323.877 788.109 327.99 789.062 333.767L788.725 334.399C788.124 335.466 790.198 342.936 790.275 344.498C790.609 351.235 792.49 366.882 790.752 372.477C788.459 367.868 784.124 362.415 780.985 358.334C768.928 342.659 753.373 330.381 735.917 321.06C719.803 312.647 702.215 307.427 684.12 305.687C674.049 304.708 664.088 304.925 653.981 304.921L615.191 304.918L489.823 304.902L338.754 304.934L293.068 304.857C268.961 304.775 252.163 304.102 228.677 311.211Z"/>
     <path fill="#171717" fill-opacity=".92" transform="scale(0.03125)" d="M790.752 372.477C792.49 366.882 790.609 351.235 790.275 344.498C790.198 342.936 788.124 335.466 788.725 334.399L789.062 333.767C789.87 336.147 790.809 340.496 791.137 342.995C792.448 353.208 792.594 363.952 792.207 374.161C792.202 374.28 791.909 374.297 791.849 374.273C791.28 374.048 790.919 372.952 790.752 372.477Z"/>
 </g>
-      <text x="58" y="28" fill="#6B6B6B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" letter-spacing="1.4">SELF-HOSTABLE CODE CONTEXT ENGINE</text>
+      <text x="58" y="28" fill="#6B6B6B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600" letter-spacing="1.4">RULES · MEMORIES · CODE CONTEXT</text>
     </g>
 
-    <text x="0" y="114" fill="#171717" font-family="Georgia, 'Songti SC', 'Noto Serif SC', 'STSong', serif" font-size="50" font-weight="700" letter-spacing="-0.8">Better Context Engine</text>
-    <text x="0" y="158" fill="#2F6FED" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="23" font-weight="650">Better context, better code.</text>
+    <text x="0" y="114" fill="#171717" font-family="Georgia, 'Songti SC', 'Noto Serif SC', 'STSong', serif" font-size="43" font-weight="700" letter-spacing="-0.8">Better Context Everywhere</text>
+    <text x="0" y="158" fill="#2F6FED" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="23" font-weight="650">Kept in one place, for every coding tool.</text>
 
-    <text x="0" y="208" fill="#525252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="21">Real-time AST chunking, three-way hybrid recall, and</text>
-    <text x="0" y="240" fill="#525252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="21">cross-encoder reranking — relevant code in under 5s.</text>
+    <text x="0" y="208" fill="#525252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="21">Rules published by those responsible, memories</text>
+    <text x="0" y="240" fill="#525252" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="21">confirmed by people. Tools change, both stay.</text>
 
     <g transform="translate(0 282)">
-      <rect x="0" y="0" width="94" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/><text x="47.0" y="22.5" text-anchor="middle" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">Go 1.26</text><rect x="104" y="0" width="150" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/><text x="179.0" y="22.5" text-anchor="middle" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">PG + pgvector</text><rect x="264" y="0" width="140" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/><text x="334.0" y="22.5" text-anchor="middle" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">AES-256-GCM</text><rect x="414" y="0" width="128" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/><text x="478.0" y="22.5" text-anchor="middle" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">≤ 5s budget</text>
+      <rect x="0" y="0" width="94" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/><text x="47.0" y="22.5" text-anchor="middle" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">Go 1.26</text><rect x="104" y="0" width="150" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/><text x="179.0" y="22.5" text-anchor="middle" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">PG + pgvector</text><rect x="264" y="0" width="140" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/><text x="334.0" y="22.5" text-anchor="middle" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">AES-256-GCM</text><rect x="414" y="0" width="128" height="34" rx="8" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/><text x="478.0" y="22.5" text-anchor="middle" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15.5" font-weight="600">Self-hosted</text>
     </g>
   </g>
 
-  <!-- Right column: Native Three-Way Retrieval Board -->
-  <g id="hero-retrieval-board" transform="translate(652 34)">
+  <!-- Right column: what a team keeps, and the tools that share it -->
+  <g id="hero-board" transform="translate(652 34)">
     <rect x="0" y="0" width="496" height="352" rx="16" fill="#FFFFFF" stroke="#D0D0D0" stroke-width="1"/>
 
     <rect x="0" y="0" width="496" height="54" rx="16" fill="#EFEFEF"/>
@@ -52,43 +52,43 @@
     <circle cx="24" cy="27" r="4.5" fill="#B45309"/>
     <circle cx="38" cy="27" r="4.5" fill="#0C8A62"/>
     <circle cx="52" cy="27" r="4.5" fill="#2F6FED"/>
-    <text x="70" y="32.5" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600">/agents/codebase-retrieval</text>
+    <text x="70" y="32.5" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="16" font-weight="600">Team context</text>
     <rect x="384" y="13" width="92" height="28" rx="7" fill="#D1FAE5"/>
-    <text x="430" y="32" text-anchor="middle" fill="#0C8A62" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700">5s budget</text>
+    <text x="430" y="32" text-anchor="middle" fill="#0C8A62" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15" font-weight="700">shared</text>
 
     
       <g transform="translate(22 72)">
         <rect x="0" y="0" width="452" height="48" rx="10" fill="#F5F5F5" stroke="#E0E0E0" stroke-width="1"/>
         <rect x="0" y="0" width="6" height="48" rx="3" fill="#B45309"/>
         <circle cx="24" cy="24" r="5.5" fill="#B45309"/>
-        <text x="40" y="29.5" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="18" font-weight="650">Lexical · BM25</text>
-        <text x="436" y="29.5" text-anchor="end" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">in-memory TF cache</text>
+        <text x="40" y="29.5" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="18" font-weight="650">Rules</text>
+        <text x="436" y="29.5" text-anchor="end" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">company / team / project / own</text>
       </g>
       <g transform="translate(22 130)">
         <rect x="0" y="0" width="452" height="48" rx="10" fill="#F5F5F5" stroke="#E0E0E0" stroke-width="1"/>
         <rect x="0" y="0" width="6" height="48" rx="3" fill="#0C8A62"/>
         <circle cx="24" cy="24" r="5.5" fill="#0C8A62"/>
-        <text x="40" y="29.5" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="18" font-weight="650">Structural · AST</text>
-        <text x="436" y="29.5" text-anchor="end" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">tree-sitter &amp; path</text>
+        <text x="40" y="29.5" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="18" font-weight="650">Memories</text>
+        <text x="436" y="29.5" text-anchor="end" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">decisions &amp; pitfalls</text>
       </g>
       <g transform="translate(22 188)">
         <rect x="0" y="0" width="452" height="48" rx="10" fill="#F5F5F5" stroke="#E0E0E0" stroke-width="1"/>
         <rect x="0" y="0" width="6" height="48" rx="3" fill="#2F6FED"/>
         <circle cx="24" cy="24" r="5.5" fill="#2F6FED"/>
-        <text x="40" y="29.5" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="18" font-weight="650">Semantic · Vector</text>
-        <text x="436" y="29.5" text-anchor="end" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">pgvector 1-bit coarse</text>
+        <text x="40" y="29.5" fill="#171717" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="18" font-weight="650">Code search</text>
+        <text x="436" y="29.5" text-anchor="end" fill="#525252" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="15">each branch on its own</text>
       </g>
 
     <g transform="translate(22 246)">
       <rect x="0" y="0" width="452" height="34" rx="8" fill="#171717"/>
-      <text x="226" y="22.5" text-anchor="middle" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="16.5" font-weight="650">RRF Fusion  →  Cross-Encoder Rerank</text>
+      <text x="226" y="22.5" text-anchor="middle" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif" font-size="16.5" font-weight="650">Claude Code · Codex · Cursor · VS Code · Zed</text>
     </g>
 
     <g transform="translate(22 292)">
       <rect x="0" y="0" width="452" height="46" rx="8" fill="#F5F5F5" stroke="#E0E0E0" stroke-width="1"/>
-      <text x="14" y="19" fill="#6B6B6B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700" letter-spacing="0.8">CURATED CONTEXT</text>
-      <text x="438" y="19" text-anchor="end" fill="#0C8A62" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">merged · budgeted</text>
-      <text x="14" y="38" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5">internal/indexer/service.go  :  L142–188</text>
+      <text x="14" y="19" fill="#6B6B6B" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="700" letter-spacing="0.8">TEAM RULE · MUST</text>
+      <text x="438" y="19" text-anchor="end" fill="#0C8A62" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" font-weight="600">published</text>
+      <text x="14" y="38" fill="#171717" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="14.5">Refunds must carry an idempotency key</text>
     </g>
   </g>
 </svg>
